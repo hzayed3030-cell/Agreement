@@ -1,0 +1,32 @@
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+
+# Python Bytecode & Caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Streamlit Secrets & Local Cache
+.streamlit/secrets.toml
+.cache/
+
+# Local Runtime Data, Temp Files & Backups inside data/
+data/*
+!data/.gitkeep
+*.xlsx
+*.xls
+*.bak
+*.tmp
+*.hash
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

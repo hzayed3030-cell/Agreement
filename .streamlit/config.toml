@@ -1,0 +1,9 @@
+[runner]
+magicEnabled = false
+
+[theme]
+base = "dark"
+primaryColor = "#ea580c"
+backgroundColor = "#0f172a"
+secondaryBackgroundColor = "#1e293b"
+textColor = "#f8fafc"
