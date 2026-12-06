@@ -8,8 +8,10 @@ Run with:
 
 from __future__ import annotations
 
+import inspect
 import os
 import sys
+from typing import Any, Dict
 
 # Ensure project root is always first in sys.path regardless of working directory
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +28,18 @@ st.set_page_config(
 )
 
 from modules.agreement_wo import render_agreement_wo_section
+from utils.github_sync import get_repo_info, pull_from_github, push_to_github
+
+_BTN_STRETCH_KWARGS: Dict[str, Any] = (
+    {"width": "stretch"}
+    if "width" in inspect.signature(st.button).parameters
+    else {"use_container_width": True}
+)
+_LINK_STRETCH_KWARGS: Dict[str, Any] = (
+    {"width": "stretch"}
+    if "width" in inspect.signature(st.link_button).parameters
+    else {"use_container_width": True}
+)
 
 
 def _inject_global_styles() -> None:
@@ -37,16 +51,96 @@ def _inject_global_styles() -> None:
             font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
         }
         .block-container {
-            padding-top: 1.25rem;
+            padding-top: 3.75rem;
             padding-bottom: 2rem;
             max-width: 1500px;
+        }
+        /* Top GitHub Action Bar Buttons */
+        .st-key-gh_btn_push button {
+            background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
+            color: #ffffff !important;
+            border: 1px solid rgba(52, 211, 153, 0.75) !important;
+            font-weight: 700 !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 14px rgba(16, 185, 129, 0.28) !important;
+            transition: transform 0.12s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
+        }
+        .st-key-gh_btn_push button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 6px 18px rgba(16, 185, 129, 0.42) !important;
+        }
+        .st-key-gh_btn_explore a {
+            background: linear-gradient(135deg, #1e293b 0%, #334155 100%) !important;
+            color: #f8fafc !important;
+            border: 1px solid rgba(148, 163, 184, 0.55) !important;
+            font-weight: 700 !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.35) !important;
+            transition: transform 0.12s ease, box-shadow 0.15s ease, border-color 0.15s ease !important;
+        }
+        .st-key-gh_btn_explore a:hover {
+            border-color: rgba(251, 146, 60, 0.8) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 6px 18px rgba(251, 146, 60, 0.22) !important;
+        }
+        .st-key-gh_btn_pull button {
+            background: linear-gradient(135deg, #0369a1 0%, #0284c7 100%) !important;
+            color: #ffffff !important;
+            border: 1px solid rgba(56, 189, 248, 0.7) !important;
+            font-weight: 700 !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 14px rgba(2, 132, 199, 0.30) !important;
+            transition: transform 0.12s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
+        }
+        .st-key-gh_btn_pull button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 6px 18px rgba(56, 189, 248, 0.42) !important;
+        }
+        .gh-status-pill {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+            min-height: 40px;
+            padding: 0 12px;
+            border-radius: 10px;
+            background: rgba(15, 23, 42, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            color: #cbd5e1;
+            font-size: 0.80rem;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .gh-badge-clean {
+            color: #34d399;
+            font-weight: 700;
+        }
+        .gh-badge-dirty {
+            color: #fbbf24;
+            font-weight: 700;
+        }
+        .gh-branch-tag {
+            background: rgba(51, 65, 85, 0.85);
+            color: #f8fafc;
+            padding: 2px 8px;
+            border-radius: 6px;
+            font-family: Consolas, monospace;
+            font-size: 0.76rem;
         }
         .agr-app-header {
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(234, 88, 12, 0.22) 100%);
             border: 1.5px solid rgba(251, 146, 60, 0.55);
             border-radius: 12px;
             padding: 14px 20px;
-            margin-bottom: 16px;
+            margin-top: 0;
+            margin-bottom: 12px;
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
             direction: ltr;
             text-align: left;
@@ -70,6 +164,140 @@ def _inject_global_styles() -> None:
     )
 
 
+def _render_github_toolbar() -> None:
+    """Render top-of-screen GitHub quick action buttons: Push, Explore, and Pull."""
+    repo_info = get_repo_info(APP_DIR)
+    explore_url = repo_info.get("remote_url") or "https://github.com"
+
+    col_push, col_explore, col_pull, col_status = st.columns(
+        [1.15, 1.3, 1.15, 1.4],
+        gap="small",
+        vertical_alignment="center",
+    )
+
+    with col_push:
+        push_clicked = st.button(
+            "Update Git Hub",
+            key="gh_btn_push",
+            icon="⬆️",
+            help="رفع فوري لجميع التعديلات إلى منصة GitHub (git add / commit / push)",
+            **_BTN_STRETCH_KWARGS,
+        )
+
+    with col_explore:
+        st.link_button(
+            "تصفح Explore Git Hub",
+            url=explore_url,
+            key="gh_btn_explore",
+            icon="🌐",
+            help=f"فتح المستودع على منصة GitHub لمشاهدة التعديلات: {explore_url}",
+            **_LINK_STRETCH_KWARGS,
+        )
+
+    with col_pull:
+        pull_clicked = st.button(
+            "Pull from Git Hub",
+            key="gh_btn_pull",
+            icon="⬇️",
+            help="سحب أحدث التعديلات من منصة GitHub إلى النسخة المحلية (git pull)",
+            **_BTN_STRETCH_KWARGS,
+        )
+
+    with col_status:
+        branch = repo_info.get("branch") or "main"
+        short_hash = repo_info.get("short_hash") or "—"
+        pending = int(repo_info.get("pending_count") or 0)
+        unpushed = int(repo_info.get("unpushed_count") or 0)
+        if not repo_info.get("is_repo"):
+            status_html = '<span class="gh-badge-dirty">● Git غير متصل</span>'
+        elif pending > 0 or unpushed > 0:
+            parts = []
+            if pending > 0:
+                parts.append(f"{pending} تعديل محلي")
+            if unpushed > 0:
+                parts.append(f"{unpushed} بانتظار الرفع")
+            status_html = f'<span class="gh-badge-dirty">● {" • ".join(parts)}</span>'
+        else:
+            status_html = '<span class="gh-badge-clean">● متزامن</span>'
+
+        st.markdown(
+            f"""
+            <div class="gh-status-pill" title="Branch: {branch} | Commit: {short_hash}">
+                {status_html}
+                <span class="gh-branch-tag">⎇ {branch} • {short_hash}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    if push_clicked:
+        with st.spinner("جارٍ رفع التعديلات إلى GitHub..."):
+            res = push_to_github(APP_DIR)
+        st.session_state["gh_sync_feedback"] = {
+            "ok": res.ok,
+            "status": res.status,
+            "title": res.title,
+            "message": res.message,
+            "details": res.details,
+            "commit_hash": res.commit_hash,
+            "commit_url": res.commit_url,
+            "changed_files": res.changed_files,
+        }
+        st.rerun()
+
+    if pull_clicked:
+        with st.spinner("جارٍ سحب التعديلات من GitHub..."):
+            res = pull_from_github(APP_DIR)
+        st.session_state["gh_sync_feedback"] = {
+            "ok": res.ok,
+            "status": res.status,
+            "title": res.title,
+            "message": res.message,
+            "details": res.details,
+            "commit_hash": res.commit_hash,
+            "commit_url": res.commit_url,
+            "changed_files": res.changed_files,
+        }
+        if res.ok and res.status == "success":
+            st.cache_data.clear()
+        st.rerun()
+
+    feedback = st.session_state.get("gh_sync_feedback")
+    if isinstance(feedback, dict) and feedback.get("title"):
+        fb_col, close_col = st.columns([11, 1], vertical_alignment="top")
+        with fb_col:
+            status = feedback.get("status", "info")
+            body = f"**{feedback['title']}** — {feedback.get('message', '')}"
+            commit_url = feedback.get("commit_url", "")
+            if commit_url:
+                body += f" &nbsp; [مشاهدة على GitHub ↗]({commit_url})"
+
+            if status == "success":
+                st.success(body, icon="✅")
+            elif status == "warning":
+                st.warning(body, icon="⚠️")
+            elif status == "error":
+                st.error(body, icon="❌")
+            else:
+                st.info(body, icon="ℹ️")
+
+            changed_files = feedback.get("changed_files") or []
+            details = str(feedback.get("details") or "").strip()
+            if changed_files or details:
+                with st.expander("تفاصيل عملية GitHub (Details)", expanded=False):
+                    if changed_files:
+                        st.markdown("**الملفات المتأثرة:**")
+                        st.code("\n".join(changed_files), language="text")
+                    if details:
+                        st.markdown("**سجل Git:**")
+                        st.code(details, language="text")
+
+        with close_col:
+            if st.button("✕", key="gh_dismiss_feedback", help="إغلاق الإشعار", **_BTN_STRETCH_KWARGS):
+                st.session_state.pop("gh_sync_feedback", None)
+                st.rerun()
+
+
 def main() -> None:
     _inject_global_styles()
 
@@ -82,6 +310,9 @@ def main() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+    _render_github_toolbar()
+    st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
 
     render_agreement_wo_section()
 
