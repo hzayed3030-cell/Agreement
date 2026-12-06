@@ -13,7 +13,15 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
+
+# Derived cache files that are safely regenerated from data/agreement.xlsx.
+# Auto-restoring ONLY these before `git pull` prevents false cache conflicts
+# while never touching user data (data/wo_history.json, data/agreement.xlsx, or code).
+_AUTO_RESTORE_CACHE_FILES: Tuple[str, ...] = (
+    "data/agreement.hash",
+    "data/agreement_cache.json",
+)
 
 
 @dataclass
@@ -292,6 +300,39 @@ def push_to_github(repo_dir: str) -> GitResult:
         )
 
 
+def _restore_derived_cache_files(repo_dir: str, incoming_files: List[str]) -> List[str]:
+    """
+    Safely restore ONLY tracked & modified derived cache files (or remove stale untracked
+    copies that would block an incoming pull) before `git pull`.
+    Never touches data/wo_history.json, data/agreement.xlsx, or source code.
+    """
+    restored: List[str] = []
+    incoming_set = {f.replace("\\", "/").strip() for f in incoming_files}
+
+    for rel_path in _AUTO_RESTORE_CACHE_FILES:
+        ls_res = _run_git(["ls-files", "--", rel_path], repo_dir, timeout=10)
+        is_tracked = ls_res.returncode == 0 and bool(ls_res.stdout.strip())
+
+        if is_tracked:
+            st_res = _run_git(["status", "--porcelain", "--", rel_path], repo_dir, timeout=10)
+            if st_res.returncode == 0 and st_res.stdout.strip():
+                res = _run_git(["restore", "--worktree", "--staged", "--", rel_path], repo_dir, timeout=15)
+                if res.returncode != 0:
+                    res = _run_git(["checkout", "HEAD", "--", rel_path], repo_dir, timeout=15)
+                if res.returncode == 0:
+                    restored.append(rel_path)
+        elif rel_path in incoming_set:
+            abs_path = os.path.join(repo_dir, *rel_path.split("/"))
+            if os.path.isfile(abs_path):
+                try:
+                    os.remove(abs_path)
+                    restored.append(rel_path)
+                except OSError:
+                    pass
+
+    return restored
+
+
 def pull_from_github(repo_dir: str) -> GitResult:
     """Fetch and safely pull latest changes from origin/<branch>, auto-aborting broken merges."""
     info = get_repo_info(repo_dir)
@@ -357,7 +398,10 @@ def pull_from_github(repo_dir: str) -> GitResult:
         inc_files_res = _run_git(["diff", "--name-only", f"HEAD..origin/{branch}"], repo_dir, timeout=15)
         incoming_files = [f.strip() for f in inc_files_res.stdout.splitlines() if f.strip()]
 
-        # 3. Perform safe pull
+        # 3. Preventive safeguard: restore ONLY derived cache files if dirty/blocking
+        _restore_derived_cache_files(repo_dir, incoming_files)
+
+        # 4. Perform safe pull
         pull_res = _run_git(["pull", "--no-edit", "origin", branch], repo_dir, timeout=60)
         if pull_res.returncode != 0:
             err_txt = _sanitize_output(pull_res.stderr or pull_res.stdout)

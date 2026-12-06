@@ -21,8 +21,9 @@ GEMINI_WO_MODELS = [
     "gemini-2.5-pro",
 ]
 
-# Ordered longest-first: Egyptian & Civil Construction Masonry/Plastering Glossary
-_AR_EN_MASONRY_GLOSSARY: List[Tuple[str, str]] = [
+# Ordered longest-first: Specialized Egyptian/Civil slang that generic translators mistranslate
+# (e.g., طرطشة -> "splashing", بؤج وأوتار -> "bouquets and strings", بياض -> "whiteness").
+_AR_EN_SPECIALIZED_SLANG: List[Tuple[str, str]] = [
     ("مباني طوب أسمنتي مصمت", "solid cement block masonry"),
     ("مباني طوب اسمنتي مصمت", "solid cement block masonry"),
     ("مباني طوب أسمنتي مفرغ", "hollow cement block masonry"),
@@ -34,19 +35,9 @@ _AR_EN_MASONRY_GLOSSARY: List[Tuple[str, str]] = [
     ("مباني طوب احمر", "red clay brick masonry"),
     ("مباني بلوك أسمنتي", "cement blockwork"),
     ("مباني بلوك اسمنتي", "cement blockwork"),
-    ("أعمال المباني والمحارة", "masonry blockwork and plastering works"),
-    ("اعمال المباني والمحارة", "masonry blockwork and plastering works"),
-    ("أعمال مباني", "masonry blockwork works"),
-    ("اعمال مباني", "masonry blockwork works"),
-    ("أعمال المحارة", "plastering works"),
-    ("اعمال المحارة", "plastering works"),
-    ("أعمال البياض", "plastering and rendering works"),
-    ("اعمال البياض", "plastering and rendering works"),
     ("بياض محارة داخلي", "internal cement-sand plastering"),
     ("بياض محارة خارجي", "external cement-sand rendering"),
     ("بياض محارة", "cement-sand plastering and rendering"),
-    ("محارة داخلية", "internal plastering"),
-    ("محارة خارجية", "external rendering"),
     ("بياض تخشين", "wood-float cement-sand plastering"),
     ("بياض مصيص", "gypsum skim plastering"),
     ("بياض أسمنتي", "cement-sand rendering"),
@@ -75,6 +66,50 @@ _AR_EN_MASONRY_GLOSSARY: List[Tuple[str, str]] = [
     ("زوايا فريسبيكو", "galvanized corner beads"),
     ("زوايا حماية", "galvanized corner angle beads"),
     ("فريسبيكو", "galvanized corner beads"),
+    ("تخشين", "wood float finish"),
+    ("تمشيط", "scratching and keying"),
+    ("أعتاب خرسانية", "precast concrete lintels"),
+    ("اعتاب خرسانية", "precast concrete lintels"),
+    ("أعتاب", "lintels"),
+    ("اعتاب", "lintels"),
+    ("قواطيع داخلية", "internal partition walls"),
+    ("قواطيع", "partition walls"),
+    ("بياض", "plastering and rendering"),
+]
+
+# Common Arabic typos in civil site descriptions normalized prior to translation
+_AR_TYPO_NORMALIZATION: List[Tuple[str, str]] = [
+    (r"\bخرساة\b|\bخراسانة\b|\bخراسانه\b|\bخرسانه\b", "خرسانة"),
+    (r"\bمحاره\b", "محارة"),
+    (r"\bطرطشه\b", "طرطشة"),
+    (r"\bضهاره\b|\bظهاره\b", "ضهارة"),
+    (r"\bبطانه\b", "بطانة"),
+    (r"\bمعالجه\b", "معالجة"),
+    (r"\bمونه\b", "مونة"),
+]
+
+# Full offline fallback glossary (used only when all online translators are unavailable)
+_AR_EN_MASONRY_GLOSSARY: List[Tuple[str, str]] = _AR_EN_SPECIALIZED_SLANG + [
+    ("أعمال المباني والمحارة", "masonry blockwork and plastering works"),
+    ("اعمال المباني والمحارة", "masonry blockwork and plastering works"),
+    ("أعمال مباني", "masonry blockwork works"),
+    ("اعمال مباني", "masonry blockwork works"),
+    ("أعمال المحارة", "plastering works"),
+    ("اعمال المحارة", "plastering works"),
+    ("أعمال محارة", "plastering works"),
+    ("اعمال محارة", "plastering works"),
+    ("أعمال البياض", "plastering and rendering works"),
+    ("اعمال البياض", "plastering and rendering works"),
+    ("محارة داخلية", "internal plastering"),
+    ("محارة خارجية", "external rendering"),
+    ("صب خرسانة مسلحة", "reinforced concrete pouring"),
+    ("صب خرسانة عادية", "plain concrete pouring"),
+    ("صب الخرسانة", "concrete pouring"),
+    ("صب خرسانة", "concrete pouring"),
+    ("خرسانة مسلحة", "reinforced concrete"),
+    ("خرسانة عادية", "plain concrete"),
+    ("خرسانة", "concrete"),
+    ("صب", "pouring"),
     ("معالجة بالمياه", "water curing"),
     ("معالجة بالماء", "water curing"),
     ("رش بالمياه", "water curing"),
@@ -82,18 +117,18 @@ _AR_EN_MASONRY_GLOSSARY: List[Tuple[str, str]] = [
     ("مونة اسمنتية", "cement-sand mortar"),
     ("حوائط داخلية", "internal walls"),
     ("حوائط خارجية", "external walls"),
-    ("قواطيع داخلية", "internal partition walls"),
-    ("قواطيع", "partition walls"),
     ("فواصل التمدد", "expansion joints"),
     ("فواصل الهبوط", "settlement joints"),
     ("تجهيز السطح", "surface preparation"),
     ("تنظيف السطح", "surface cleaning"),
-    ("تخشين", "wood float finish"),
-    ("تمشيط", "scratching and keying"),
-    ("أعتاب خرسانية", "precast concrete lintels"),
-    ("اعتاب خرسانية", "precast concrete lintels"),
-    ("أعتاب", "lintels"),
-    ("اعتاب", "lintels"),
+    ("غرف التحكم", "control rooms"),
+    ("غرفة التحكم", "control room"),
+    ("بمشروع", "for the project of"),
+    ("في مشروع", "in the project of"),
+    ("مشروع", "project"),
+    ("في موقع", "at the site of"),
+    ("بموقع", "at the site of"),
+    ("موقع", "site"),
     ("الدور الأرضي", "Ground Floor"),
     ("الدور الارضي", "Ground Floor"),
     ("الدور الأول", "First Floor"),
@@ -112,7 +147,11 @@ _AR_EN_MASONRY_GLOSSARY: List[Tuple[str, str]] = [
     ("حائط", "wall"),
     ("مباني", "masonry blockwork"),
     ("محارة", "plastering"),
-    ("بياض", "plastering/rendering"),
+    ("أعمال", "works"),
+    ("اعمال", "works"),
+    ("توريد وتركيب", "supply and installation"),
+    ("توريد وتنفيذ", "supply and execution"),
+    ("تنفيذ", "execution"),
     ("متر مسطح", "m²"),
     ("متر مربع", "m²"),
     ("متر مكعب", "m³"),
@@ -245,6 +284,7 @@ def _build_three_engineering_proposals(base_en: str, mode: str) -> List[Dict[str
     low = core.lower()
     has_masonry = any(k in low for k in ("masonry", "blockwork", "brick", "wall", "partition", "lintel"))
     has_plaster = any(k in low for k in ("plaster", "render", "spatter", "screed", "undercoat", "skim", "float"))
+    has_concrete = any(k in low for k in ("concrete", "pouring", "casting", "slab", "column", "beam", "foundation", "footing", "rebar", "formwork"))
 
     if re.match(r"^(supply|execute|carry out|perform|provide|install)\b", core_no_dot, flags=re.IGNORECASE):
         p1 = f"{core_no_dot}, strictly in accordance with the project BOQ and approved specifications."
@@ -268,6 +308,12 @@ def _build_three_engineering_proposals(base_en: str, mode: str) -> List[Dict[str
             "thorough substrate cleaning and dampening, cement slurry spatter dash application, "
             "accurate plaster dots and screeds for true line and plumb, expanded metal lath at concrete-to-masonry junctions, "
             "and proper wood-float finishing"
+        )
+    if has_concrete:
+        spec_clauses.append(
+            "approved formwork alignment and shuttering tightness, reinforcement inspection prior to casting, "
+            "proper concrete batching/pouring with mechanical vibration to avoid honeycombing, "
+            "and accurate surface leveling"
         )
     if not spec_clauses:
         spec_clauses.append(
@@ -294,18 +340,147 @@ def _build_three_engineering_proposals(base_en: str, mode: str) -> List[Dict[str
     ]
 
 
-def _keyless_translate_ar_to_en(src_text: str) -> str:
+_ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+def _split_chunks(text: str, max_len: int = 440) -> List[str]:
+    """Split text into chunks <= max_len along line/sentence/word boundaries."""
+    s = str(text or "").strip()
+    if len(s) <= max_len:
+        return [s] if s else []
+    chunks: List[str] = []
+    current = ""
+    for part in re.split(r"(\n+|[.!؟،;]+\s+)", s):
+        if not part:
+            continue
+        if len(current) + len(part) <= max_len:
+            current += part
+        else:
+            if current.strip():
+                chunks.append(current.strip())
+            if len(part) <= max_len:
+                current = part
+            else:
+                words = part.split()
+                buf = ""
+                for w in words:
+                    if len(buf) + len(w) + 1 <= max_len:
+                        buf = f"{buf} {w}".strip()
+                    else:
+                        if buf:
+                            chunks.append(buf)
+                        buf = w
+                current = buf
+    if current.strip():
+        chunks.append(current.strip())
+    return chunks
+
+
+def _translate_via_mymemory(text: str) -> Optional[str]:
+    """Translate Arabic to English via MyMemory public translation API."""
+    try:
+        import requests
+
+        chunks = _split_chunks(text, max_len=440)
+        out_parts: List[str] = []
+        for chunk in chunks:
+            if not _ARABIC_CHAR_RE.search(chunk):
+                out_parts.append(chunk)
+                continue
+            resp = requests.get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": chunk, "langpair": "ar|en"},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+            if int(payload.get("responseStatus") or 0) != 200:
+                return None
+            translated_chunk = str((payload.get("responseData") or {}).get("translatedText") or "").strip()
+            if not translated_chunk or "MYMEMORY WARNING" in translated_chunk.upper():
+                return None
+            out_parts.append(translated_chunk)
+        joined = " ".join(out_parts).strip()
+        return joined or None
+    except Exception:
+        return None
+
+
+def _translate_via_google_public(text: str) -> Optional[str]:
+    """Backup keyless translation via Google Translate public endpoint."""
+    try:
+        import requests
+
+        resp = requests.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={
+                "client": "gtx",
+                "sl": "ar",
+                "tl": "en",
+                "dt": "t",
+                "q": text,
+            },
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if isinstance(data, list) and data and isinstance(data[0], list):
+            joined = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
+            return joined or None
+    except Exception:
+        return None
+    return None
+
+
+def _translate_online_ar_to_en(text: str) -> Optional[str]:
+    """Try keyless online translators in priority order; return None if none succeed cleanly."""
+    for provider in (_translate_via_mymemory, _translate_via_google_public):
+        res = provider(text)
+        if res and not _ARABIC_CHAR_RE.search(res):
+            return res
+    # Second chance: accept partial online translation if it removed most Arabic so we can clean leftovers
+    for provider in (_translate_via_mymemory, _translate_via_google_public):
+        res = provider(text)
+        if res and len(_ARABIC_CHAR_RE.findall(res)) < len(_ARABIC_CHAR_RE.findall(text)):
+            return res
+    return None
+
+
+def _offline_ar_to_en_glossary_pass(text: str) -> str:
+    """Apply comprehensive offline civil-engineering dictionary as final safety net."""
+    out = str(text or "")
+    for ar_term, en_term in _AR_EN_MASONRY_GLOSSARY:
+        if ar_term in out:
+            out = out.replace(f"و{ar_term}", f" and {en_term} ")
+            out = out.replace(ar_term, f" {en_term} ")
+    out = re.sub(r"\bو\b", "and", out)
+    out = re.sub(r"\bفي\b", "in", out)
+    out = re.sub(r"\bمع\b", "with", out)
+    out = re.sub(r"\bمن\b", "from", out)
+    out = re.sub(r"\bإلى\b|\bالى\b", "to", out)
+    out = re.sub(r"\bعلى\b|\bعلي\b", "on", out)
+    return out
+
+
+def _keyless_translate_ar_to_en(src_text: str) -> Tuple[str, Optional[str]]:
     """
     Zero-config Arabic-to-English civil engineering translator:
-    1) Protects masonry & plastering domain terms with exact engineering English mappings.
-    2) Translates remaining connective/contextual Arabic via keyless public Google Translate endpoint.
-    3) Restores exact domain terms cleanly (with offline dictionary fallback if no internet).
+    1) Normalizes common Arabic civil typos (e.g., خرساة -> خرسانة).
+    2) Protects specialized Egyptian construction slang with exact engineering English tokens.
+    3) Translates full Arabic context via multi-provider keyless chain (MyMemory -> Google Translate).
+    4) Restores exact domain terms and guarantees a fallback dictionary pass if any Arabic remains.
+    Returns (english_text, optional_warning).
     """
     working = str(src_text or "").strip()
+    for pat, repl in _AR_TYPO_NORMALIZATION:
+        working = re.sub(pat, repl, working)
+
     token_map: Dict[str, str] = {}
     tok_idx = 0
 
-    for ar_term, en_term in _AR_EN_MASONRY_GLOSSARY:
+    for ar_term, en_term in _AR_EN_SPECIALIZED_SLANG:
         if ar_term in working:
             tok = f"ENGTERM{tok_idx:02d}X"
             tok_idx += 1
@@ -314,38 +489,39 @@ def _keyless_translate_ar_to_en(src_text: str) -> str:
             token_map[tok] = en_term
 
     translated = working
-    has_remaining_arabic = bool(re.search(r"[\u0600-\u06FF]", working))
-    if has_remaining_arabic:
-        try:
-            import requests
-
-            resp = requests.get(
-                "https://translate.googleapis.com/translate_a/single",
-                params={
-                    "client": "gtx",
-                    "sl": "ar",
-                    "tl": "en",
-                    "dt": "t",
-                    "q": working,
-                },
-                timeout=10,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list) and data and isinstance(data[0], list):
-                    joined = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0])
-                    if joined.strip():
-                        translated = joined
-        except Exception:
-            translated = re.sub(r"\bو\b", "and", working)
-            translated = re.sub(r"\bفي\b|\bبـ?\b", "in", translated)
-            translated = re.sub(r"\bمع\b", "with", translated)
+    if _ARABIC_CHAR_RE.search(working):
+        online_res = _translate_online_ar_to_en(working)
+        if online_res:
+            translated = online_res
+        else:
+            translated = _offline_ar_to_en_glossary_pass(working)
 
     for tok, en_term in token_map.items():
         translated = re.sub(re.escape(tok), en_term, translated, flags=re.IGNORECASE)
 
+    # Zero-Arabic guard: if any stray Arabic words survived, translate those spans explicitly
+    if _ARABIC_CHAR_RE.search(translated):
+        def _replace_ar_span(match: re.Match[str]) -> str:
+            span = match.group(0).strip()
+            if not span:
+                return ""
+            span_tr = _translate_online_ar_to_en(span)
+            if span_tr and not _ARABIC_CHAR_RE.search(span_tr):
+                return f" {span_tr} "
+            return f" {_offline_ar_to_en_glossary_pass(span)} "
+
+        translated = re.sub(r"[\u0600-\u06FF]+(?:\s+[\u0600-\u06FF]+)*", _replace_ar_span, translated)
+
     translated = re.sub(r"\b(\w+)(\s+\1\b)+", r"\1", translated, flags=re.IGNORECASE)
-    return _normalize_engineering_english(translated)
+    translated = _normalize_engineering_english(translated)
+
+    warning: Optional[str] = None
+    if _ARABIC_CHAR_RE.search(translated):
+        warning = (
+            "تعذر الاتصال بخدمات الترجمة عبر الإنترنت لترجمة بعض الكلمات العربية؛ "
+            "يرجى التحقق من الاتصال بالإنترنت أو ضبط مفتاح GEMINI_API_KEY."
+        )
+    return translated, warning
 
 
 def _keyless_proofread_en(src_text: str) -> str:
@@ -421,6 +597,7 @@ def call_wo_ai_assistant(
                 "- تخشين -> Wood float finish\n"
                 "- معالجة بالمياه -> Water curing\n"
                 "Preserve all dimensions, floor/zone references, quantities, and technical intent without inventing numbers.\n"
+                "CRITICAL: Every single Arabic word MUST be translated into English; output 100% English with ZERO Arabic characters remaining.\n"
                 "Return ONLY valid JSON matching the schema with 3 proposals labeled:\n"
                 "1. 'Concise (BOQ / Contract Style)'\n"
                 "2. 'Standard Professional (Site Work Order)'\n"
@@ -515,7 +692,9 @@ def call_wo_ai_assistant(
             )
 
     if mode == "translate":
-        base_en = _keyless_translate_ar_to_en(src_text)
+        base_en, trans_warn = _keyless_translate_ar_to_en(src_text)
+        if trans_warn and not fallback_warning:
+            fallback_warning = trans_warn
     else:
         base_en = _keyless_proofread_en(src_text)
 

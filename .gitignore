@@ -18,12 +18,19 @@ __pycache__/
 
 # Local Runtime Data, Temp Files & Backups inside data/
 data/*
-!data/.gitkeep
 *.xlsx
 *.xls
 *.bak
 *.tmp
 *.hash
+
+# Synced Project Data (W.O History & Agreement Table across devices)
+!data/.gitkeep
+!data/wo_history.json
+!data/agreement.xlsx
+!data/agreement_cache.json
+!data/agreement_upload_meta.json
+!data/agreement.hash
 
 # OS & Editor Files
 .DS_Store

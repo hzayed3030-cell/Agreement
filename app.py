@@ -260,6 +260,14 @@ def _render_github_toolbar() -> None:
         }
         if res.ok and res.status == "success":
             st.cache_data.clear()
+            for _k in (
+                "agr_synced_once",
+                "agr_last_file_sig",
+                "agr_df",
+                "agr_sheet_name",
+                "agr_wo_number_input",
+            ):
+                st.session_state.pop(_k, None)
         st.rerun()
 
     feedback = st.session_state.get("gh_sync_feedback")

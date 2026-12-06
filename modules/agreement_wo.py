@@ -70,6 +70,102 @@ _DF_STRETCH_KWARGS: Dict[str, Any] = (
 # Session-State Callbacks
 # ═════════════════════════════════════════════════════════════════════════════
 
+def _detect_text_dir(text: str) -> str:
+    """Return 'rtl' if the first strong directional letter in text is Arabic, else 'ltr'."""
+    for ch in str(text or ""):
+        if ("\u0600" <= ch <= "\u06FF") or ("\u0750" <= ch <= "\u077F") or ("\u08A0" <= ch <= "\u08FF") or ("\uFB50" <= ch <= "\uFDFF") or ("\uFE70" <= ch <= "\uFEFF"):
+            return "rtl"
+        if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+            return "ltr"
+    return "ltr"
+
+
+def _bind_work_desc_auto_bidi(current_value: str) -> None:
+    """
+    Dynamically switch Work Description textarea direction between RTL (Arabic)
+    and LTR (English) in real time on every keystroke and after programmatic updates.
+    """
+    init_dir = _detect_text_dir(current_value)
+    init_align = "right" if init_dir == "rtl" else "left"
+    st.markdown(
+        f"""
+        <style>
+        .st-key-agr_wo_work_desc textarea {{
+            direction: {init_dir};
+            text-align: {init_align};
+            unicode-bidi: plaintext;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    js_code = """<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <script>
+    (function() {
+      try {
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/;
+        var EN_RE = /[A-Za-z]/;
+
+        function detectDir(val) {
+          var s = String(val || '');
+          for (var i = 0; i < s.length; i++) {
+            var ch = s.charAt(i);
+            if (AR_RE.test(ch)) return 'rtl';
+            if (EN_RE.test(ch)) return 'ltr';
+          }
+          return 'ltr';
+        }
+
+        function applyDir(ta) {
+          if (!ta) return;
+          var d = detectDir(ta.value);
+          ta.setAttribute('dir', d);
+          ta.style.direction = d;
+          ta.style.textAlign = (d === 'rtl') ? 'right' : 'left';
+          ta.style.unicodeBidi = 'plaintext';
+        }
+
+        function findTextarea() {
+          var ta = pDoc.querySelector('.st-key-agr_wo_work_desc textarea');
+          if (ta) return ta;
+          var all = pDoc.querySelectorAll('textarea');
+          for (var i = 0; i < all.length; i++) {
+            var lbl = (all[i].getAttribute('aria-label') || '');
+            if (lbl.indexOf('Work Description / Scope of Work') !== -1) return all[i];
+          }
+          return null;
+        }
+
+        function attach() {
+          var ta = findTextarea();
+          if (!ta) return false;
+          applyDir(ta);
+          if (ta.dataset.agrAutoBidiBound !== '1') {
+            ta.dataset.agrAutoBidiBound = '1';
+            var handler = function() { applyDir(ta); };
+            ta.addEventListener('input', handler, true);
+            ta.addEventListener('keyup', handler, true);
+            ta.addEventListener('paste', function() { setTimeout(handler, 0); }, true);
+            ta.addEventListener('change', handler, true);
+          }
+          return true;
+        }
+
+        if (!attach()) {
+          var tries = 0;
+          var timer = setInterval(function() {
+            tries++;
+            if (attach() || tries > 25) clearInterval(timer);
+          }, 120);
+        }
+      } catch (e) {}
+    })();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
+
+
 def _apply_wo_ai_proposal(proposal_text: str) -> None:
     """Populate Work Description with the chosen AI proposal."""
     st.session_state["agr_wo_work_desc"] = str(proposal_text or "")
@@ -2007,6 +2103,7 @@ def render_agreement_wo_section() -> None:
             placeholder="Write scope of work in Arabic (for engineering English translation) or English (for proofreading & refinement)... e.g., أعمال مباني طوب أسمنتي وطرطشة وبؤج وأوتار وبياض محارة...",
             key="agr_wo_work_desc",
         )
+        _bind_work_desc_auto_bidi(work_description)
 
         ai_btn_c1, ai_btn_c2 = st.columns(2)
         with ai_btn_c1:
@@ -2105,13 +2202,6 @@ def render_agreement_wo_section() -> None:
                         )
                     st.code(p_text, language=None, wrap_lines=True)
 
-        wo_notes = st.text_area(
-            "📄 Notes / Special Instructions:",
-            height=70,
-            placeholder="Enter any technical conditions or site instructions...",
-            key="agr_wo_notes_input",
-        )
-
         submitted_wo = st.button(
             "Generate & Review Work Order",
             type="primary",
@@ -2166,7 +2256,7 @@ def render_agreement_wo_section() -> None:
                 "contractor": str(contractor_name or "").strip(),
                 "duration": str(exec_duration or "").strip(),
                 "work_description": str(work_description or "").strip(),
-                "notes": str(wo_notes or "").strip(),
+                "notes": "",
                 "items_count": len(summary_rows),
                 "grand_total": round(grand_total, 2),
                 "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -2202,12 +2292,15 @@ def render_agreement_wo_section() -> None:
                 st.metric("💰 Grand Total (EGP)", f"{float(last_wo['grand_total']):,.2f}")
 
             if str(last_wo.get("work_description") or "").strip():
+                _wd_raw = str(last_wo.get("work_description", ""))
+                _wd_dir = _detect_text_dir(_wd_raw)
+                _wd_align = "right" if _wd_dir == "rtl" else "left"
                 st.markdown(
-                    f"""<div dir="ltr" style="direction:ltr; text-align:left; padding:8px 12px; margin:6px 0 10px 0;
+                    f"""<div dir="{_wd_dir}" style="direction:{_wd_dir}; text-align:{_wd_align}; unicode-bidi:plaintext; padding:8px 12px; margin:6px 0 10px 0;
                         border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
                         color:#e2e8f0; font-size:0.9rem;">
-                        <strong>📋 Work Description / Scope of Work:</strong><br/>
-                        {html.escape(str(last_wo.get("work_description", ""))).replace(chr(10), "<br/>")}
+                        <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📋 Work Description / Scope of Work:</strong></div>
+                        {html.escape(_wd_raw).replace(chr(10), "<br/>")}
                     </div>""",
                     unsafe_allow_html=True,
                 )
