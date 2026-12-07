@@ -1,3 +1,7 @@
+[server]
+fileWatcherType = "poll"
+runOnSave = false
+
 [runner]
 magicEnabled = false
 

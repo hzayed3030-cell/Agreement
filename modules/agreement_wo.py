@@ -39,9 +39,11 @@ from utils.excel_sync import (
     compute_file_md5,
     ensure_data_dir,
     export_wo_to_excel,
+    get_excel_sheet_info,
     is_uploaded_file_synced,
     load_upload_meta,
     load_wo_history,
+    read_excel_sheet_exact,
     resolve_column_roles,
     save_upload_meta,
     save_wo_history,
@@ -54,6 +56,7 @@ from utils.sound_alert import play_warning_sound
 
 
 _EXPANDER_SUPPORTS_ON_CHANGE = "on_change" in inspect.signature(st.expander).parameters
+_COLS_SUPPORTS_VALIGN = "vertical_alignment" in inspect.signature(st.columns).parameters
 _BTN_STRETCH_KWARGS: Dict[str, Any] = (
     {"width": "stretch"}
     if "width" in inspect.signature(st.button).parameters
@@ -419,228 +422,358 @@ def _build_agreement_resizable_table_html(
     numeric_cols: set,
     cart: Dict[str, Dict[str, Any]],
     sheet_sig: str,
+    full_df: Optional[pd.DataFrame] = None,
 ) -> str:
     """
-    Build an LTR, English-only, non-sortable HTML table inside iframe with:
+    Build an LTR, non-sortable HTML table inside iframe with:
     - BOQ-style orange & blue headers
     - Mouse-drag column width resizing (⟷) persisted in localStorage
     - Mouse-drag row height resizing (↕) persisted in localStorage
     - Dedicated mutually-exclusive 'Select' column right next to each price column
-    - 'Req. Quantity' and 'Estimated cost' columns with live calculation
+    - 'Req. Quantity' displayed ONLY in the W.O table ("حصر وتكلفة البنود الخاصة بالمقايسة")
+    - 'Estimated cost' column with live calculation and bidirectional sync
     """
-    col_specs: List[Dict[str, Any]] = []
+    # Table 1 (Agreement Items Table): displays Excel columns + Select + Estimated cost (NO Req. Quantity)
+    agr_col_specs: List[Dict[str, Any]] = []
+    for c in excel_cols:
+        if c in price_cols:
+            agr_col_specs.append({"kind": "price", "name": c, "label": c})
+            agr_col_specs.append({"kind": "select", "name": f"__sel__{c}", "label": "Select", "price_col": c})
+        elif c == code_col:
+            agr_col_specs.append({"kind": "code", "name": c, "label": c})
+        elif c == desc_col:
+            agr_col_specs.append({"kind": "desc", "name": c, "label": c})
+        elif c == unit_col:
+            agr_col_specs.append({"kind": "unit", "name": c, "label": c})
+        else:
+            agr_col_specs.append({"kind": "other", "name": c, "label": c})
+    agr_col_specs.append({"kind": "est_cost", "name": "Estimated cost", "label": "Estimated cost"})
+
+    # Table 2 (Active W.O Table: حصر وتكلفة البنود الخاصة بالمقايسة):
+    # Includes Req. Quantity for user entry, NO Select columns, and displays ONLY the selected price column value (others show "—")
+    wo_col_specs: List[Dict[str, Any]] = []
     qty_inserted = False
     for c in excel_cols:
         if c in price_cols:
             if not qty_inserted:
-                col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
+                wo_col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
                 qty_inserted = True
-            col_specs.append({"kind": "price", "name": c, "label": c})
-            col_specs.append({"kind": "select", "name": f"__sel__{c}", "label": "Select", "price_col": c})
+            wo_col_specs.append({"kind": "price", "name": c, "label": c})
         elif c == code_col:
-            col_specs.append({"kind": "code", "name": c, "label": c})
+            wo_col_specs.append({"kind": "code", "name": c, "label": c})
         elif c == desc_col:
-            col_specs.append({"kind": "desc", "name": c, "label": c})
+            wo_col_specs.append({"kind": "desc", "name": c, "label": c})
         elif c == unit_col:
-            col_specs.append({"kind": "unit", "name": c, "label": c})
+            wo_col_specs.append({"kind": "unit", "name": c, "label": c})
             if not qty_inserted:
-                col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
+                wo_col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
                 qty_inserted = True
         else:
-            col_specs.append({"kind": "other", "name": c, "label": c})
+            wo_col_specs.append({"kind": "other", "name": c, "label": c})
 
     if not qty_inserted:
-        col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
-    col_specs.append({"kind": "est_cost", "name": "Estimated cost", "label": "Estimated cost"})
+        wo_col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
+    wo_col_specs.append({"kind": "est_cost", "name": "Estimated cost", "label": "Estimated cost"})
+    wo_col_specs.append({"kind": "delete", "name": "__del__", "label": "X"})
 
-    n_cols = len(col_specs)
-
-    col_weights: List[float] = []
-    min_widths: List[int] = []
-    for spec in col_specs:
-        k = spec["kind"]
-        if k == "code":
-            col_weights.append(0.80)
-            min_widths.append(54)
-        elif k == "desc":
-            col_weights.append(3.55)
-            min_widths.append(135)
-        elif k == "unit":
-            col_weights.append(0.60)
-            min_widths.append(46)
-        elif k == "price":
-            col_weights.append(1.10)
-            min_widths.append(72)
-        elif k == "select":
-            col_weights.append(0.56)
-            min_widths.append(46)
-        elif k == "qty":
-            col_weights.append(1.00)
-            min_widths.append(80)
-        elif k == "est_cost":
-            col_weights.append(1.15)
-            min_widths.append(85)
-        else:
-            col_weights.append(0.95)
-            min_widths.append(60)
-
-    total_w = sum(col_weights) or 1.0
-    default_ratios = [round(w / total_w, 5) for w in col_weights]
-
-    colgroup_html = "".join(
-        f'<col id="agr-col-{i}" style="width: {(w / total_w) * 100.0:.2f}%;">'
-        for i, w in enumerate(col_weights)
+    agr_n_cols = len(agr_col_specs)
+    wo_n_cols = len(wo_col_specs)
+    wo_qty_col_idx = next((idx for idx, sp in enumerate(wo_col_specs) if sp["kind"] == "qty"), -1)
+    wo_qty_has_divider = (
+        wo_qty_col_idx >= 0
+        and (wo_qty_col_idx + 1 < wo_n_cols)
+        and wo_col_specs[wo_qty_col_idx + 1]["kind"] in ("price", "est_cost")
     )
 
-    th_parts: List[str] = []
-    for i, spec in enumerate(col_specs):
-        th_cls = "agr-th agr-th-blue" if spec["kind"] == "desc" else "agr-th agr-th-orange"
-        if spec["kind"] in ("qty", "select") and (i + 1 < n_cols) and col_specs[i + 1]["kind"] in ("price", "est_cost"):
-            th_cls += " price-group-divider-r"
-        col_resizer_html = (
-            f'<div class="col-resizer" data-col="{i}" title="Drag with mouse to resize column width"></div>'
-            if i < n_cols - 1 else ""
+    def _has_price_group_divider(specs: List[Dict[str, Any]], idx: int) -> bool:
+        n = len(specs)
+        if idx + 1 >= n:
+            return False
+        cur_k = specs[idx]["kind"]
+        nxt_k = specs[idx + 1]["kind"]
+        if cur_k in ("qty", "select") and nxt_k in ("price", "est_cost"):
+            return True
+        if cur_k == "price" and nxt_k == "est_cost":
+            return True
+        if cur_k not in ("price", "select", "qty") and nxt_k == "price":
+            return True
+        return False
+
+    wo_divider_indices = [idx for idx in range(wo_n_cols) if _has_price_group_divider(wo_col_specs, idx)]
+
+    def _compute_col_layout(specs: List[Dict[str, Any]], col_prefix: str) -> tuple[List[float], List[int], str]:
+        weights: List[float] = []
+        mins: List[int] = []
+        for spec in specs:
+            k = spec["kind"]
+            if k == "code":
+                weights.append(0.80)
+                mins.append(54)
+            elif k == "desc":
+                weights.append(3.55)
+                mins.append(135)
+            elif k == "unit":
+                weights.append(0.60)
+                mins.append(46)
+            elif k == "price":
+                weights.append(1.10)
+                mins.append(72)
+            elif k == "select":
+                weights.append(0.56)
+                mins.append(46)
+            elif k == "qty":
+                weights.append(1.00)
+                mins.append(80)
+            elif k == "est_cost":
+                weights.append(1.15)
+                mins.append(85)
+            elif k == "delete":
+                weights.append(0.42)
+                mins.append(40)
+            else:
+                weights.append(0.95)
+                mins.append(60)
+        tot = sum(weights) or 1.0
+        ratios = [round(w / tot, 5) for w in weights]
+        cg_html = "".join(
+            f'<col id="{col_prefix}{i}" style="width: {(w / tot) * 100.0:.2f}%;">'
+            for i, w in enumerate(weights)
         )
-        th_parts.append(
-            f'<th class="{th_cls}">'
-            f'<span class="th-main-title">{html.escape(str(spec["label"]))}</span>'
-            f'{col_resizer_html}'
-            f'<div class="row-resizer" data-row="header" title="Drag with mouse to resize header row height"></div>'
-            f'</th>'
+        return ratios, mins, cg_html
+
+    def _build_thead_html(specs: List[Dict[str, Any]]) -> str:
+        n = len(specs)
+        parts: List[str] = []
+        for i, spec in enumerate(specs):
+            th_cls = "agr-th agr-th-blue" if spec["kind"] == "desc" else "agr-th agr-th-orange"
+            if spec["kind"] == "delete":
+                th_cls += " agr-th-del"
+            if _has_price_group_divider(specs, i):
+                th_cls += " price-group-divider-r"
+            col_resizer_html = (
+                f'<div class="col-resizer" data-col="{i}" title="Drag with mouse to resize column width"></div>'
+                if i < n - 1 else ""
+            )
+            parts.append(
+                f'<th class="{th_cls}">'
+                f'<span class="th-main-title">{html.escape(str(spec["label"]))}</span>'
+                f'{col_resizer_html}'
+                f'<div class="row-resizer" data-row="header" title="Drag with mouse to resize header row height"></div>'
+                f'</th>'
+            )
+        return "".join(parts)
+
+    agr_default_ratios, agr_min_widths, agr_colgroup_html = _compute_col_layout(agr_col_specs, "agr-col-")
+    wo_default_ratios, wo_min_widths, wo_colgroup_html = _compute_col_layout(wo_col_specs, "wo-col-")
+    agr_thead_row_html = _build_thead_html(agr_col_specs)
+    wo_thead_row_html = _build_thead_html(wo_col_specs)
+
+    def _build_data_row_html(
+        r: pd.Series,
+        row_idx: int,
+        excel_order: int,
+        is_wo_table: bool,
+    ) -> tuple[str, float]:
+        specs = wo_col_specs if is_wo_table else agr_col_specs
+        rk = str(r["_row_key"])
+        rk_esc = html.escape(rk, quote=True)
+        hay_text = " ".join(clean_cell_str(r[c]) for c in excel_cols).lower()
+        hay_esc = html.escape(hay_text, quote=True)
+
+        in_cart = rk in cart
+        cur_qty = round(clean_float(cart[rk]["qty"], 0.0), 2) if in_cart else 0.0
+        cur_sel_pcol = str(cart[rk].get("selected_price_col") or "") if in_cart else ""
+        if in_cart and not cur_sel_pcol and price_cols:
+            cur_sel_pcol = price_cols[0]
+
+        sel_price_val = round(clean_float(r[cur_sel_pcol], 0.0), 2) if (cur_sel_pcol and cur_sel_pcol in r) else 0.0
+        est_cost_val = round(cur_qty * sel_price_val, 2) if (cur_sel_pcol and cur_qty > 0) else 0.0
+        est_cost_str = f"{est_cost_val:,.2f}" if est_cost_val > 0 else "0.00"
+
+        qty_str = f"{cur_qty:.2f}" if cur_qty > 0 else "0"
+        zebra_cls = "agr-even-row" if (row_idx % 2 == 0) else "agr-odd-row"
+        row_key_attr = f"wo_{rk_esc}" if is_wo_table else str(row_idx)
+        row_extra_cls = " wo-row" if is_wo_table else (" agr-row-selected" if bool(cur_sel_pcol) else "")
+
+        tds: List[str] = []
+        for col_i, spec in enumerate(specs):
+            k = spec["kind"]
+            div_cls = " price-group-divider-r" if _has_price_group_divider(specs, col_i) else ""
+            if k == "code":
+                tds.append(
+                    f'<td class="agr-td cell-code{div_cls}">'
+                    f'<div class="cell-center-wrap">{html.escape(clean_cell_str(r[spec["name"]]) or "—")}</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "desc":
+                tds.append(
+                    f'<td class="agr-td cell-desc{div_cls}">'
+                    f'<div class="cell-desc-wrap">{html.escape(clean_cell_str(r[spec["name"]]))}</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "unit":
+                tds.append(
+                    f'<td class="agr-td cell-unit{div_cls}">'
+                    f'<div class="cell-center-wrap">{html.escape(clean_cell_str(r[spec["name"]]) or "—")}</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "price":
+                p_col_name = spec["name"]
+                p_col_esc = html.escape(p_col_name, quote=True)
+                p_raw = r[p_col_name]
+                num_str = "—" if clean_cell_str(p_raw) == "" else f"{clean_float(p_raw, 0.0):,.2f}"
+                if is_wo_table and (p_col_name != cur_sel_pcol):
+                    display_price_str = "—"
+                    muted_cls = " cell-price-muted"
+                else:
+                    display_price_str = num_str
+                    muted_cls = ""
+                tds.append(
+                    f'<td class="agr-td cell-price-ml{muted_cls}{div_cls}" data-pcol="{p_col_esc}" data-raw-price-str="{html.escape(num_str, quote=True)}">'
+                    f'<div class="cell-center-wrap">{display_price_str}</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "select":
+                p_col_name = spec["price_col"]
+                p_col_esc = html.escape(p_col_name, quote=True)
+                p_val_num = round(clean_float(r[p_col_name], 0.0), 2) if p_col_name in r else 0.0
+                chk_attr = " checked" if (cur_sel_pcol == p_col_name) else ""
+                tds.append(
+                    f'<td class="agr-td cell-sel-ml{div_cls}">'
+                    f'<div class="cell-center-wrap">'
+                    f'<input type="checkbox" class="agr-price-chk" data-rk="{rk_esc}" data-pcol="{p_col_esc}" data-price="{p_val_num:.2f}"{chk_attr} />'
+                    f'</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "qty":
+                tds.append(
+                    f'<td class="agr-td cell-qty{div_cls}">'
+                    f'<div class="cell-center-wrap">'
+                    f'<input type="number" class="agr-qty-input" min="0" step="1" value="{qty_str}" data-rk="{rk_esc}" />'
+                    f'</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "est_cost":
+                tds.append(
+                    f'<td class="agr-td cell-est-cost{div_cls}">'
+                    f'<div class="cell-center-wrap"><span class="agr-est-val" data-rk="{rk_esc}">{est_cost_str}</span></div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            elif k == "delete":
+                tds.append(
+                    f'<td class="agr-td cell-wo-del{div_cls}">'
+                    f'<div class="cell-center-wrap">'
+                    f'<button type="button" class="wo-del-btn" data-rk="{rk_esc}" title="حذف البند">X</button>'
+                    f'</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+            else:
+                tds.append(
+                    f'<td class="agr-td cell-unit{div_cls}">'
+                    f'<div class="cell-center-wrap">{html.escape(clean_cell_str(r[spec["name"]]) or "—")}</div>'
+                    f'<div class="row-resizer" data-row="{row_key_attr}" title="Drag with mouse to resize row height"></div>'
+                    f'</td>'
+                )
+
+        wo_sel_attrs = (
+            f' data-sel-pcol="{html.escape(cur_sel_pcol, quote=True)}" data-sel-price="{sel_price_val:.2f}"'
+            if is_wo_table else ""
         )
-    thead_row_html = "".join(th_parts)
+        row_html = (
+            f'<tr class="agr-row {zebra_cls}{row_extra_cls}" data-row-idx="{row_key_attr}" '
+            f'data-rk="{rk_esc}" data-excel-order="{excel_order}" data-search="{hay_esc}"{wo_sel_attrs}>'
+            + "".join(tds)
+            + '</tr>'
+        )
+        return row_html, est_cost_val
 
     tbody_parts: List[str] = []
     if filtered_df.empty:
         tbody_parts.append(
-            f'<tr><td colspan="{n_cols}" style="padding:28px; text-align:center; color:#94a3b8; font-weight:700; font-size:0.88rem;">'
+            f'<tr><td colspan="{agr_n_cols}" style="padding:28px; text-align:center; color:#94a3b8; font-weight:700; font-size:0.88rem;">'
             f'No matching items found.</td></tr>'
         )
     else:
         for row_idx, (_, r) in enumerate(filtered_df.iterrows()):
-            rk = str(r["_row_key"])
-            rk_esc = html.escape(rk, quote=True)
             code_val = clean_cell_str(r[code_col]) if code_col else ""
             desc_val = clean_cell_str(r[desc_col]) if desc_col else ""
             unit_val = clean_cell_str(r[unit_col]) if unit_col else ""
             all_prices_empty = all(clean_cell_str(r[pc]) == "" for pc in price_cols) if price_cols else True
-
             hay_text = " ".join(clean_cell_str(r[c]) for c in excel_cols).lower()
             hay_esc = html.escape(hay_text, quote=True)
+            excel_order = int(r["_excel_order"]) if "_excel_order" in r else row_idx
 
             is_section_banner = (code_val == "") and (unit_val == "") and all_prices_empty and (desc_val != "")
             if is_section_banner:
                 tbody_parts.append(
-                    f'<tr class="agr-row agr-section-row" data-row-idx="{row_idx}" data-search="{hay_esc}">'
-                    f'<td colspan="{n_cols}" class="agr-td agr-section-td">'
+                    f'<tr class="agr-row agr-section-row" data-row-idx="{row_idx}" data-excel-order="{excel_order}" data-search="{hay_esc}">'
+                    f'<td colspan="{agr_n_cols}" class="agr-td agr-section-td">'
                     f'<div class="agr-section-inner">📌 {html.escape(desc_val)}</div>'
                     f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
                     f'</td></tr>'
                 )
                 continue
 
-            in_cart = rk in cart
-            cur_qty = round(clean_float(cart[rk]["qty"], 0.0), 2) if in_cart else 0.0
-            cur_sel_pcol = str(cart[rk].get("selected_price_col") or "") if in_cart else ""
-            if in_cart and not cur_sel_pcol and price_cols:
-                cur_sel_pcol = price_cols[0]
+            row_html, _ = _build_data_row_html(r, row_idx, excel_order, is_wo_table=False)
+            tbody_parts.append(row_html)
 
-            sel_price_val = round(clean_float(r[cur_sel_pcol], 0.0), 2) if (cur_sel_pcol and cur_sel_pcol in r) else 0.0
-            est_cost_val = round(cur_qty * sel_price_val, 2) if (cur_sel_pcol and cur_qty > 0) else 0.0
-            est_cost_str = f"{est_cost_val:,.2f}" if est_cost_val > 0 else "0.00"
-
-            qty_str = f"{cur_qty:.2f}" if cur_qty > 0 else "0"
-            zebra_cls = "agr-even-row" if (row_idx % 2 == 0) else "agr-odd-row"
-            sel_cls = " agr-row-selected" if bool(cur_sel_pcol) else ""
-
-            tds: List[str] = []
-            for col_i, spec in enumerate(col_specs):
-                k = spec["kind"]
-                if k == "code":
-                    tds.append(
-                        f'<td class="agr-td cell-code">'
-                        f'<div class="cell-center-wrap">{html.escape(clean_cell_str(r[spec["name"]]) or "—")}</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                elif k == "desc":
-                    tds.append(
-                        f'<td class="agr-td cell-desc">'
-                        f'<div class="cell-desc-wrap">{html.escape(clean_cell_str(r[spec["name"]]))}</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                elif k == "unit":
-                    tds.append(
-                        f'<td class="agr-td cell-unit">'
-                        f'<div class="cell-center-wrap">{html.escape(clean_cell_str(r[spec["name"]]) or "—")}</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                elif k == "price":
-                    p_raw = r[spec["name"]]
-                    num_str = "—" if clean_cell_str(p_raw) == "" else f"{clean_float(p_raw, 0.0):,.2f}"
-                    tds.append(
-                        f'<td class="agr-td cell-price-ml">'
-                        f'<div class="cell-center-wrap">{num_str}</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                elif k == "select":
-                    p_col_name = spec["price_col"]
-                    p_col_esc = html.escape(p_col_name, quote=True)
-                    p_val_num = round(clean_float(r[p_col_name], 0.0), 2) if p_col_name in r else 0.0
-                    chk_attr = " checked" if (cur_sel_pcol == p_col_name) else ""
-                    div_cls = " price-group-divider-r" if ((col_i + 1 < n_cols) and col_specs[col_i + 1]["kind"] in ("price", "est_cost")) else ""
-                    tds.append(
-                        f'<td class="agr-td cell-sel-ml{div_cls}">'
-                        f'<div class="cell-center-wrap">'
-                        f'<input type="checkbox" class="agr-price-chk" data-rk="{rk_esc}" data-pcol="{p_col_esc}" data-price="{p_val_num:.2f}"{chk_attr} />'
-                        f'</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                elif k == "qty":
-                    div_cls = " price-group-divider-r" if ((col_i + 1 < n_cols) and col_specs[col_i + 1]["kind"] in ("price", "est_cost")) else ""
-                    tds.append(
-                        f'<td class="agr-td cell-qty{div_cls}">'
-                        f'<div class="cell-center-wrap">'
-                        f'<input type="number" class="agr-qty-input" min="0" step="1" value="{qty_str}" data-rk="{rk_esc}" />'
-                        f'</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                elif k == "est_cost":
-                    tds.append(
-                        f'<td class="agr-td cell-est-cost">'
-                        f'<div class="cell-center-wrap"><span class="agr-est-val" data-rk="{rk_esc}">{est_cost_str}</span></div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-                else:
-                    tds.append(
-                        f'<td class="agr-td cell-unit">'
-                        f'<div class="cell-center-wrap">{html.escape(clean_cell_str(r[spec["name"]]) or "—")}</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
-
-            tbody_parts.append(
-                f'<tr class="agr-row {zebra_cls}{sel_cls}" data-row-idx="{row_idx}" data-rk="{rk_esc}" data-search="{hay_esc}">'
-                + "".join(tds) +
-                f'</tr>'
-            )
         tbody_parts.append(
             f'<tr id="agr-no-match-row" style="display:none;">'
-            f'<td colspan="{n_cols}" style="padding:28px; text-align:center; color:#94a3b8; font-weight:700; font-size:0.88rem;">'
+            f'<td colspan="{agr_n_cols}" style="padding:28px; text-align:center; color:#94a3b8; font-weight:700; font-size:0.88rem;">'
             f'No matching items found.</td></tr>'
         )
 
+    # ── Build Active Work Order (W.O) Selected Items Table rows from full_df ──
+    source_for_wo = full_df if (isinstance(full_df, pd.DataFrame) and not full_df.empty) else filtered_df
+    wo_tbody_parts: List[str] = []
+    wo_row_count = 0
+    wo_grand_total = 0.0
+    if source_for_wo is not None and not source_for_wo.empty:
+        for order_i, (_, r) in enumerate(source_for_wo.iterrows()):
+            rk = str(r["_row_key"])
+            if rk not in cart:
+                continue
+            code_val = clean_cell_str(r[code_col]) if code_col else ""
+            desc_val = clean_cell_str(r[desc_col]) if desc_col else ""
+            unit_val = clean_cell_str(r[unit_col]) if unit_col else ""
+            all_prices_empty = all(clean_cell_str(r[pc]) == "" for pc in price_cols) if price_cols else True
+            if (code_val == "") and (unit_val == "") and all_prices_empty and (desc_val != ""):
+                continue
+            excel_order = int(r["_excel_order"]) if "_excel_order" in r else order_i
+            wo_row_html, row_est = _build_data_row_html(r, wo_row_count, excel_order, is_wo_table=True)
+            wo_tbody_parts.append(wo_row_html)
+            wo_grand_total = round(wo_grand_total + row_est, 2)
+            wo_row_count += 1
+
+    wo_empty_style = ' style="display:none;"' if wo_row_count > 0 else ''
+    wo_tfoot_style = '' if wo_row_count > 0 else ' style="display:none;"'
+    wo_tbody_parts.append(
+        f'<tr id="wo-empty-row"{wo_empty_style}>'
+        f'<td colspan="{wo_n_cols}" style="padding:22px 16px; text-align:center; color:#94a3b8; font-weight:700; font-size:0.84rem;" dir="rtl">'
+        f'لا توجد بنود محددة بعد — اختر أي بند من جدول "Agreement Items Table" أعلاه ليظهر هنا تلقائياً لإدخال الكمية.'
+        f'</td></tr>'
+    )
+
     tbody_joined = "".join(tbody_parts)
-    default_ratios_json = json.dumps(default_ratios)
-    min_widths_json = json.dumps(min_widths)
-    col_storage_key = f"agr_col_widths_v3_{sheet_sig}_{n_cols}"
+    wo_tbody_joined = "".join(wo_tbody_parts)
+    wo_grand_total_str = f"{wo_grand_total:,.2f}"
+    agr_default_ratios_json = json.dumps(agr_default_ratios)
+    agr_min_widths_json = json.dumps(agr_min_widths)
+    wo_default_ratios_json = json.dumps(wo_default_ratios)
+    wo_min_widths_json = json.dumps(wo_min_widths)
+    wo_divider_indices_json = json.dumps(wo_divider_indices)
+    col_storage_key = f"agr_col_widths_v4_{sheet_sig}_{agr_n_cols}"
     row_storage_key = f"agr_row_heights_v2_{sheet_sig}"
+    wo_col_storage_key = f"wo_col_widths_v3_{sheet_sig}_{wo_n_cols}"
+    wo_row_storage_key = f"wo_row_heights_v1_{sheet_sig}"
 
     return f"""<!DOCTYPE html>
 <html lang="en" dir="ltr">
@@ -760,7 +893,18 @@ def _build_agreement_resizable_table_html(
     overflow-y: auto;
     position: relative;
   }}
-  table#agr-items-table {{
+  #wo-table-wrapper {{
+    max-height: 460px;
+  }}
+  #wo-section-container {{
+    margin-top: 18px;
+  }}
+  .wo-ar-title {{
+    font-size: 0.94rem;
+    unicode-bidi: isolate;
+  }}
+  table#agr-items-table,
+  table#wo-items-table {{
     width: 100% !important;
     min-width: 100% !important;
     max-width: 100% !important;
@@ -769,6 +913,31 @@ def _build_agreement_resizable_table_html(
     border-spacing: 0;
     direction: ltr;
     background: #0f172a;
+  }}
+  tfoot#wo-tfoot {{
+    position: sticky;
+    bottom: 0;
+    z-index: 35;
+  }}
+  tfoot#wo-tfoot tr.wo-total-row td {{
+    background: linear-gradient(180deg, rgba(6, 78, 59, 0.96) 0%, rgba(15, 23, 42, 0.98) 100%);
+    border-top: 2px solid #10b981;
+    padding: 7px 10px;
+    vertical-align: middle;
+  }}
+  tfoot#wo-tfoot td.wo-total-label-td {{
+    text-align: right;
+    font-size: 0.80rem;
+    font-weight: 900;
+    color: #a7f3d0;
+    border-right: 1.5px solid rgba(16, 185, 129, 0.45);
+  }}
+  tfoot#wo-tfoot td.wo-total-val-td {{
+    text-align: center;
+    font-size: 0.86rem;
+    font-weight: 900;
+    color: #34d399;
+    text-shadow: 0 0 8px rgba(16, 185, 129, 0.45);
   }}
 
   /* ── Sticky Orange & Blue Column Header Panels ── */
@@ -914,6 +1083,10 @@ def _build_agreement_resizable_table_html(
     font-weight: 900;
     color: #38bdf8;
   }}
+  td.cell-price-muted .cell-center-wrap {{
+    color: #64748b !important;
+    font-weight: 700 !important;
+  }}
   td.cell-sel-ml {{
     background: rgba(56, 189, 248, 0.06);
   }}
@@ -959,6 +1132,40 @@ def _build_agreement_resizable_table_html(
     font-weight: 900;
     color: #34d399;
     text-shadow: 0 0 6px rgba(16, 185, 129, 0.35);
+  }}
+  th.agr-th-del .th-main-title {{
+    color: #f87171 !important;
+    text-shadow: 0 0 8px rgba(239, 68, 68, 0.75), 0 1px 2px #000000 !important;
+  }}
+  td.cell-wo-del {{
+    background: rgba(239, 68, 68, 0.06);
+  }}
+  .wo-del-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1.5px solid rgba(239, 68, 68, 0.55);
+    background: rgba(220, 38, 38, 0.16);
+    color: #ef4444;
+    font-size: 0.84rem;
+    font-weight: 900;
+    line-height: 1;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.14s ease;
+  }}
+  .wo-del-btn:hover {{
+    background: #dc2626;
+    border-color: #fca5a5;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.65);
+    transform: scale(1.06);
+  }}
+  tfoot#wo-tfoot td.wo-total-spacer-td {{
+    border-left: 1px solid rgba(16, 185, 129, 0.30);
   }}
 
   /* ── Mouse Resize Handles ── */
@@ -1031,11 +1238,11 @@ def _build_agreement_resizable_table_html(
   <div class="agr-table-wrapper" id="agr-table-wrapper">
     <table id="agr-items-table" dir="ltr">
       <colgroup>
-        {colgroup_html}
+        {agr_colgroup_html}
       </colgroup>
       <thead class="agr-thead">
         <tr class="agr-header-row" id="agr-header-tr" data-row-idx="header">
-          {thead_row_html}
+          {agr_thead_row_html}
         </tr>
       </thead>
       <tbody id="agr-tbody">
@@ -1043,26 +1250,83 @@ def _build_agreement_resizable_table_html(
       </tbody>
     </table>
   </div>
+
+  <!-- ══ Active Work Order (W.O) Selected Items Table ══ -->
+  <div id="wo-section-container" dir="ltr">
+    <div class="agr-top-banner">
+      <div class="agr-top-flex">
+        <div class="agr-title-group">
+          <span class="agr-main-title wo-ar-title" dir="rtl">📋 حصر وتكلفة البنود الخاصة بالمقايسة</span>
+          <span class="agr-sub-badge">
+            Work Order (W.O) Items: <strong id="wo-selected-count" style="color:#34d399;">{wo_row_count}</strong> item(s)
+            &nbsp;•&nbsp; Total Estimated Cost: <strong id="wo-banner-total" style="color:#34d399;">{wo_grand_total_str}</strong>
+            &nbsp;•&nbsp; Drag column borders (⟷) or row borders (↕) with mouse to resize widths &amp; heights
+          </span>
+        </div>
+        <div class="agr-actions-group">
+          <span id="wo-save-indicator" class="agr-save-status">💾 Synced</span>
+          <button type="button" id="wo-empty-sel-btn" class="agr-empty-btn" title="Clear all selected items from the Work Order cart"{' disabled' if wo_row_count == 0 else ''}>
+            🗑️ Empty all Selection
+          </button>
+          <button type="button" id="wo-reset-dims-btn" class="agr-reset-btn" title="Reset column widths and row heights to defaults">
+            ↺ Reset Table Dimensions
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="agr-table-wrapper" id="wo-table-wrapper">
+      <table id="wo-items-table" dir="ltr">
+        <colgroup>
+          {wo_colgroup_html}
+        </colgroup>
+        <thead class="agr-thead">
+          <tr class="agr-header-row" id="wo-header-tr" data-row-idx="header">
+            {wo_thead_row_html}
+          </tr>
+        </thead>
+        <tbody id="wo-tbody">
+          {wo_tbody_joined}
+        </tbody>
+        <tfoot id="wo-tfoot"{wo_tfoot_style}>
+          <tr class="wo-total-row">
+            <td colspan="{max(1, wo_n_cols - 2)}" class="wo-total-label-td" dir="rtl">
+              💰 الإجمالي التقديري للمقايسة — Work Order Grand Total (<span id="wo-tfoot-count">{wo_row_count}</span> item(s))
+            </td>
+            <td class="wo-total-val-td">
+              <span id="wo-grand-total-val">{wo_grand_total_str}</span>
+            </td>
+            <td class="wo-total-spacer-td"></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  </div>
 </div>
 
 <script>
 (function() {{
-  const COL_STORAGE_KEY = '{col_storage_key}';
-  const ROW_STORAGE_KEY = '{row_storage_key}';
-  const N_COLS = {n_cols};
-  const DEFAULT_RATIOS = {default_ratios_json};
-  const MIN_COL_WIDTHS = {min_widths_json};
+  const AGR_N_COLS = {agr_n_cols};
+  const AGR_DEFAULT_RATIOS = {agr_default_ratios_json};
+  const AGR_MIN_COL_WIDTHS = {agr_min_widths_json};
+  const WO_N_COLS = {wo_n_cols};
+  const WO_DEFAULT_RATIOS = {wo_default_ratios_json};
+  const WO_MIN_COL_WIDTHS = {wo_min_widths_json};
+  const WO_QTY_COL_IDX = {wo_qty_col_idx};
+  const WO_QTY_HAS_DIVIDER = {'true' if wo_qty_has_divider else 'false'};
+  const WO_DIVIDER_INDICES = {wo_divider_indices_json};
   let knownCartCount = {len(cart)};
 
-  const table = document.getElementById('agr-items-table');
-  const wrapper = document.getElementById('agr-table-wrapper');
   const rootContainer = document.getElementById('agr-root-container');
-  const cols = [];
-  for (let i = 0; i < N_COLS; i++) {{
-    cols.push(document.getElementById('agr-col-' + i));
-  }}
+  const agrTable = document.getElementById('agr-items-table');
+  const agrWrapper = document.getElementById('agr-table-wrapper');
+  const agrTbody = document.getElementById('agr-tbody');
 
-  let hasInitializedVisibleWidth = false;
+  const woTable = document.getElementById('wo-items-table');
+  const woWrapper = document.getElementById('wo-table-wrapper');
+  const woTbody = document.getElementById('wo-tbody');
+  const woTfoot = document.getElementById('wo-tfoot');
+  const woEmptyRow = document.getElementById('wo-empty-row');
 
   function updateIframeHeight() {{
     try {{
@@ -1070,7 +1334,7 @@ def _build_agreement_resizable_table_html(
       const rect = rootContainer.getBoundingClientRect();
       const contentH = Math.ceil(rect.height || rootContainer.scrollHeight || rootContainer.offsetHeight || 0);
       if (contentH < 120) return;
-      const h = contentH + 8;
+      const h = contentH + 10;
       if (window.frameElement) {{
         window.frameElement.style.height = h + 'px';
         window.frameElement.style.minHeight = h + 'px';
@@ -1098,230 +1362,281 @@ def _build_agreement_resizable_table_html(
     }} catch (e) {{}}
   }}
 
+  // ── Shared Resizable Table Controller (used by both Agreement & W.O tables) ──
+  function createResizableTableController(cfg) {{
+    const tbl = cfg.table;
+    const wrap = cfg.wrapper;
+    const hdrTr = document.getElementById(cfg.headerTrId);
+    const colKey = cfg.colStorageKey;
+    const rowKey = cfg.rowStorageKey;
+    const nCols = cfg.nCols;
+    const defaultRatios = cfg.defaultRatios;
+    const minColWidths = cfg.minColWidths;
+    const cols = [];
+    for (let i = 0; i < nCols; i++) {{
+      cols.push(document.getElementById(cfg.colPrefix + i));
+    }}
+
+    let hasInitVisible = false;
+    let activeColIdx = null;
+    let colStartX = 0;
+    let colStartW = 0;
+    let nextColStartW = 0;
+    let activeColHandle = null;
+
+    let activeRowTr = null;
+    let activeRowKey = null;
+    let rowStartY = 0;
+    let rowStartH = 0;
+    let activeRowHandle = null;
+
+    function initColumnWidths(forceDefault) {{
+      if (!tbl) return;
+      let savedWidths = null;
+      if (!forceDefault) {{
+        try {{
+          const raw = localStorage.getItem(colKey);
+          if (raw) {{
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length === nCols && parsed.every(x => typeof x === 'number' && x >= 30)) {{
+              savedWidths = parsed;
+            }}
+          }}
+        }} catch (e) {{}}
+      }}
+      if (savedWidths) {{
+        const totalW = savedWidths.reduce((a, b) => a + b, 0);
+        if (totalW > 0) {{
+          for (let i = 0; i < nCols; i++) {{
+            if (cols[i]) cols[i].style.width = ((savedWidths[i] / totalW) * 100).toFixed(2) + '%';
+          }}
+        }}
+      }} else {{
+        for (let i = 0; i < nCols; i++) {{
+          if (cols[i]) cols[i].style.width = (defaultRatios[i] * 100).toFixed(2) + '%';
+        }}
+      }}
+      tbl.style.width = '100%';
+      updateIframeHeight();
+    }}
+
+    function initRowHeights(forceDefault) {{
+      if (!tbl) return;
+      if (forceDefault) {{
+        if (hdrTr) hdrTr.style.height = '';
+        tbl.querySelectorAll('tbody tr.agr-row').forEach(tr => {{ tr.style.height = ''; }});
+        updateIframeHeight();
+        return;
+      }}
+      try {{
+        const raw = localStorage.getItem(rowKey);
+        if (!raw) return;
+        const savedRows = JSON.parse(raw);
+        if (savedRows && typeof savedRows === 'object') {{
+          if (savedRows['header'] && hdrTr) {{
+            hdrTr.style.height = savedRows['header'] + 'px';
+          }}
+          tbl.querySelectorAll('tbody tr.agr-row').forEach(tr => {{
+            const rIdx = tr.getAttribute('data-row-idx');
+            if (rIdx && savedRows[rIdx]) {{
+              tr.style.height = savedRows[rIdx] + 'px';
+            }}
+          }});
+        }}
+      }} catch (e) {{}}
+      updateIframeHeight();
+    }}
+
+    function saveColumnWidths() {{
+      try {{
+        const ths = tbl.querySelectorAll('thead th.agr-th');
+        const arr = Array.from(ths).map(th => Math.round(th.getBoundingClientRect().width));
+        if (arr.length === nCols) {{
+          localStorage.setItem(colKey, JSON.stringify(arr));
+        }}
+      }} catch (e) {{}}
+    }}
+
+    function saveRowHeight(rKey, hPx) {{
+      try {{
+        let savedRows = {{}};
+        const raw = localStorage.getItem(rowKey);
+        if (raw) savedRows = JSON.parse(raw) || {{}};
+        savedRows[rKey] = Math.round(hPx);
+        localStorage.setItem(rowKey, JSON.stringify(savedRows));
+      }} catch (e) {{}}
+    }}
+
+    if (tbl) {{
+      tbl.addEventListener('mousedown', function(e) {{
+        const colHandle = e.target && e.target.closest ? e.target.closest('.col-resizer') : null;
+        if (colHandle && tbl.contains(colHandle)) {{
+          e.preventDefault();
+          e.stopPropagation();
+          const cIdx = parseInt(colHandle.getAttribute('data-col'), 10);
+          if (isNaN(cIdx) || cIdx < 0 || cIdx >= nCols - 1) return;
+          const ths = tbl.querySelectorAll('thead th.agr-th');
+          const curWidths = Array.from(ths).map(th => th.getBoundingClientRect().width);
+          for (let i = 0; i < nCols; i++) {{
+            if (cols[i]) cols[i].style.width = Math.round(curWidths[i]) + 'px';
+          }}
+          activeColIdx = cIdx;
+          colStartX = e.clientX;
+          colStartW = curWidths[cIdx];
+          nextColStartW = curWidths[cIdx + 1];
+          activeColHandle = colHandle;
+          colHandle.classList.add('active-resize');
+          document.body.classList.add('is-resizing-col');
+          return;
+        }}
+
+        const rowHandle = e.target && e.target.closest ? e.target.closest('.row-resizer') : null;
+        if (rowHandle && tbl.contains(rowHandle)) {{
+          e.preventDefault();
+          e.stopPropagation();
+          const rKey = rowHandle.getAttribute('data-row');
+          const tr = rowHandle.closest('tr');
+          if (!tr) return;
+          activeRowTr = tr;
+          activeRowKey = rKey;
+          rowStartY = e.clientY;
+          rowStartH = tr.getBoundingClientRect().height;
+          activeRowHandle = rowHandle;
+          rowHandle.classList.add('active-resize');
+          document.body.classList.add('is-resizing-row');
+        }}
+      }});
+    }}
+
+    window.addEventListener('mousemove', function(e) {{
+      if (activeColIdx !== null) {{
+        e.preventDefault();
+        const deltaRight = e.clientX - colStartX;
+        const minCur = minColWidths[activeColIdx] || 46;
+        const minNext = minColWidths[activeColIdx + 1] || 46;
+
+        let newCurW = Math.max(minCur, colStartW + deltaRight);
+        let actualDelta = newCurW - colStartW;
+        let newNextW = nextColStartW - actualDelta;
+
+        if (newNextW < minNext) {{
+          newNextW = minNext;
+          actualDelta = nextColStartW - minNext;
+          newCurW = colStartW + actualDelta;
+        }}
+
+        const tblW = tbl.getBoundingClientRect().width || (wrap ? wrap.clientWidth : 1000) || 1000;
+        if (cols[activeColIdx]) cols[activeColIdx].style.width = ((newCurW / tblW) * 100).toFixed(2) + '%';
+        if (cols[activeColIdx + 1]) cols[activeColIdx + 1].style.width = ((newNextW / tblW) * 100).toFixed(2) + '%';
+
+        tbl.style.width = '100%';
+        updateIframeHeight();
+        return;
+      }}
+
+      if (activeRowTr !== null) {{
+        e.preventDefault();
+        const deltaY = e.clientY - rowStartY;
+        const minH = (activeRowKey === 'header') ? 34 : 28;
+        const newH = Math.max(minH, Math.round(rowStartH + deltaY));
+        activeRowTr.style.height = newH + 'px';
+        updateIframeHeight();
+        return;
+      }}
+    }});
+
+    window.addEventListener('mouseup', function() {{
+      if (activeColIdx !== null) {{
+        saveColumnWidths();
+        activeColIdx = null;
+        if (activeColHandle) {{
+          activeColHandle.classList.remove('active-resize');
+          activeColHandle = null;
+        }}
+        document.body.classList.remove('is-resizing-col');
+        updateIframeHeight();
+      }}
+      if (activeRowTr !== null) {{
+        const finalH = activeRowTr.getBoundingClientRect().height;
+        if (activeRowKey) saveRowHeight(activeRowKey, finalH);
+        activeRowTr = null;
+        activeRowKey = null;
+        if (activeRowHandle) {{
+          activeRowHandle.classList.remove('active-resize');
+          activeRowHandle = null;
+        }}
+        document.body.classList.remove('is-resizing-row');
+        updateIframeHeight();
+      }}
+    }});
+
+    const resetBtn = document.getElementById(cfg.resetBtnId);
+    if (resetBtn) {{
+      resetBtn.addEventListener('click', function() {{
+        try {{
+          localStorage.removeItem(colKey);
+          localStorage.removeItem(rowKey);
+        }} catch (e) {{}}
+        initColumnWidths(true);
+        initRowHeights(true);
+      }});
+    }}
+
+    initColumnWidths(false);
+    initRowHeights(false);
+
+    return {{
+      onVisible: function() {{
+        if (wrap && wrap.clientWidth > 350 && !hasInitVisible) {{
+          hasInitVisible = true;
+          initColumnWidths(false);
+          initRowHeights(false);
+        }}
+      }},
+      applySavedRowHeights: function() {{
+        initRowHeights(false);
+      }},
+    }};
+  }}
+
+  const agrCtrl = createResizableTableController({{
+    table: agrTable,
+    wrapper: agrWrapper,
+    headerTrId: 'agr-header-tr',
+    colPrefix: 'agr-col-',
+    colStorageKey: '{col_storage_key}',
+    rowStorageKey: '{row_storage_key}',
+    resetBtnId: 'agr-reset-dims-btn',
+    nCols: AGR_N_COLS,
+    defaultRatios: AGR_DEFAULT_RATIOS,
+    minColWidths: AGR_MIN_COL_WIDTHS,
+  }});
+
+  const woCtrl = createResizableTableController({{
+    table: woTable,
+    wrapper: woWrapper,
+    headerTrId: 'wo-header-tr',
+    colPrefix: 'wo-col-',
+    colStorageKey: '{wo_col_storage_key}',
+    rowStorageKey: '{wo_row_storage_key}',
+    resetBtnId: 'wo-reset-dims-btn',
+    nCols: WO_N_COLS,
+    defaultRatios: WO_DEFAULT_RATIOS,
+    minColWidths: WO_MIN_COL_WIDTHS,
+  }});
+
   if (typeof ResizeObserver !== 'undefined' && rootContainer) {{
     const ro = new ResizeObserver(function() {{
-      if (wrapper && wrapper.clientWidth > 350 && !hasInitializedVisibleWidth) {{
-        hasInitializedVisibleWidth = true;
-        initColumnWidths(false);
-        initRowHeights(false);
-      }}
+      agrCtrl.onVisible();
+      woCtrl.onVisible();
       updateIframeHeight();
     }});
     ro.observe(rootContainer);
-    if (wrapper) ro.observe(wrapper);
+    if (agrWrapper) ro.observe(agrWrapper);
+    if (woWrapper) ro.observe(woWrapper);
   }}
 
-  function initColumnWidths(forceDefault) {{
-    let savedWidths = null;
-    if (!forceDefault) {{
-      try {{
-        const raw = localStorage.getItem(COL_STORAGE_KEY);
-        if (raw) {{
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length === N_COLS && parsed.every(x => typeof x === 'number' && x >= 30)) {{
-            savedWidths = parsed;
-          }}
-        }}
-      }} catch (e) {{}}
-    }}
-    if (savedWidths) {{
-      const totalW = savedWidths.reduce((a, b) => a + b, 0);
-      if (totalW > 0) {{
-        for (let i = 0; i < N_COLS; i++) {{
-          if (cols[i]) cols[i].style.width = ((savedWidths[i] / totalW) * 100).toFixed(2) + '%';
-        }}
-      }}
-    }} else {{
-      for (let i = 0; i < N_COLS; i++) {{
-        if (cols[i]) cols[i].style.width = (DEFAULT_RATIOS[i] * 100).toFixed(2) + '%';
-      }}
-    }}
-    table.style.width = '100%';
-    updateIframeHeight();
-  }}
-
-  function initRowHeights(forceDefault) {{
-    if (forceDefault) {{
-      const hdrTr = document.getElementById('agr-header-tr');
-      if (hdrTr) hdrTr.style.height = '';
-      document.querySelectorAll('tr.agr-row').forEach(tr => {{ tr.style.height = ''; }});
-      updateIframeHeight();
-      return;
-    }}
-    try {{
-      const raw = localStorage.getItem(ROW_STORAGE_KEY);
-      if (!raw) return;
-      const savedRows = JSON.parse(raw);
-      if (savedRows && typeof savedRows === 'object') {{
-        if (savedRows['header']) {{
-          const hdrTr = document.getElementById('agr-header-tr');
-          if (hdrTr) hdrTr.style.height = savedRows['header'] + 'px';
-        }}
-        document.querySelectorAll('tr.agr-row').forEach(tr => {{
-          const rIdx = tr.getAttribute('data-row-idx');
-          if (rIdx && savedRows[rIdx]) {{
-            tr.style.height = savedRows[rIdx] + 'px';
-          }}
-        }});
-      }}
-    }} catch (e) {{}}
-    updateIframeHeight();
-  }}
-
-  function saveColumnWidths() {{
-    try {{
-      const ths = table.querySelectorAll('thead th.agr-th');
-      const arr = Array.from(ths).map(th => Math.round(th.getBoundingClientRect().width));
-      if (arr.length === N_COLS) {{
-        localStorage.setItem(COL_STORAGE_KEY, JSON.stringify(arr));
-      }}
-    }} catch (e) {{}}
-  }}
-
-  function saveRowHeight(rowKey, hPx) {{
-    try {{
-      let savedRows = {{}};
-      const raw = localStorage.getItem(ROW_STORAGE_KEY);
-      if (raw) savedRows = JSON.parse(raw) || {{}};
-      savedRows[rowKey] = Math.round(hPx);
-      localStorage.setItem(ROW_STORAGE_KEY, JSON.stringify(savedRows));
-    }} catch (e) {{}}
-  }}
-
-  initColumnWidths(false);
-  initRowHeights(false);
-
-  // ── Column Width Mouse-Drag Resizing (LTR) ──
-  let activeColIdx = null;
-  let colStartX = 0;
-  let colStartW = 0;
-  let nextColStartW = 0;
-  let activeColHandle = null;
-
-  document.querySelectorAll('.col-resizer').forEach(handle => {{
-    handle.addEventListener('mousedown', function(e) {{
-      e.preventDefault();
-      e.stopPropagation();
-      const cIdx = parseInt(handle.getAttribute('data-col'), 10);
-      if (isNaN(cIdx) || cIdx < 0 || cIdx >= N_COLS - 1) return;
-
-      const ths = table.querySelectorAll('thead th.agr-th');
-      const curWidths = Array.from(ths).map(th => th.getBoundingClientRect().width);
-      for (let i = 0; i < N_COLS; i++) {{
-        if (cols[i]) cols[i].style.width = Math.round(curWidths[i]) + 'px';
-      }}
-
-      activeColIdx = cIdx;
-      colStartX = e.clientX;
-      colStartW = curWidths[cIdx];
-      nextColStartW = curWidths[cIdx + 1];
-      activeColHandle = handle;
-      handle.classList.add('active-resize');
-      document.body.classList.add('is-resizing-col');
-    }});
-  }});
-
-  // ── Row Height Mouse-Drag Resizing ──
-  let activeRowTr = null;
-  let activeRowKey = null;
-  let rowStartY = 0;
-  let rowStartH = 0;
-  let activeRowHandle = null;
-
-  document.querySelectorAll('.row-resizer').forEach(handle => {{
-    handle.addEventListener('mousedown', function(e) {{
-      e.preventDefault();
-      e.stopPropagation();
-      const rKey = handle.getAttribute('data-row');
-      const tr = handle.closest('tr');
-      if (!tr) return;
-
-      activeRowTr = tr;
-      activeRowKey = rKey;
-      rowStartY = e.clientY;
-      rowStartH = tr.getBoundingClientRect().height;
-      activeRowHandle = handle;
-      handle.classList.add('active-resize');
-      document.body.classList.add('is-resizing-row');
-    }});
-  }});
-
-  window.addEventListener('mousemove', function(e) {{
-    if (activeColIdx !== null) {{
-      e.preventDefault();
-      const deltaRight = e.clientX - colStartX;
-      const minCur = MIN_COL_WIDTHS[activeColIdx] || 46;
-      const minNext = MIN_COL_WIDTHS[activeColIdx + 1] || 46;
-
-      let newCurW = Math.max(minCur, colStartW + deltaRight);
-      let actualDelta = newCurW - colStartW;
-      let newNextW = nextColStartW - actualDelta;
-
-      if (newNextW < minNext) {{
-        newNextW = minNext;
-        actualDelta = nextColStartW - minNext;
-        newCurW = colStartW + actualDelta;
-      }}
-
-      const tblW = table.getBoundingClientRect().width || (wrapper ? wrapper.clientWidth : 1000) || 1000;
-      if (cols[activeColIdx]) cols[activeColIdx].style.width = ((newCurW / tblW) * 100).toFixed(2) + '%';
-      if (cols[activeColIdx + 1]) cols[activeColIdx + 1].style.width = ((newNextW / tblW) * 100).toFixed(2) + '%';
-
-      table.style.width = '100%';
-      updateIframeHeight();
-      return;
-    }}
-
-    if (activeRowTr !== null) {{
-      e.preventDefault();
-      const deltaY = e.clientY - rowStartY;
-      const minH = (activeRowKey === 'header') ? 34 : 28;
-      const newH = Math.max(minH, Math.round(rowStartH + deltaY));
-      activeRowTr.style.height = newH + 'px';
-      updateIframeHeight();
-      return;
-    }}
-  }});
-
-  window.addEventListener('mouseup', function() {{
-    if (activeColIdx !== null) {{
-      saveColumnWidths();
-      activeColIdx = null;
-      if (activeColHandle) {{
-        activeColHandle.classList.remove('active-resize');
-        activeColHandle = null;
-      }}
-      document.body.classList.remove('is-resizing-col');
-      updateIframeHeight();
-    }}
-    if (activeRowTr !== null) {{
-      const finalH = activeRowTr.getBoundingClientRect().height;
-      if (activeRowKey) saveRowHeight(activeRowKey, finalH);
-      activeRowTr = null;
-      activeRowKey = null;
-      if (activeRowHandle) {{
-        activeRowHandle.classList.remove('active-resize');
-        activeRowHandle = null;
-      }}
-      document.body.classList.remove('is-resizing-row');
-      updateIframeHeight();
-    }}
-  }});
-
-  // Reset Dimensions button
-  const resetBtn = document.getElementById('agr-reset-dims-btn');
-  if (resetBtn) {{
-    resetBtn.addEventListener('click', function() {{
-      try {{
-        localStorage.removeItem(COL_STORAGE_KEY);
-        localStorage.removeItem(ROW_STORAGE_KEY);
-      }} catch (e) {{}}
-      initColumnWidths(true);
-      initRowHeights(true);
-    }});
-  }}
-
-  // ── Live Estimated cost calculation + mutually-exclusive per-price Select sync ──
+  // ── Live Estimated cost calculation + Bidirectional Agreement <-> W.O Table Sync ──
   const pendingUpdates = {{}};
   let syncTimer = null;
 
@@ -1330,21 +1645,221 @@ def _build_agreement_resizable_table_html(
     return n.toLocaleString('en-US', {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
   }}
 
-  function recomputeRowAndQueue(tr, rk, delayMs) {{
-    if (!tr || !rk) return;
+  function findRowByRk(tbodyEl, rk) {{
+    if (!tbodyEl || !rk) return null;
+    const rows = tbodyEl.querySelectorAll('tr[data-rk]');
+    for (let i = 0; i < rows.length; i++) {{
+      if (rows[i].getAttribute('data-rk') === rk) return rows[i];
+    }}
+    return null;
+  }}
+
+  function computeRowState(tr) {{
+    const qtyInp = tr.querySelector('.agr-qty-input');
+    const qty = qtyInp ? Math.max(0, parseFloat(qtyInp.value) || 0) : 0;
+    if (tr.classList.contains('wo-row')) {{
+      const selPcol = tr.getAttribute('data-sel-pcol') || '';
+      const selPrice = parseFloat(tr.getAttribute('data-sel-price')) || 0;
+      const estCost = (selPcol && qty > 0) ? (qty * selPrice) : 0;
+      return {{ qty, selPcol, selPrice, estCost, activeChk: null }};
+    }}
     const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
     const activeChk = chks.find(c => c.checked) || null;
-    const qtyInp = tr.querySelector('.agr-qty-input');
-    const estSpan = tr.querySelector('.agr-est-val');
-
-    const qty = qtyInp ? Math.max(0, parseFloat(qtyInp.value) || 0) : 0;
     const selPcol = activeChk ? (activeChk.getAttribute('data-pcol') || '') : '';
     const selPrice = activeChk ? (parseFloat(activeChk.getAttribute('data-price')) || 0) : 0;
     const estCost = (selPcol && qty > 0) ? (qty * selPrice) : 0;
+    return {{ qty, selPcol, selPrice, estCost, activeChk }};
+  }}
 
+  function applyWoPriceCells(woTr, selPcol, selPrice) {{
+    if (!woTr) return;
+    woTr.setAttribute('data-sel-pcol', selPcol || '');
+    woTr.setAttribute('data-sel-price', (Number(selPrice) || 0).toFixed(2));
+    woTr.querySelectorAll('td.cell-price-ml[data-pcol]').forEach(td => {{
+      const tdPcol = td.getAttribute('data-pcol') || '';
+      const wrap = td.querySelector('.cell-center-wrap');
+      const rawStr = td.getAttribute('data-raw-price-str') || formatMoney(selPrice);
+      if (tdPcol === selPcol) {{
+        td.classList.remove('cell-price-muted');
+        if (wrap) wrap.textContent = rawStr;
+      }} else {{
+        td.classList.add('cell-price-muted');
+        if (wrap) wrap.textContent = '—';
+      }}
+    }});
+  }}
+
+  function applyRowVisuals(tr, selPcol, qtyValStr, estCost, isAgrTable) {{
+    if (!tr) return;
+    tr.querySelectorAll('.agr-price-chk').forEach(c => {{
+      c.checked = Boolean(selPcol && c.getAttribute('data-pcol') === selPcol);
+    }});
+    const qtyInp = tr.querySelector('.agr-qty-input');
+    if (qtyInp && qtyValStr !== null && qtyValStr !== undefined && document.activeElement !== qtyInp) {{
+      qtyInp.value = qtyValStr;
+    }}
+    const estSpan = tr.querySelector('.agr-est-val');
     if (estSpan) estSpan.textContent = formatMoney(estCost);
-    tr.classList.toggle('agr-row-selected', Boolean(selPcol));
+    if (isAgrTable) {{
+      tr.classList.toggle('agr-row-selected', Boolean(selPcol));
+    }}
+  }}
 
+  function refreshWoTableSummary() {{
+    if (!woTbody) return;
+    const woRows = Array.from(woTbody.querySelectorAll('tr.wo-row'));
+    let grandTotal = 0;
+    woRows.forEach((tr, idx) => {{
+      tr.classList.toggle('agr-even-row', idx % 2 === 0);
+      tr.classList.toggle('agr-odd-row', idx % 2 !== 0);
+      const st = computeRowState(tr);
+      grandTotal += st.estCost;
+    }});
+
+    const count = woRows.length;
+    knownCartCount = count;
+    const formattedTotal = formatMoney(grandTotal);
+
+    const cntEl = document.getElementById('wo-selected-count');
+    if (cntEl) cntEl.textContent = String(count);
+    const bannerTotEl = document.getElementById('wo-banner-total');
+    if (bannerTotEl) bannerTotEl.textContent = formattedTotal;
+    const tfootCntEl = document.getElementById('wo-tfoot-count');
+    if (tfootCntEl) tfootCntEl.textContent = String(count);
+    const tfootTotEl = document.getElementById('wo-grand-total-val');
+    if (tfootTotEl) tfootTotEl.textContent = formattedTotal;
+
+    if (woEmptyRow) woEmptyRow.style.display = (count === 0) ? '' : 'none';
+    if (woTfoot) woTfoot.style.display = (count === 0) ? 'none' : '';
+
+    updateEmptySelBtnState();
+    updateIframeHeight();
+  }}
+
+  function getLiveQtyForRk(rk) {{
+    if (!woTbody || !rk) return {{ qty: 0, qtyStr: '0' }};
+    const woTr = findRowByRk(woTbody, rk);
+    if (!woTr) return {{ qty: 0, qtyStr: '0' }};
+    const qInp = woTr.querySelector('.agr-qty-input');
+    if (!qInp) return {{ qty: 0, qtyStr: '0' }};
+    return {{ qty: Math.max(0, parseFloat(qInp.value) || 0), qtyStr: qInp.value || '0' }};
+  }}
+
+  function createWoQtyTd(rk, qtyValStr) {{
+    const qtyTd = document.createElement('td');
+    qtyTd.className = 'agr-td cell-qty' + (WO_QTY_HAS_DIVIDER ? ' price-group-divider-r' : '');
+    const wrapDiv = document.createElement('div');
+    wrapDiv.className = 'cell-center-wrap';
+    const qtyInput = document.createElement('input');
+    qtyInput.type = 'number';
+    qtyInput.className = 'agr-qty-input';
+    qtyInput.min = '0';
+    qtyInput.step = '1';
+    qtyInput.value = (qtyValStr !== null && qtyValStr !== undefined && String(qtyValStr) !== '') ? String(qtyValStr) : '0';
+    qtyInput.setAttribute('data-rk', rk);
+    wrapDiv.appendChild(qtyInput);
+    const resDiv = document.createElement('div');
+    resDiv.className = 'row-resizer';
+    resDiv.setAttribute('data-row', 'wo_' + rk);
+    resDiv.setAttribute('title', 'Drag with mouse to resize row height');
+    qtyTd.appendChild(wrapDiv);
+    qtyTd.appendChild(resDiv);
+    return qtyTd;
+  }}
+
+  function createWoDeleteTd(rk) {{
+    const delTd = document.createElement('td');
+    delTd.className = 'agr-td cell-wo-del';
+    const wrapDiv = document.createElement('div');
+    wrapDiv.className = 'cell-center-wrap';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wo-del-btn';
+    btn.setAttribute('data-rk', rk);
+    btn.setAttribute('title', 'حذف البند');
+    btn.textContent = 'X';
+    wrapDiv.appendChild(btn);
+    const resDiv = document.createElement('div');
+    resDiv.className = 'row-resizer';
+    resDiv.setAttribute('data-row', 'wo_' + rk);
+    resDiv.setAttribute('title', 'Drag with mouse to resize row height');
+    delTd.appendChild(wrapDiv);
+    delTd.appendChild(resDiv);
+    return delTd;
+  }}
+
+  function syncAgrRowToWoTable(agrTr, rk, selPcol, selPrice, qtyValStr, estCost) {{
+    if (!woTbody || !rk) return;
+    let woTr = findRowByRk(woTbody, rk);
+    if (!selPcol) {{
+      if (woTr) woTr.remove();
+      refreshWoTableSummary();
+      return;
+    }}
+
+    if (!woTr && agrTr) {{
+      woTr = agrTr.cloneNode(true);
+      woTr.classList.remove('agr-row-selected');
+      woTr.classList.add('wo-row');
+      woTr.style.display = '';
+      woTr.style.height = '';
+      woTr.setAttribute('data-row-idx', 'wo_' + rk);
+      woTr.querySelectorAll('.row-resizer').forEach(r => r.setAttribute('data-row', 'wo_' + rk));
+
+      // Remove Select checkbox columns (Table 2 never shows Select columns)
+      woTr.querySelectorAll('td.cell-sel-ml').forEach(td => td.remove());
+
+      // Inject the Req. Quantity cell at WO_QTY_COL_IDX
+      if (!woTr.querySelector('.agr-qty-input') && WO_QTY_COL_IDX >= 0) {{
+        const qtyTd = createWoQtyTd(rk, qtyValStr);
+        if (WO_QTY_COL_IDX < woTr.children.length) {{
+          woTr.insertBefore(qtyTd, woTr.children[WO_QTY_COL_IDX]);
+        }} else {{
+          woTr.appendChild(qtyTd);
+        }}
+      }}
+
+      // Append the red "X" delete button cell as the last column
+      if (!woTr.querySelector('.wo-del-btn')) {{
+        woTr.appendChild(createWoDeleteTd(rk));
+      }}
+
+      // Normalize amber price-group dividers to match server-rendered Table 2 cells
+      const divSet = new Set(WO_DIVIDER_INDICES);
+      Array.from(woTr.children).forEach((td, idx) => {{
+        td.classList.toggle('price-group-divider-r', divSet.has(idx));
+      }});
+
+      // Insert in ascending Excel sheet order
+      const newOrder = parseInt(woTr.getAttribute('data-excel-order') || '0', 10) || 0;
+      const existingRows = Array.from(woTbody.querySelectorAll('tr.wo-row'));
+      let insertBeforeNode = woEmptyRow || null;
+      for (let i = 0; i < existingRows.length; i++) {{
+        const exOrder = parseInt(existingRows[i].getAttribute('data-excel-order') || '0', 10) || 0;
+        if (newOrder < exOrder) {{
+          insertBeforeNode = existingRows[i];
+          break;
+        }}
+      }}
+      woTbody.insertBefore(woTr, insertBeforeNode);
+    }}
+
+    if (woTr) {{
+      applyWoPriceCells(woTr, selPcol, selPrice);
+      applyRowVisuals(woTr, selPcol, qtyValStr, estCost, false);
+    }}
+    refreshWoTableSummary();
+  }}
+
+  function syncWoRowToAgrTable(rk, selPcol, qtyValStr, estCost) {{
+    if (!agrTbody || !rk) return;
+    const agrTr = findRowByRk(agrTbody, rk);
+    if (!agrTr) return;
+    applyRowVisuals(agrTr, selPcol, qtyValStr, estCost, true);
+  }}
+
+  function queueRowSync(rk, selPcol, qty, delayMs) {{
+    if (!rk) return;
     pendingUpdates[rk] = {{ selected_price_col: selPcol, qty: qty }};
     updateEmptySelBtnState();
     if (syncTimer) clearTimeout(syncTimer);
@@ -1381,21 +1896,26 @@ def _build_agreement_resizable_table_html(
     const payload = {{ ts: Date.now(), updates: Object.assign({{}}, pendingUpdates) }};
     for (const k of keys) delete pendingUpdates[k];
 
-    const badge = document.getElementById('agr-save-indicator');
-    if (badge) {{
-      badge.style.display = 'inline-flex';
-      setTimeout(() => {{ badge.style.display = 'none'; }}, 2000);
-    }}
+    ['agr-save-indicator', 'wo-save-indicator'].forEach(function(id) {{
+      const badge = document.getElementById(id);
+      if (badge) {{
+        badge.style.display = 'inline-flex';
+        setTimeout(() => {{ badge.style.display = 'none'; }}, 2000);
+      }}
+    }});
 
     dispatchCartPayload(payload);
   }}
 
   const emptySelBtn = document.getElementById('agr-empty-sel-btn');
+  const woEmptySelBtn = document.getElementById('wo-empty-sel-btn');
 
   function updateEmptySelBtnState() {{
-    if (!emptySelBtn) return;
-    const anyChecked = document.querySelectorAll('.agr-price-chk:checked').length > 0;
-    emptySelBtn.disabled = !(anyChecked || knownCartCount > 0);
+    const woRowCount = woTbody ? woTbody.querySelectorAll('tr.wo-row').length : 0;
+    const anyAgrChecked = agrTbody ? agrTbody.querySelectorAll('.agr-price-chk:checked').length > 0 : false;
+    const isDisabled = !(woRowCount > 0 || anyAgrChecked || knownCartCount > 0);
+    if (emptySelBtn) emptySelBtn.disabled = isDisabled;
+    if (woEmptySelBtn) woEmptySelBtn.disabled = isDisabled;
   }}
 
   function playEmptySelectionBeep() {{
@@ -1479,11 +1999,16 @@ def _build_agreement_resizable_table_html(
       if (syncTimer) {{ clearTimeout(syncTimer); syncTimer = null; }}
       for (const k of Object.keys(pendingUpdates)) delete pendingUpdates[k];
       knownCartCount = 0;
-      document.querySelectorAll('.agr-price-chk').forEach(c => {{ c.checked = false; }});
-      document.querySelectorAll('.agr-qty-input').forEach(inp => {{ inp.value = '0'; }});
-      document.querySelectorAll('.agr-est-val').forEach(sp => {{ sp.textContent = '0.00'; }});
-      document.querySelectorAll('#agr-tbody tr.agr-row').forEach(tr => {{ tr.classList.remove('agr-row-selected'); }});
-      updateEmptySelBtnState();
+      if (agrTbody) {{
+        agrTbody.querySelectorAll('.agr-price-chk').forEach(c => {{ c.checked = false; }});
+        agrTbody.querySelectorAll('.agr-qty-input').forEach(inp => {{ inp.value = '0'; }});
+        agrTbody.querySelectorAll('.agr-est-val').forEach(sp => {{ sp.textContent = '0.00'; }});
+        agrTbody.querySelectorAll('tr.agr-row').forEach(tr => {{ tr.classList.remove('agr-row-selected'); }});
+      }}
+      if (woTbody) {{
+        woTbody.querySelectorAll('tr.wo-row').forEach(tr => tr.remove());
+      }}
+      refreshWoTableSummary();
       dispatchCartPayload({{ ts: Date.now(), action: 'clear_all_selection' }});
     }});
 
@@ -1496,61 +2021,320 @@ def _build_agreement_resizable_table_html(
     targetDoc.body.appendChild(backdrop);
   }}
 
-  if (emptySelBtn) {{
-    emptySelBtn.addEventListener('click', function() {{
-      if (emptySelBtn.disabled) return;
+  [emptySelBtn, woEmptySelBtn].forEach(function(btn) {{
+    if (!btn) return;
+    btn.addEventListener('click', function() {{
+      if (btn.disabled) return;
       playEmptySelectionBeep();
       showEmptySelectionConfirmModal();
     }});
+  }});
+
+  function getParentScrollInfo() {{
+    try {{
+      const pWin = (window.parent && window.parent.document) ? window.parent : null;
+      if (!pWin) return null;
+      const pDoc = pWin.document;
+      const targets = [];
+      const seen = new Set();
+      const addEl = function(el) {{
+        if (!el || seen.has(el)) return;
+        seen.add(el);
+        targets.push(el);
+      }};
+      if (window.frameElement) {{
+        let cur = window.frameElement.parentElement;
+        while (cur && cur !== pDoc.body && cur !== pDoc.documentElement) {{
+          if (cur.scrollHeight > cur.clientHeight + 2) addEl(cur);
+          cur = cur.parentElement;
+        }}
+      }}
+      addEl(pDoc.querySelector('section[data-testid="stMain"]'));
+      addEl(pDoc.querySelector('div[data-testid="stAppViewContainer"]'));
+      addEl(pDoc.scrollingElement || pDoc.documentElement);
+      return {{ pWin, pDoc, targets }};
+    }} catch (e) {{
+      return null;
+    }}
   }}
 
-  // Mutually exclusive Select checkboxes per row
-  document.querySelectorAll('.agr-price-chk').forEach(chk => {{
-    chk.addEventListener('change', function() {{
-      const rk = chk.getAttribute('data-rk');
-      const tr = chk.closest('tr');
-      if (chk.checked && tr) {{
-        tr.querySelectorAll('.agr-price-chk').forEach(other => {{
-          if (other !== chk) other.checked = false;
+  function saveAgrAnchorState(stayOnAgrTable) {{
+    try {{
+      const info = getParentScrollInfo();
+      if (!info) return;
+      const tops = info.targets.map(el => ({{ el: el, top: el.scrollTop }}));
+      info.pWin.__agrScrollAnchor = {{
+        ts: Date.now(),
+        stayOnAgr: Boolean(stayOnAgrTable),
+        agrTop: agrWrapper ? agrWrapper.scrollTop : 0,
+        woTop: woWrapper ? woWrapper.scrollTop : 0,
+        winY: info.pWin.scrollY || 0,
+        tops: tops,
+      }};
+    }} catch (e) {{}}
+  }}
+
+  function restoreAgrAnchorState() {{
+    try {{
+      const info = getParentScrollInfo();
+      if (!info) return;
+      const st = info.pWin.__agrScrollAnchor;
+      if (!st || (Date.now() - st.ts) > 6000) return;
+
+      if (agrWrapper && typeof st.agrTop === 'number') {{
+        agrWrapper.scrollTop = st.agrTop;
+      }}
+      if (woWrapper && typeof st.woTop === 'number') {{
+        woWrapper.scrollTop = st.woTop;
+      }}
+      if (Array.isArray(st.tops)) {{
+        st.tops.forEach(item => {{
+          try {{
+            if (item && item.el && item.el.isConnected) {{
+              item.el.scrollTop = item.top;
+            }}
+          }} catch (e) {{}}
         }});
       }}
-      recomputeRowAndQueue(tr, rk, 80);
-    }});
-  }});
+      try {{
+        if (typeof st.winY === 'number') info.pWin.scrollTo(0, st.winY);
+      }} catch (e) {{}}
 
-  // Req. Quantity live calculation & sync
-  document.querySelectorAll('.agr-qty-input').forEach(inp => {{
-    inp.addEventListener('input', function() {{
-      const rk = inp.getAttribute('data-rk');
-      const tr = inp.closest('tr');
-      if (!tr) return;
-      const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
-      const qty = Math.max(0, parseFloat(inp.value) || 0);
-      if (qty > 0 && chks.length > 0 && !chks.some(c => c.checked)) {{
-        chks[0].checked = true;
+      if (st.stayOnAgr && window.frameElement) {{
+        const rect = window.frameElement.getBoundingClientRect();
+        const vh = info.pWin.innerHeight || 800;
+        if (rect.top > vh * 0.65 || rect.top < -360) {{
+          window.frameElement.scrollIntoView({{ block: 'start', behavior: 'auto' }});
+        }}
       }}
-      const activeChk = chks.find(c => c.checked) || null;
-      const selPrice = activeChk ? (parseFloat(activeChk.getAttribute('data-price')) || 0) : 0;
+    }} catch (e) {{}}
+  }}
+
+  function cleanupExpiredAddToast() {{
+    try {{
+      const pWin = (window.parent && window.parent.document) ? window.parent : window;
+      const el = pWin.document.getElementById('agr-item-added-ok-toast');
+      if (!el) return;
+      const exp = parseInt(el.getAttribute('data-expires-at') || '0', 10) || 0;
+      if (exp && Date.now() >= exp) {{
+        el.remove();
+      }}
+    }} catch (e) {{}}
+  }}
+
+  function showItemAddedSuccessToast() {{
+    try {{
+      const pWin = (window.parent && window.parent.document) ? window.parent : window;
+      const pDoc = pWin.document;
+      const TOAST_ID = 'agr-item-added-ok-toast';
+      const STYLE_ID = 'agr-item-added-ok-toast-style';
+
+      if (pWin.__agrAddToastRemoveTimer) {{
+        try {{ pWin.clearTimeout(pWin.__agrAddToastRemoveTimer); }} catch (e) {{}}
+      }}
+      let stEl = pDoc.getElementById(STYLE_ID);
+      if (!stEl) {{
+        stEl = pDoc.createElement('style');
+        stEl.id = STYLE_ID;
+        (pDoc.head || pDoc.documentElement).appendChild(stEl);
+      }}
+      stEl.textContent = '@keyframes agrAddToastLife{{0%{{opacity:1;visibility:visible;}}80%{{opacity:1;visibility:visible;}}100%{{opacity:0;visibility:hidden;}}}}';
+
+      const old = pDoc.getElementById(TOAST_ID);
+      if (old) old.remove();
+
+      const box = pDoc.createElement('div');
+      box.id = TOAST_ID;
+      box.setAttribute('dir', 'rtl');
+      box.setAttribute('data-expires-at', String(Date.now() + 1250));
+      box.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:9999999;pointer-events:none;background:linear-gradient(145deg,#065f46 0%,#064e3b 100%);border:2px solid #10b981;border-radius:14px;padding:16px 34px;min-width:260px;max-width:440px;text-align:center;color:#ecfdf5;font-family:Segoe UI,Cairo,Tahoma,sans-serif;box-shadow:0 20px 55px rgba(16,185,129,0.50),0 0 0 1px rgba(167,243,208,0.28);animation:agrAddToastLife 1.25s ease forwards;';
+
+      const title = pDoc.createElement('div');
+      title.style.cssText = 'font-size:1.12rem;font-weight:900;color:#6ee7b7;';
+      title.textContent = '✅ تم الاضافة بنجاح';
+
+      box.appendChild(title);
+      pDoc.body.appendChild(box);
+
+      // Schedule DOM removal in the PARENT window realm so it survives iframe reload on Streamlit rerun
+      try {{
+        const parentCleanup = new pWin.Function("var el=document.getElementById('agr-item-added-ok-toast');if(el)el.remove();");
+        pWin.__agrAddToastRemoveTimer = pWin.setTimeout(parentCleanup, 1300);
+      }} catch (e) {{}}
+    }} catch (e) {{}}
+  }}
+
+  // ── Table 1 (Agreement Items Table) Delegated Events ──
+  if (agrTbody) {{
+    agrTbody.addEventListener('change', function(e) {{
+      const target = e.target;
+      if (!target) return;
+
+      if (target.classList.contains('agr-price-chk')) {{
+        const rk = target.getAttribute('data-rk');
+        const tr = target.closest('tr');
+        if (!tr || !rk) return;
+        const wasChecked = Boolean(target.checked);
+        if (wasChecked) {{
+          tr.querySelectorAll('.agr-price-chk').forEach(other => {{
+            if (other !== target) other.checked = false;
+          }});
+        }}
+        const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
+        const activeChk = chks.find(c => c.checked) || null;
+        const selPcol = activeChk ? (activeChk.getAttribute('data-pcol') || '') : '';
+        const selPrice = activeChk ? (parseFloat(activeChk.getAttribute('data-price')) || 0) : 0;
+        const liveQ = getLiveQtyForRk(rk);
+        const estCost = (selPcol && liveQ.qty > 0) ? (liveQ.qty * selPrice) : 0;
+
+        const estSpan = tr.querySelector('.agr-est-val');
+        if (estSpan) estSpan.textContent = formatMoney(estCost);
+        tr.classList.toggle('agr-row-selected', Boolean(selPcol));
+        syncAgrRowToWoTable(tr, rk, selPcol, selPrice, liveQ.qtyStr, estCost);
+        saveAgrAnchorState(true);
+        if (wasChecked && selPcol) {{
+          showItemAddedSuccessToast();
+        }}
+        queueRowSync(rk, selPcol, liveQ.qty, 80);
+        return;
+      }}
+    }});
+  }}
+
+  function showDeleteItemConfirmModal(woTr, rk) {{
+    const targetDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+    const MODAL_ID = 'wo-delete-item-confirm-modal';
+    const existing = targetDoc.getElementById(MODAL_ID);
+    if (existing) existing.remove();
+
+    const codeCell = woTr ? woTr.querySelector('td.cell-code .cell-center-wrap') : null;
+    const descCell = woTr ? woTr.querySelector('td.cell-desc .cell-desc-wrap') : null;
+    const itemCodeTxt = codeCell ? String(codeCell.textContent || '').trim() : '';
+    const itemDescRaw = descCell ? String(descCell.textContent || '').trim() : '';
+    const itemDescShort = itemDescRaw.length > 110 ? (itemDescRaw.slice(0, 110) + '...') : itemDescRaw;
+
+    const backdrop = targetDoc.createElement('div');
+    backdrop.id = MODAL_ID;
+    backdrop.setAttribute('dir', 'rtl');
+    backdrop.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);z-index:9999999;display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Cairo,Tahoma,sans-serif;';
+
+    const card = targetDoc.createElement('div');
+    card.style.cssText = 'width:100%;max-width:460px;background:linear-gradient(145deg,#b91c1c 0%,#7f1d1d 100%);border:2px solid #fca5a5;border-radius:14px;padding:20px 22px;box-shadow:0 22px 55px rgba(185,28,28,0.62),0 0 0 1px rgba(254,202,202,0.22);color:#fef2f2;text-align:right;';
+
+    const hdr = targetDoc.createElement('div');
+    hdr.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:900;color:#ffffff;margin-bottom:10px;';
+    hdr.textContent = '⚠️ تحذير: تأكيد حذف البند';
+
+    const msg = targetDoc.createElement('div');
+    msg.style.cssText = 'font-size:0.95rem;font-weight:700;color:#fef2f2;line-height:1.65;margin-bottom:16px;background:rgba(0,0,0,0.22);border:1px solid rgba(254,202,202,0.35);border-radius:10px;padding:11px 13px;';
+    msg.textContent = 'هل أنت متأكد من حذف هذا البند من جدول "حصر وتكلفة البنود الخاصة بالمقايسة"؟';
+
+    if (itemCodeTxt || itemDescShort) {{
+      const itemMeta = targetDoc.createElement('div');
+      itemMeta.setAttribute('dir', 'ltr');
+      itemMeta.style.cssText = 'margin-top:8px;padding-top:7px;border-top:1px solid rgba(254,202,202,0.28);font-size:0.86rem;font-weight:700;color:#fde047;text-align:left;line-height:1.45;';
+      itemMeta.textContent = (itemCodeTxt ? ('[' + itemCodeTxt + '] ') : '') + itemDescShort;
+      msg.appendChild(itemMeta);
+    }}
+
+    const btnsRow = targetDoc.createElement('div');
+    btnsRow.style.cssText = 'display:flex;gap:10px;justify-content:flex-start;';
+
+    const btnConfirm = targetDoc.createElement('button');
+    btnConfirm.type = 'button';
+    btnConfirm.textContent = 'تأكيد الحذف';
+    btnConfirm.style.cssText = 'flex:1;padding:9px 14px;border-radius:9px;border:1.5px solid #fecaca;background:linear-gradient(135deg,#dc2626 0%,#991b1b 100%);color:#ffffff;font-size:0.94rem;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.35);';
+
+    const btnCancel = targetDoc.createElement('button');
+    btnCancel.type = 'button';
+    btnCancel.textContent = 'إلغاء';
+    btnCancel.style.cssText = 'flex:1;padding:9px 14px;border-radius:9px;border:1.5px solid rgba(254,202,202,0.55);background:rgba(15,23,42,0.85);color:#f8fafc;font-size:0.94rem;font-weight:800;cursor:pointer;';
+
+    function onKeyDown(ev) {{
+      if (ev.key === 'Escape') closeModal();
+    }}
+
+    function closeModal() {{
+      try {{ targetDoc.removeEventListener('keydown', onKeyDown); }} catch (e) {{}}
+      try {{ backdrop.remove(); }} catch (e) {{}}
+    }}
+
+    targetDoc.addEventListener('keydown', onKeyDown);
+    btnCancel.addEventListener('click', closeModal);
+    backdrop.addEventListener('click', function(ev) {{
+      if (ev.target === backdrop) closeModal();
+    }});
+    btnConfirm.addEventListener('click', function() {{
+      btnConfirm.disabled = true;
+      closeModal();
+      const targetRow = woTr && woTr.parentElement ? woTr : findRowByRk(woTbody, rk);
+      if (targetRow) targetRow.remove();
+      syncWoRowToAgrTable(rk, '', '0', 0);
+      refreshWoTableSummary();
+      queueRowSync(rk, '', 0, 50);
+    }});
+
+    btnsRow.appendChild(btnConfirm);
+    btnsRow.appendChild(btnCancel);
+    card.appendChild(hdr);
+    card.appendChild(msg);
+    card.appendChild(btnsRow);
+    backdrop.appendChild(card);
+    targetDoc.body.appendChild(backdrop);
+  }}
+
+  // ── Table 2 (Active W.O Table: حصر وتكلفة البنود الخاصة بالمقايسة) Delegated Events ──
+  if (woTbody) {{
+    woTbody.addEventListener('click', function(e) {{
+      const delBtn = e.target && e.target.closest ? e.target.closest('.wo-del-btn') : null;
+      if (!delBtn || !woTbody.contains(delBtn)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rk = delBtn.getAttribute('data-rk');
+      const tr = delBtn.closest('tr');
+      if (!rk || !tr) return;
+      playEmptySelectionBeep();
+      showDeleteItemConfirmModal(tr, rk);
+    }});
+
+    woTbody.addEventListener('change', function(e) {{
+      const target = e.target;
+      if (!target) return;
+
+      if (target.classList.contains('agr-qty-input')) {{
+        const rk = target.getAttribute('data-rk');
+        const tr = target.closest('tr');
+        if (!tr || !rk) return;
+        const st = computeRowState(tr);
+        const estSpan = tr.querySelector('.agr-est-val');
+        if (estSpan) estSpan.textContent = formatMoney(st.estCost);
+        syncWoRowToAgrTable(rk, st.selPcol, target.value, st.estCost);
+        refreshWoTableSummary();
+        queueRowSync(rk, st.selPcol, st.qty, 120);
+      }}
+    }});
+
+    woTbody.addEventListener('input', function(e) {{
+      const target = e.target;
+      if (!target || !target.classList.contains('agr-qty-input')) return;
+      const rk = target.getAttribute('data-rk');
+      const tr = target.closest('tr');
+      if (!tr || !rk) return;
+      const st = computeRowState(tr);
       const estSpan = tr.querySelector('.agr-est-val');
-      if (estSpan) estSpan.textContent = formatMoney(activeChk ? qty * selPrice : 0);
+      if (estSpan) estSpan.textContent = formatMoney(st.estCost);
+      syncWoRowToAgrTable(rk, st.selPcol, target.value, st.estCost);
+      refreshWoTableSummary();
     }});
-    inp.addEventListener('change', function() {{
-      const rk = inp.getAttribute('data-rk');
-      const tr = inp.closest('tr');
-      if (!tr) return;
-      const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
-      const qty = Math.max(0, parseFloat(inp.value) || 0);
-      if (qty > 0 && chks.length > 0 && !chks.some(c => c.checked)) {{
-        chks[0].checked = true;
-      }}
-      recomputeRowAndQueue(tr, rk, 120);
-    }});
-    inp.addEventListener('keydown', function(e) {{
-      if (e.key === 'Enter') inp.blur();
-    }});
-  }});
 
-  // ── Instant Live Search ──
+    woTbody.addEventListener('keydown', function(e) {{
+      if (e.key === 'Enter' && e.target && e.target.classList.contains('agr-qty-input')) {{
+        e.target.blur();
+      }}
+    }});
+  }}
+
+  // ── Instant Live Search (scoped strictly to Agreement Items Table #agr-tbody) ──
   function applyLiveSearch(rawQuery) {{
     const q = String(rawQuery || '').trim().toLowerCase();
     const tokens = q ? q.split(/\\s+/).filter(Boolean) : [];
@@ -1602,19 +2386,156 @@ def _build_agreement_resizable_table_html(
     }} catch (e) {{}}
   }}
 
+  cleanupExpiredAddToast();
   bindParentLiveSearch();
+  restoreAgrAnchorState();
   window.addEventListener('load', function() {{
+    cleanupExpiredAddToast();
     bindParentLiveSearch();
     updateIframeHeight();
+    restoreAgrAnchorState();
   }});
   window.addEventListener('resize', updateIframeHeight);
-  setTimeout(function() {{ bindParentLiveSearch(); updateIframeHeight(); }}, 80);
-  setTimeout(function() {{ bindParentLiveSearch(); updateIframeHeight(); }}, 300);
-  setTimeout(function() {{ bindParentLiveSearch(); updateIframeHeight(); }}, 800);
+  setTimeout(function() {{ bindParentLiveSearch(); updateIframeHeight(); restoreAgrAnchorState(); }}, 60);
+  setTimeout(function() {{ bindParentLiveSearch(); updateIframeHeight(); restoreAgrAnchorState(); }}, 220);
+  setTimeout(function() {{
+    bindParentLiveSearch();
+    updateIframeHeight();
+    restoreAgrAnchorState();
+    cleanupExpiredAddToast();
+    try {{
+      if (window.parent && window.parent.__agrScrollAnchor && (Date.now() - window.parent.__agrScrollAnchor.ts) > 400) {{
+        delete window.parent.__agrScrollAnchor;
+      }}
+    }} catch (e) {{}}
+  }}, 500);
+  setTimeout(function() {{ cleanupExpiredAddToast(); }}, 1400);
 }})();
 </script>
 </body>
 </html>"""
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Uploaded File Review Dialog
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _render_uploaded_file_review_body(
+    excel_path: str,
+    upload_meta: Optional[Dict[str, Any]],
+    active_sheet_hint: str = "",
+) -> None:
+    """Render full read-only review of the uploaded Agreement Excel file."""
+    if not excel_path or not os.path.exists(excel_path):
+        st.warning("⚠️ No uploaded Agreement Excel file found to review.")
+        return
+
+    meta = upload_meta if isinstance(upload_meta, dict) else {}
+    fname = str(meta.get("filename") or os.path.basename(excel_path) or "agreement.xlsx")
+    uploaded_at = str(meta.get("uploaded_at") or "")
+    try:
+        kb_size = os.path.getsize(excel_path) / 1024.0
+        size_txt = f"{kb_size:.1f} KB"
+    except Exception:
+        size_txt = "—"
+
+    sheets_info, wb_active_sheet = get_excel_sheet_info(excel_path)
+    sheet_names = [s[0] for s in sheets_info] if sheets_info else []
+    sheet_labels = {s[0]: s[1] for s in sheets_info}
+
+    default_sheet = active_sheet_hint or str(meta.get("sheet_name") or "") or wb_active_sheet
+    if sheet_names and default_sheet not in sheet_names:
+        default_sheet = sheet_names[0]
+
+    chosen_sheet = default_sheet
+    if len(sheet_names) > 1:
+        chosen_sheet = st.selectbox(
+            "📑 Excel Sheet:",
+            options=sheet_names,
+            index=sheet_names.index(default_sheet) if default_sheet in sheet_names else 0,
+            format_func=lambda s: sheet_labels.get(s, s),
+            key="agr_review_sheet_select",
+        )
+
+    try:
+        raw_df, used_sheet = read_excel_sheet_exact(excel_path, sheet_name=chosen_sheet or None)
+    except Exception as exc:
+        st.error(f"⚠️ Could not read uploaded Excel file: {exc}")
+        return
+
+    st.markdown(
+        f"""<div dir="ltr" style="direction:ltr; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+            padding:10px 14px; border-radius:9px; margin-bottom:10px;
+            background:linear-gradient(135deg, rgba(15,23,42,0.95) 0%, rgba(30,41,59,0.92) 100%);
+            border:1.5px solid rgba(56,189,248,0.55); color:#e2e8f0; font-size:0.86rem; font-weight:700;">
+            <span>📄 <strong style="color:#ffffff;">{html.escape(fname)}</strong>
+                &nbsp;•&nbsp; Sheet: <strong style="color:#38bdf8;">{html.escape(used_sheet or chosen_sheet or '—')}</strong>
+                &nbsp;•&nbsp; Size: <strong style="color:#cbd5e1;">{html.escape(size_txt)}</strong>
+            </span>
+            <span>
+                Rows: <strong style="color:#34d399;">{len(raw_df)}</strong>
+                &nbsp;•&nbsp; Columns: <strong style="color:#fbbf24;">{len(raw_df.columns)}</strong>
+                {f' &nbsp;•&nbsp; <span style="color:#94a3b8;">{html.escape(uploaded_at)}</span>' if uploaded_at else ''}
+            </span>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    if raw_df.empty:
+        st.info("ℹ️ The selected sheet has no data rows.")
+    else:
+        review_q = st.text_input(
+            "🔎 Search inside uploaded file:",
+            value="",
+            placeholder="Type code, description, unit, or price to filter preview...",
+            key="agr_review_search_input",
+        )
+        disp_df = raw_df.copy()
+        if str(review_q or "").strip():
+            tokens = [t for t in str(review_q).strip().lower().split() if t]
+            if tokens:
+                row_text = disp_df.astype(str).agg(" ".join, axis=1).str.lower()
+                mask = pd.Series(True, index=disp_df.index)
+                for tok in tokens:
+                    mask &= row_text.str.contains(re.escape(tok), regex=True, na=False)
+                disp_df = disp_df[mask].copy()
+
+        disp_df.index = range(1, len(disp_df) + 1)
+        disp_df.index.name = "#"
+        st.caption(f"Showing **{len(disp_df)}** of **{len(raw_df)}** row(s) — exact uploaded Excel content (read-only).")
+        st.dataframe(disp_df, height=420, **_DF_STRETCH_KWARGS)
+
+    try:
+        with open(excel_path, "rb") as f_xlsx:
+            xlsx_raw_bytes = f_xlsx.read()
+        st.download_button(
+            label=f"📥 Download Original Excel ({fname})",
+            data=xlsx_raw_bytes,
+            file_name=fname if fname.lower().endswith(".xlsx") else f"{fname}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="agr_review_download_orig_btn",
+            **_BTN_STRETCH_KWARGS,
+        )
+    except Exception:
+        pass
+
+
+if hasattr(st, "dialog"):
+    @st.dialog("📄 Uploaded file review", width="large")
+    def _open_uploaded_file_review_dialog(
+        excel_path: str,
+        upload_meta: Optional[Dict[str, Any]],
+        active_sheet_hint: str = "",
+    ) -> None:
+        _render_uploaded_file_review_body(excel_path, upload_meta, active_sheet_hint)
+else:
+    def _open_uploaded_file_review_dialog(
+        excel_path: str,
+        upload_meta: Optional[Dict[str, Any]],
+        active_sheet_hint: str = "",
+    ) -> None:
+        with st.expander("📄 Uploaded file review", expanded=True):
+            _render_uploaded_file_review_body(excel_path, upload_meta, active_sheet_hint)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1728,12 +2649,67 @@ def render_agreement_wo_section() -> None:
                     st.session_state["agr_changelog"] = pd.DataFrame()
                     st.rerun()
 
-    # ── 3. Direct Excel Upload Control ──
-    uploaded_xlsx = st.file_uploader(
-        "📤 Upload Agreement Excel File (.xlsx):",
-        type=["xlsx"],
-        key="agr_file_uploader",
+    # ── 3. Direct Excel Upload Control + Uploaded File Review Button ──
+    st.markdown(
+        """<style>
+        .st-key-agr_uploaded_file_review_btn button {
+            background: linear-gradient(135deg, #0369a1 0%, #0284c7 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(56, 189, 248, 0.78) !important;
+            font-weight: 800 !important;
+            border-radius: 10px !important;
+            min-height: 54px !important;
+            box-shadow: 0 4px 14px rgba(2, 132, 199, 0.32) !important;
+            transition: transform 0.12s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
+        }
+        .st-key-agr_uploaded_file_review_btn button:hover:not(:disabled) {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 6px 18px rgba(56, 189, 248, 0.45) !important;
+        }
+        .st-key-agr_uploaded_file_review_btn button:disabled {
+            opacity: 0.48 !important;
+            cursor: not-allowed !important;
+        }
+        </style>""",
+        unsafe_allow_html=True,
     )
+    _up_col_kwargs: Dict[str, Any] = {"gap": "small"}
+    if _COLS_SUPPORTS_VALIGN:
+        _up_col_kwargs["vertical_alignment"] = "bottom"
+    c_up_ctrl, c_up_review = st.columns([4.3, 1.3], **_up_col_kwargs)
+    with c_up_ctrl:
+        uploaded_xlsx = st.file_uploader(
+            "📤 Upload Agreement Excel File (.xlsx):",
+            type=["xlsx"],
+            key="agr_file_uploader",
+        )
+    _has_review_synced, _review_meta_now, _ = is_uploaded_file_synced(
+        st.session_state["agr_excel_path"]
+    )
+    _can_review_uploaded = bool(
+        _has_review_synced
+        and st.session_state.get("agr_excel_path")
+        and os.path.exists(st.session_state["agr_excel_path"])
+    )
+    with c_up_review:
+        _review_clicked = st.button(
+            "📄 Uploaded file review",
+            key="agr_uploaded_file_review_btn",
+            disabled=not _can_review_uploaded,
+            help=(
+                "Review the uploaded Agreement Excel file content & sheets"
+                if _can_review_uploaded
+                else "Upload a valid Agreement Excel file (.xlsx) first to review it"
+            ),
+            **_BTN_STRETCH_KWARGS,
+        )
+    if _review_clicked and _can_review_uploaded:
+        _open_uploaded_file_review_dialog(
+            excel_path=st.session_state["agr_excel_path"],
+            upload_meta=_review_meta_now,
+            active_sheet_hint=str(st.session_state.get("agr_sheet_name") or ""),
+        )
     if uploaded_xlsx is None:
         st.session_state["agr_last_processed_upload_token"] = None
         if st.session_state.get("agr_uploader_had_file", False):
@@ -1913,9 +2889,10 @@ def render_agreement_wo_section() -> None:
     section_titles: List[str] = []
     seen_sections: set = set()
     current_section: str = ""
-    for u_key, r_dict in key_map.items():
+    for order_idx, (u_key, r_dict) in enumerate(key_map.items()):
         row_copy = {c: r_dict.get(c, "") for c in excel_cols}
         row_copy["_row_key"] = u_key
+        row_copy["_excel_order"] = order_idx
         code_val_r = clean_cell_str(row_copy.get(code_col, "")) if code_col else ""
         desc_val_r = clean_cell_str(row_copy.get(desc_col, "")) if desc_col else ""
         unit_val_r = clean_cell_str(row_copy.get(unit_col, "")) if unit_col else ""
@@ -2029,8 +3006,11 @@ def render_agreement_wo_section() -> None:
         numeric_cols=numeric_cols,
         cart=cart,
         sheet_sig=sheet_sig,
+        full_df=full_df,
     )
-    est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
+    est_height_agr = min(610, 120 + max(1, len(filtered_df)) * 42)
+    est_height_wo = min(560, 150 + max(1, len(cart)) * 44)
+    est_height = est_height_agr + est_height_wo + 28
     render_html_iframe(table_html, height=est_height, scrolling=False)
 
     # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
