@@ -141,6 +141,69 @@ def get_repo_info(repo_dir: str) -> Dict[str, Any]:
     return info
 
 
+def check_remote_updates(repo_dir: str, timeout: int = 20) -> Dict[str, Any]:
+    """Fetch origin/<branch> and report whether GitHub has newer commits than local HEAD."""
+    info = get_repo_info(repo_dir)
+    result: Dict[str, Any] = {
+        "ok": False,
+        "has_updates": False,
+        "behind_count": 0,
+        "branch": info.get("branch") or "main",
+        "remote_url": info.get("remote_url") or "",
+        "commits": [],
+        "error": "",
+    }
+    if not info["git_available"]:
+        result["error"] = "لم يتم العثور على أداة Git في النظام."
+        return result
+    if not info["is_repo"]:
+        result["error"] = "المجلد الحالي ليس مستودع Git صالحاً."
+        return result
+    if not info["remote_url"]:
+        result["error"] = "لم يتم ضبط مستودع GitHub البعيد (origin)."
+        return result
+
+    branch = info["branch"]
+    if not branch or branch == "HEAD":
+        result["error"] = "حالة الفرع غير محددة (Detached HEAD)."
+        return result
+
+    try:
+        fetch_res = _run_git(["fetch", "origin", branch], repo_dir, timeout=timeout)
+        if fetch_res.returncode != 0:
+            result["error"] = (
+                _sanitize_output(fetch_res.stderr or fetch_res.stdout)
+                or "تعذر الاتصال بمنصة GitHub."
+            )
+            return result
+
+        behind_res = _run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], repo_dir, timeout=10)
+        behind_count = (
+            int(behind_res.stdout.strip())
+            if (behind_res.returncode == 0 and behind_res.stdout.strip().isdigit())
+            else 0
+        )
+
+        commits: List[str] = []
+        if behind_count > 0:
+            log_res = _run_git(["log", "--oneline", "-n", "5", f"HEAD..origin/{branch}"], repo_dir, timeout=10)
+            if log_res.returncode == 0:
+                commits = [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()]
+
+        result["ok"] = True
+        result["behind_count"] = behind_count
+        result["has_updates"] = behind_count > 0
+        result["commits"] = commits
+        return result
+
+    except subprocess.TimeoutExpired:
+        result["error"] = "انتهت مهلة الاتصال بمنصة GitHub (Timeout)."
+        return result
+    except Exception as exc:
+        result["error"] = str(exc)
+        return result
+
+
 def push_to_github(repo_dir: str) -> GitResult:
     """Stage all tracked/untracked changes (respecting .gitignore), commit, and push to origin."""
     info = get_repo_info(repo_dir)
