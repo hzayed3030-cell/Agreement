@@ -1,7 +1,7 @@
 """
 Agreement & Work Order — Masonry & Plastering Works
 ====================================================
-Standalone Streamlit Application
+Standalone Multi-Agreement Streamlit Application
 Run with:
     streamlit run app.py
 """
@@ -46,7 +46,7 @@ _LINK_STRETCH_KWARGS: Dict[str, Any] = (
 
 
 def _inject_global_styles() -> None:
-    """Apply clean dark-mode dashboard styling matching the Agreement & W.O interface."""
+    """Apply clean dark-mode dashboard styling for Multi-Agreement, Work Order, and GitHub Code Updates."""
     st.markdown(
         """
         <style>
@@ -54,11 +54,24 @@ def _inject_global_styles() -> None:
             font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
         }
         .block-container {
-            padding-top: 3.75rem;
-            padding-bottom: 2rem;
+            padding-top: 3.25rem;
+            padding-bottom: 2.5rem;
             max-width: 1500px;
         }
-        /* Top GitHub Action Bar Buttons */
+        /* Collapse zero-height streamlit-local-storage helper iframes */
+        div[data-testid="stElementContainer"]:has(iframe[title*="st_local_storage"]),
+        div[data-testid="element-container"]:has(iframe[title*="st_local_storage"]) {
+            position: absolute !important;
+            width: 0 !important;
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        /* Top GitHub Code Action Bar Buttons */
         .st-key-gh_btn_push button {
             background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
             color: #ffffff !important;
@@ -137,6 +150,7 @@ def _inject_global_styles() -> None:
             font-family: Consolas, monospace;
             font-size: 0.76rem;
         }
+        /* App Header */
         .agr-app-header {
             display: flex;
             align-items: center;
@@ -323,24 +337,11 @@ def _inject_global_styles() -> None:
             box-shadow: 0 0 14px rgba(251, 146, 60, 0.9);
         }
         @keyframes ghRocketLaunch {
-            0% {
-                transform: translateY(0) scale(0.9);
-                opacity: 0;
-            }
-            10% {
-                opacity: 1;
-            }
-            72% {
-                opacity: 1;
-            }
-            88% {
-                transform: translateY(var(--rise)) scale(1.08);
-                opacity: 0;
-            }
-            100% {
-                transform: translateY(var(--rise)) scale(0.6);
-                opacity: 0;
-            }
+            0% { transform: translateY(0) scale(0.9); opacity: 0; }
+            10% { opacity: 1; }
+            72% { opacity: 1; }
+            88% { transform: translateY(var(--rise)) scale(1.08); opacity: 0; }
+            100% { transform: translateY(var(--rise)) scale(0.6); opacity: 0; }
         }
         .gh-burst {
             position: absolute;
@@ -359,17 +360,9 @@ def _inject_global_styles() -> None:
             animation: ghBurstRing 1.3s ease-out var(--delay) 2 forwards;
         }
         @keyframes ghBurstRing {
-            0%, 68% {
-                transform: scale(0.1);
-                opacity: 0;
-            }
-            74% {
-                opacity: 0.95;
-            }
-            100% {
-                transform: scale(7.5);
-                opacity: 0;
-            }
+            0%, 68% { transform: scale(0.1); opacity: 0; }
+            74% { opacity: 0.95; }
+            100% { transform: scale(7.5); opacity: 0; }
         }
         .gh-spark {
             position: absolute;
@@ -384,20 +377,197 @@ def _inject_global_styles() -> None:
             animation: ghFireworkSpark 1.3s ease-out var(--delay) 2 forwards;
         }
         @keyframes ghFireworkSpark {
-            0%, 68% {
-                transform: translate(0, 0) scale(0.3);
-                opacity: 0;
-            }
-            74% {
-                opacity: 1;
-            }
-            92% {
-                opacity: 1;
-            }
-            100% {
-                transform: translate(var(--tx), var(--ty)) scale(0.15);
-                opacity: 0;
-            }
+            0%, 68% { transform: translate(0, 0) scale(0.3); opacity: 0; }
+            74% { opacity: 1; }
+            92% { opacity: 1; }
+            100% { transform: translate(var(--tx), var(--ty)) scale(0.15); opacity: 0; }
+        }
+        /* Centered Green Success Panel for GitHub Push / Pull */
+        .gh-center-toast {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 100000;
+            width: min(640px, 90vw);
+            padding: 24px 32px;
+            border-radius: 16px;
+            text-align: center;
+            direction: rtl;
+            background: linear-gradient(135deg, #065f46 0%, #059669 55%, #10b981 100%);
+            border: 2px solid rgba(110, 231, 183, 0.9);
+            box-shadow: 0 20px 55px rgba(16, 185, 129, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.12);
+            pointer-events: none;
+            animation: ghCenterToastLife 3.8s ease forwards;
+        }
+        .gh-center-toast-title {
+            margin: 0;
+            font-size: 1.45rem;
+            font-weight: 800;
+            color: #ffffff;
+            line-height: 1.45;
+        }
+        .gh-center-toast-sub {
+            margin: 8px 0 0 0;
+            font-size: 1.02rem;
+            font-weight: 600;
+            color: rgba(236, 253, 245, 0.95);
+            line-height: 1.5;
+        }
+        @keyframes ghCenterToastLife {
+            0% { opacity: 0; transform: translate(-50%, -46%) scale(0.95); visibility: visible; }
+            10% { opacity: 1; transform: translate(-50%, -50%) scale(1); visibility: visible; }
+            82% { opacity: 1; transform: translate(-50%, -50%) scale(1); visibility: visible; }
+            100% { opacity: 0; transform: translate(-50%, -54%) scale(0.97); visibility: hidden; }
+        }
+        /* Persistent LocalStorage Status Pill */
+        .ls-status-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 8px 14px;
+            border-radius: 10px;
+            background: rgba(15, 23, 42, 0.82);
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            margin-bottom: 10px;
+            direction: rtl;
+        }
+        .ls-status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.86rem;
+            font-weight: 800;
+        }
+        .ls-status-saved {
+            background: rgba(16, 185, 129, 0.16);
+            border: 1px solid rgba(52, 211, 153, 0.65);
+            color: #6ee7b7;
+        }
+        .ls-status-checking {
+            background: rgba(56, 189, 248, 0.15);
+            border: 1px solid rgba(56, 189, 248, 0.55);
+            color: #7dd3fc;
+        }
+        .ls-status-empty {
+            background: rgba(100, 116, 139, 0.22);
+            border: 1px solid rgba(148, 163, 184, 0.45);
+            color: #cbd5e1;
+        }
+        .ls-meta-counts {
+            font-size: 0.84rem;
+            font-weight: 700;
+            color: #94a3b8;
+        }
+        /* Full-Width Active Agreement Banner */
+        .active-agr-banner {
+            width: 100%;
+            box-sizing: border-box;
+            text-align: center;
+            direction: rtl;
+            margin: 10px 0 14px 0;
+            padding: 16px 24px;
+            border-radius: 12px;
+            border: 2px solid #f97316;
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.97) 0%, rgba(30, 58, 138, 0.56) 50%, rgba(194, 65, 12, 0.28) 100%);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        }
+        .active-agr-banner-title {
+            font-size: 1.38rem;
+            font-weight: 800;
+            color: #ffffff;
+            letter-spacing: 0.01em;
+            text-align: center;
+            margin: 0;
+            text-shadow: 0 2px 10px rgba(249, 115, 22, 0.35);
+        }
+        .active-agr-banner-title span.agr-name-highlight {
+            color: #fb923c;
+            font-weight: 900;
+        }
+        .active-agr-banner-sub {
+            margin-top: 6px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            color: #cbd5e1;
+            text-align: center;
+        }
+        /* Section Titles & Storage Hub */
+        .agr-section-heading {
+            direction: rtl;
+            text-align: right;
+            font-size: 1.08rem;
+            font-weight: 900;
+            color: #fbbf24;
+            margin: 14px 0 8px 0;
+            padding-bottom: 5px;
+            border-bottom: 1.5px solid rgba(251, 191, 36, 0.32);
+        }
+        .storage-hub-banner {
+            width: 100%;
+            box-sizing: border-box;
+            direction: rtl;
+            text-align: right;
+            padding: 12px 18px;
+            margin: 20px 0 10px 0;
+            border-radius: 10px;
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.92) 100%);
+            border: 1.5px solid rgba(56, 189, 248, 0.55);
+            color: #f8fafc;
+        }
+        .storage-hub-banner h3 {
+            margin: 0;
+            font-size: 1.12rem;
+            font-weight: 900;
+            color: #38bdf8;
+        }
+        .storage-hub-banner p {
+            margin: 4px 0 0 0;
+            font-size: 0.84rem;
+            font-weight: 600;
+            color: #cbd5e1;
+        }
+        .storage-level-badge {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 6px;
+            font-size: 0.82rem;
+            font-weight: 800;
+            margin-bottom: 6px;
+        }
+        .lvl-1-badge {
+            background: rgba(16, 185, 129, 0.16);
+            border: 1px solid rgba(52, 211, 153, 0.65);
+            color: #6ee7b7;
+        }
+        .lvl-2-badge {
+            background: rgba(56, 189, 248, 0.16);
+            border: 1px solid rgba(56, 189, 248, 0.65);
+            color: #7dd3fc;
+        }
+        .lvl-3-badge {
+            background: rgba(249, 115, 22, 0.16);
+            border: 1px solid rgba(251, 146, 60, 0.65);
+            color: #fdba74;
+        }
+        /* Prominent Button Accent Helpers */
+        .st-key-agr_toggle_add_btn button {
+            background: linear-gradient(135deg, #ea580c 0%, #f97316 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(253, 186, 116, 0.78) !important;
+            font-weight: 800 !important;
+            border-radius: 10px !important;
+        }
+        .st-key-agr_review_active_btn button {
+            background: linear-gradient(135deg, #0369a1 0%, #0284c7 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(56, 189, 248, 0.78) !important;
+            font-weight: 800 !important;
+            border-radius: 10px !important;
         }
         </style>
         """,
@@ -405,8 +575,13 @@ def _inject_global_styles() -> None:
     )
 
 
+def _clear_app_caches_after_pull() -> None:
+    """Clear Streamlit caches after pulling code updates from GitHub (leaves browser LocalStorage data intact)."""
+    st.cache_data.clear()
+
+
 def _render_github_toolbar() -> None:
-    """Render top-of-screen GitHub quick action buttons: Push, Explore, and Pull."""
+    """Render top-of-screen GitHub quick action buttons for source code updates: Push, Explore, and Pull."""
     repo_info = get_repo_info(APP_DIR)
     explore_url = repo_info.get("remote_url") or "https://github.com"
 
@@ -421,7 +596,7 @@ def _render_github_toolbar() -> None:
             "Update Git Hub",
             key="gh_btn_push",
             icon="⬆️",
-            help="رفع فوري لجميع التعديلات إلى منصة GitHub (git add / commit / push)",
+            help="رفع فوري لتعديلات الكود إلى منصة GitHub (git add / commit / push)",
             **_BTN_STRETCH_KWARGS,
         )
 
@@ -431,7 +606,7 @@ def _render_github_toolbar() -> None:
             url=explore_url,
             key="gh_btn_explore",
             icon="🌐",
-            help=f"فتح المستودع على منصة GitHub لمشاهدة التعديلات: {explore_url}",
+            help=f"فتح المستودع على منصة GitHub لمشاهدة تعديلات الكود: {explore_url}",
             **_LINK_STRETCH_KWARGS,
         )
 
@@ -440,7 +615,7 @@ def _render_github_toolbar() -> None:
             "Pull from Git Hub",
             key="gh_btn_pull",
             icon="⬇️",
-            help="سحب أحدث التعديلات من منصة GitHub إلى النسخة المحلية (git pull)",
+            help="سحب أحدث تحديثات الكود من منصة GitHub إلى النسخة المحلية (git pull)",
             **_BTN_STRETCH_KWARGS,
         )
 
@@ -472,7 +647,7 @@ def _render_github_toolbar() -> None:
         )
 
     if push_clicked:
-        with st.spinner("جارٍ رفع التعديلات إلى GitHub..."):
+        with st.spinner("جارٍ رفع تعديلات الكود إلى GitHub..."):
             res = push_to_github(APP_DIR)
         st.session_state["gh_sync_feedback"] = {
             "ok": res.ok,
@@ -484,10 +659,16 @@ def _render_github_toolbar() -> None:
             "commit_url": res.commit_url,
             "changed_files": res.changed_files,
         }
+        if res.ok and res.status == "success":
+            st.session_state["gh_celebration"] = {
+                "kind": "push",
+                "title": "🎈 تم الرفع بنجاح إلى منصة Git Hub ✅",
+                "message": res.message,
+            }
         st.rerun()
 
     if pull_clicked:
-        with st.spinner("جارٍ سحب التعديلات من GitHub..."):
+        with st.spinner("جارٍ سحب تحديثات الكود من GitHub..."):
             res = pull_from_github(APP_DIR)
         st.session_state["gh_sync_feedback"] = {
             "ok": res.ok,
@@ -501,7 +682,28 @@ def _render_github_toolbar() -> None:
         }
         if res.ok and res.status == "success":
             _clear_app_caches_after_pull()
+            st.session_state["gh_celebration"] = {
+                "kind": "pull",
+                "title": "🚀 تم السحب بنجاح من منصة Git Hub ✅",
+                "message": res.message,
+            }
         st.rerun()
+
+    celebration = st.session_state.pop("gh_celebration", None)
+    if isinstance(celebration, dict) and celebration.get("kind") in ("push", "pull"):
+        c_title = html.escape(str(celebration.get("title") or ""))
+        c_msg = html.escape(str(celebration.get("message") or ""))
+        toast_html = (
+            '<div class="gh-center-toast">'
+            f'<div class="gh-center-toast-title">{c_title}</div>'
+            f'<div class="gh-center-toast-sub">{c_msg}</div>'
+            '</div>'
+        )
+        if celebration["kind"] == "push":
+            st.balloons()
+            st.markdown(toast_html, unsafe_allow_html=True)
+        else:
+            st.markdown(_build_rockets_fireworks_html() + toast_html, unsafe_allow_html=True)
 
     feedback = st.session_state.get("gh_sync_feedback")
     if isinstance(feedback, dict) and feedback.get("title"):
@@ -539,23 +741,9 @@ def _render_github_toolbar() -> None:
                 st.rerun()
 
 
-def _clear_app_caches_after_pull() -> None:
-    """Reset Streamlit data caches and agreement state keys after pulling updates."""
-    st.cache_data.clear()
-    for _k in (
-        "agr_synced_once",
-        "agr_last_file_sig",
-        "agr_df",
-        "agr_sheet_name",
-        "agr_wo_number_input",
-    ):
-        st.session_state.pop(_k, None)
-
-
 def _build_rockets_fireworks_html() -> str:
     """Build a full-viewport animated rockets & fireworks celebration overlay."""
     launches = [
-        # (left_pct, burst_top_pct, rise_vh, delay_s, color)
         (13, 24, -76, 0.00, "#fde047"),
         (28, 19, -82, 0.18, "#34d399"),
         (44, 22, -78, 0.36, "#38bdf8"),
@@ -602,8 +790,6 @@ def _run_startup_github_gate() -> bool:
     On app startup, verify whether the local codebase is up-to-date with GitHub:
     - Up-to-date: show centered green banner ("لا يوجد تحديث في منصة Git Hub") then start app.
     - Outdated: show centered red banner ("يوجد تحديث في منصة Git Hub") with "تجاهل" & "اسحب التعديلات".
-      - "تجاهل": launch app without pulling.
-      - "اسحب التعديلات": pull updates, show centered green success banner + launch rockets/fireworks, then start app.
     Returns True when ready to render the main application.
     """
     state = st.session_state.get("startup_gh_state")
@@ -785,7 +971,7 @@ def main() -> None:
         <div class="agr-app-header">
             <div class="agr-app-header-main">
                 <h1>📋 Agreements &amp; Work Orders</h1>
-                <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; W.O History</p>
+                <p>Multi-Agreement Management • Persistent Browser LocalStorage • Smart JSON Backup &amp; Merge • Print-Ready RTL Excel Export</p>
             </div>
             <div class="agr-app-credit">
                 <span class="agr-credit-prefix">Designed by /</span>

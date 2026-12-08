@@ -1,6 +1,9 @@
 [server]
-fileWatcherType = "poll"
+fileWatcherType = "auto"
 runOnSave = false
+
+[client]
+toolbarMode = "developer"
 
 [runner]
 magicEnabled = false

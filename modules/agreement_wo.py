@@ -1,15 +1,17 @@
 """
 modules/agreement_wo.py
-Agreement & Work Order (W.O) — Masonry & Plastering Works
-==========================================================
-Standalone Streamlit interface extracted from Module 16 (Integrated Survey & Cost Estimated Table).
-Features:
-- Automated Excel-to-JSON Sync with MD5 & Diff Change Detection
-- Strict Excel Header Validation with Warning Modal & Audio Alert
-- Smart Live Search, Category Filter & Resizable LTR Interactive BOQ-Style Table
-- Work Order Generation Form with AI Translation & Proofreading Assistant
-- Professional Arabic RTL Excel Export (openpyxl)
-- Persistent Work Order History Log & Cumulative Consumed Quantities
+Multi-Agreement & Work Order (W.O) — Masonry & Plastering Works
+================================================================
+Unified architecture featuring:
+- Multi-Agreement Management (upload F1, F2, ... without clearing existing agreements)
+- Isolated per-agreement workspace & widget keys inside st.session_state
+- Full-width centered Active Agreement Banner
+- Per-agreement Work Orders History & Interactive Viewer / Editor
+- ISO `updated_at` timestamp tracking on Agreements & Work Orders
+- 3-Level Independent Save, Export & Import Section:
+  1) Persistent Browser LocalStorage (`streamlit-local-storage`)
+  2) All-Project JSON Export & Smart Merge / Replace-All Import
+  3) Print-Ready RTL Excel (.xlsx) Export Only
 """
 
 from __future__ import annotations
@@ -19,40 +21,49 @@ import hashlib
 import html
 import inspect
 import json
-import os
 import re
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
 
-from utils.ai_assistant import GEMINI_WO_MODELS, call_wo_ai_assistant
-from utils.excel_sync import (
-    DEFAULT_EXCEL_PATH,
-    FORBIDDEN_UPLOAD_COLS,
-    JSON_CACHE_PATH,
-    UPLOAD_META_PATH,
+from utils.agreement_parser import (
+    agreement_to_dataframe,
     build_unique_key_map,
     clean_cell_str,
     clean_exact_dataframe,
     clean_float,
-    compute_file_md5,
-    ensure_data_dir,
-    export_wo_to_excel,
-    get_excel_sheet_info,
-    is_uploaded_file_synced,
-    load_upload_meta,
-    load_wo_history,
-    read_excel_sheet_exact,
+    parse_agreement_excel_bytes,
     resolve_column_roles,
-    save_upload_meta,
-    save_wo_history,
-    suggest_next_wo_number,
-    sync_agreement_excel,
-    validate_uploaded_excel_headers,
+)
+from utils.ai_assistant import GEMINI_WO_MODELS, call_wo_ai_assistant
+from utils.excel_exporter import (
+    export_all_agreement_wos_to_excel,
+    export_single_wo_to_excel,
 )
 from utils.iframe_helper import render_html_iframe
 from utils.sound_alert import play_warning_sound
+from utils.state_manager import (
+    add_agreement,
+    count_state_totals,
+    create_empty_state,
+    create_local_storage,
+    delete_agreement,
+    delete_work_order,
+    export_state_to_json_bytes,
+    flush_local_storage_if_needed,
+    format_display_timestamp,
+    hydrate_state_from_local_storage,
+    normalize_state,
+    parse_and_validate_import_json,
+    parse_iso_timestamp,
+    queue_local_storage_clear,
+    queue_local_storage_save,
+    replace_all_state,
+    smart_merge_states,
+    suggest_next_wo_number,
+    upsert_work_order,
+)
 
 
 _EXPANDER_SUPPORTS_ON_CHANGE = "on_change" in inspect.signature(st.expander).parameters
@@ -70,30 +81,52 @@ _DF_STRETCH_KWARGS: Dict[str, Any] = (
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Session-State Callbacks
+# Per-Agreement Workspace Helpers & Bidi / Cart Callbacks
 # ═════════════════════════════════════════════════════════════════════════════
+
+def _agr_slug(agr_id: str) -> str:
+    """Return a stable ASCII slug for isolating widget keys per agreement."""
+    return hashlib.md5(str(agr_id or "").encode("utf-8")).hexdigest()[:8]
+
+
+def _parse_date_safe(date_str: Any) -> datetime.date:
+    raw = str(date_str or "").strip()
+    if raw:
+        try:
+            return datetime.date.fromisoformat(raw[:10])
+        except Exception:
+            pass
+    return datetime.date.today()
+
 
 def _detect_text_dir(text: str) -> str:
     """Return 'rtl' if the first strong directional letter in text is Arabic, else 'ltr'."""
     for ch in str(text or ""):
-        if ("\u0600" <= ch <= "\u06FF") or ("\u0750" <= ch <= "\u077F") or ("\u08A0" <= ch <= "\u08FF") or ("\uFB50" <= ch <= "\uFDFF") or ("\uFE70" <= ch <= "\uFEFF"):
+        if (
+            ("\u0600" <= ch <= "\u06FF")
+            or ("\u0750" <= ch <= "\u077F")
+            or ("\u08A0" <= ch <= "\u08FF")
+            or ("\uFB50" <= ch <= "\uFDFF")
+            or ("\uFE70" <= ch <= "\uFEFF")
+        ):
             return "rtl"
         if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
             return "ltr"
     return "ltr"
 
 
-def _bind_work_desc_auto_bidi(current_value: str) -> None:
+def _bind_work_desc_auto_bidi(current_value: str, widget_key: str) -> None:
     """
     Dynamically switch Work Description textarea direction between RTL (Arabic)
     and LTR (English) in real time on every keystroke and after programmatic updates.
     """
     init_dir = _detect_text_dir(current_value)
     init_align = "right" if init_dir == "rtl" else "left"
+    key_json = json.dumps(widget_key)
     st.markdown(
         f"""
         <style>
-        .st-key-agr_wo_work_desc textarea {{
+        .st-key-{widget_key} textarea {{
             direction: {init_dir};
             text-align: {init_align};
             unicode-bidi: plaintext;
@@ -102,102 +135,253 @@ def _bind_work_desc_auto_bidi(current_value: str) -> None:
         """,
         unsafe_allow_html=True,
     )
-    js_code = """<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
     <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
     <script>
-    (function() {
-      try {
+    (function() {{
+      try {{
         var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var wKey = {key_json};
         var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/;
         var EN_RE = /[A-Za-z]/;
 
-        function detectDir(val) {
+        function detectDir(val) {{
           var s = String(val || '');
-          for (var i = 0; i < s.length; i++) {
+          for (var i = 0; i < s.length; i++) {{
             var ch = s.charAt(i);
             if (AR_RE.test(ch)) return 'rtl';
             if (EN_RE.test(ch)) return 'ltr';
-          }
+          }}
           return 'ltr';
-        }
+        }}
 
-        function applyDir(ta) {
+        function applyDir(ta) {{
           if (!ta) return;
           var d = detectDir(ta.value);
           ta.setAttribute('dir', d);
           ta.style.direction = d;
           ta.style.textAlign = (d === 'rtl') ? 'right' : 'left';
           ta.style.unicodeBidi = 'plaintext';
-        }
+        }}
 
-        function findTextarea() {
-          var ta = pDoc.querySelector('.st-key-agr_wo_work_desc textarea');
+        function findTextarea() {{
+          var ta = pDoc.querySelector('.st-key-' + wKey + ' textarea');
           if (ta) return ta;
           var all = pDoc.querySelectorAll('textarea');
-          for (var i = 0; i < all.length; i++) {
+          for (var i = 0; i < all.length; i++) {{
             var lbl = (all[i].getAttribute('aria-label') || '');
             if (lbl.indexOf('Work Description / Scope of Work') !== -1) return all[i];
-          }
+          }}
           return null;
-        }
+        }}
 
-        function attach() {
+        function attach() {{
           var ta = findTextarea();
           if (!ta) return false;
           applyDir(ta);
-          if (ta.dataset.agrAutoBidiBound !== '1') {
-            ta.dataset.agrAutoBidiBound = '1';
-            var handler = function() { applyDir(ta); };
+          if (ta.dataset.agrAutoBidiBound !== wKey) {{
+            ta.dataset.agrAutoBidiBound = wKey;
+            var handler = function() {{ applyDir(ta); }};
             ta.addEventListener('input', handler, true);
             ta.addEventListener('keyup', handler, true);
-            ta.addEventListener('paste', function() { setTimeout(handler, 0); }, true);
+            ta.addEventListener('paste', function() {{ setTimeout(handler, 0); }}, true);
             ta.addEventListener('change', handler, true);
-          }
+          }}
           return true;
-        }
+        }}
 
-        if (!attach()) {
+        if (!attach()) {{
           var tries = 0;
-          var timer = setInterval(function() {
+          var timer = setInterval(function() {{
             tries++;
             if (attach() || tries > 25) clearInterval(timer);
-          }, 120);
-        }
-      } catch (e) {}
-    })();
+          }}, 120);
+        }}
+      }} catch (e) {{}}
+    }})();
     </script></body></html>"""
     render_html_iframe(js_code, height=1, width=1, hidden=True)
 
 
-def _apply_wo_ai_proposal(proposal_text: str) -> None:
-    """Populate Work Description with the chosen AI proposal."""
-    st.session_state["agr_wo_work_desc"] = str(proposal_text or "")
-    st.session_state["agr_wo_ai_applied_notice"] = "✅ Proposal applied to Work Description / Scope of Work."
+def _ensure_workspace(agr_id: str, agreement: Dict[str, Any]) -> Dict[str, Any]:
+    """Return isolated workspace state for `agr_id`, initializing defaults if absent."""
+    workspaces: Dict[str, Dict[str, Any]] = st.session_state.setdefault("agr_workspaces", {})
+    if agr_id not in workspaces or not isinstance(workspaces[agr_id], dict):
+        wos = agreement.get("work_orders") or {}
+        workspaces[agr_id] = {
+            "active_wo_number": None,
+            "cart": {},
+            "cart_ver": 0,
+            "editor_rev": 1,
+            "row_lookup": {},
+            "section_filter": "Show all",
+            "form_wo_number": suggest_next_wo_number(agreement.get("name", agr_id), wos),
+            "form_issue_date": datetime.date.today().isoformat(),
+            "form_project_site": "",
+            "form_contractor": "",
+            "form_duration": "",
+            "form_work_desc": "",
+            "form_notes": "",
+            "ai_proposals": [],
+            "ai_mode": "",
+            "ai_error": "",
+            "ai_applied_notice": "",
+            "gemini_model": GEMINI_WO_MODELS[0],
+        }
+    return workspaces[agr_id]
 
 
-def _clear_wo_ai_proposals() -> None:
-    """Clear stored AI translation/refinement proposals and status banners."""
-    st.session_state["agr_wo_ai_proposals"] = []
-    st.session_state["agr_wo_ai_mode"] = ""
-    st.session_state["agr_wo_ai_error"] = ""
-    st.session_state["agr_wo_ai_applied_notice"] = ""
+def _reset_workspace_to_new_wo(agr_id: str, agreement: Dict[str, Any]) -> None:
+    """Switch the active agreement's workspace into clean 'New Work Order' mode."""
+    ws = _ensure_workspace(agr_id, agreement)
+    wos = agreement.get("work_orders") or {}
+    ws["active_wo_number"] = None
+    ws["cart"] = {}
+    ws["cart_ver"] = int(ws.get("cart_ver", 0)) + 1
+    ws["editor_rev"] = int(ws.get("editor_rev", 1)) + 1
+    ws["form_wo_number"] = suggest_next_wo_number(agreement.get("name", agr_id), wos)
+    ws["form_issue_date"] = datetime.date.today().isoformat()
+    ws["form_project_site"] = ""
+    ws["form_contractor"] = ""
+    ws["form_duration"] = ""
+    ws["form_work_desc"] = ""
+    ws["form_notes"] = ""
+    ws["ai_proposals"] = []
+    ws["ai_mode"] = ""
+    ws["ai_error"] = ""
+    ws["ai_applied_notice"] = ""
 
 
-def _process_agr_cart_sync() -> None:
+def _load_wo_into_workspace(
+    agr_id: str,
+    agreement: Dict[str, Any],
+    wo_record: Dict[str, Any],
+    row_lookup: Dict[str, Dict[str, Any]],
+    price_cols: List[str],
+) -> None:
+    """Load an existing saved Work Order into the active agreement's workspace for viewing/editing."""
+    ws = _ensure_workspace(agr_id, agreement)
+    cart: Dict[str, Dict[str, Any]] = {}
+
+    # Build fallback matching maps for imported/crafted WOs without row_key
+    code_to_rks: Dict[str, List[str]] = {}
+    desc_to_rk: Dict[str, str] = {}
+    for rk_l, info_l in row_lookup.items():
+        ic_low = clean_cell_str(info_l.get("Item_Code", "")).lower()
+        dc_low = clean_cell_str(info_l.get("Description", "")).lower()
+        if ic_low:
+            code_to_rks.setdefault(ic_low, []).append(rk_l)
+        if dc_low:
+            desc_to_rk[dc_low] = rk_l
+
+    for idx_it, it in enumerate(wo_record.get("items") or []):
+        rk = clean_cell_str(it.get("row_key", ""))
+        it_code = clean_cell_str(it.get("Item_Code", ""))
+        it_desc = clean_cell_str(it.get("Description", ""))
+        if not rk or rk not in row_lookup:
+            cands = code_to_rks.get(it_code.lower(), [])
+            if len(cands) == 1:
+                rk = cands[0]
+            elif len(cands) > 1:
+                matched = next(
+                    (c for c in cands if clean_cell_str(row_lookup[c].get("Description", "")).lower() == it_desc.lower()),
+                    cands[0],
+                )
+                rk = matched
+            elif it_desc.lower() in desc_to_rk:
+                rk = desc_to_rk[it_desc.lower()]
+            else:
+                rk = it_code or f"CUSTOM_{idx_it + 1}"
+
+        rate_type = clean_cell_str(it.get("Rate_Type", ""))
+        base_info = row_lookup.get(rk, {})
+        prices_map = base_info.get("prices", {}) if isinstance(base_info, dict) else {}
+        if rate_type and prices_map and rate_type not in prices_map:
+            matched_pc = next((pc for pc in prices_map if pc.lower() == rate_type.lower()), "")
+            rate_type = matched_pc or (price_cols[0] if price_cols else rate_type)
+        elif (not rate_type or rate_type == "—") and price_cols:
+            rate_type = price_cols[0]
+
+        qty_v = round(clean_float(it.get("W.O Qty", it.get("qty", 0.0)), 0.0), 2)
+        u_price = round(clean_float(it.get("Unit_Price", 0.0), 0.0), 2)
+        if prices_map and rate_type in prices_map and u_price == 0.0:
+            u_price = round(clean_float(prices_map[rate_type], 0.0), 2)
+
+        cart[rk] = {
+            "Item_Code": it_code or clean_cell_str(base_info.get("Item_Code", rk)),
+            "Description": it_desc or clean_cell_str(base_info.get("Description", "")),
+            "Unit": clean_cell_str(it.get("Unit", "")) or clean_cell_str(base_info.get("Unit", "")),
+            "Unit_Price": u_price,
+            "selected_price_col": rate_type,
+            "qty": qty_v,
+        }
+
+    ws["active_wo_number"] = wo_record.get("wo_number")
+    ws["cart"] = cart
+    ws["cart_ver"] = int(ws.get("cart_ver", 0)) + 1
+    ws["editor_rev"] = int(ws.get("editor_rev", 1)) + 1
+    ws["form_wo_number"] = str(wo_record.get("wo_number") or "")
+    ws["form_issue_date"] = str(wo_record.get("issue_date") or datetime.date.today().isoformat())
+    ws["form_project_site"] = str(wo_record.get("project_site") or "")
+    ws["form_contractor"] = str(wo_record.get("contractor") or "")
+    ws["form_duration"] = str(wo_record.get("duration") or "")
+    ws["form_work_desc"] = str(wo_record.get("work_description") or "")
+    ws["form_notes"] = str(wo_record.get("notes") or "")
+    ws["ai_proposals"] = []
+    ws["ai_mode"] = ""
+    ws["ai_error"] = ""
+    ws["ai_applied_notice"] = ""
+
+
+def _apply_wo_ai_proposal(agr_id: str, widget_key: str, proposal_text: str) -> None:
+    """Populate Work Description with the chosen AI proposal for the active agreement."""
+    workspaces = st.session_state.get("agr_workspaces") or {}
+    ws = workspaces.get(agr_id)
+    text_val = str(proposal_text or "")
+    if isinstance(ws, dict):
+        ws["form_work_desc"] = text_val
+        ws["ai_applied_notice"] = "✅ Proposal applied to Work Description / Scope of Work."
+    st.session_state[widget_key] = text_val
+
+
+def _clear_wo_ai_proposals(agr_id: str) -> None:
+    """Clear stored AI translation/refinement proposals for the active agreement."""
+    workspaces = st.session_state.get("agr_workspaces") or {}
+    ws = workspaces.get(agr_id)
+    if isinstance(ws, dict):
+        ws["ai_proposals"] = []
+        ws["ai_mode"] = ""
+        ws["ai_error"] = ""
+        ws["ai_applied_notice"] = ""
+
+
+def _process_agr_cart_sync(expected_agr_id: str, sync_key: str) -> None:
     """Process incoming JSON cart updates dispatched from the resizable Agreement table iframe."""
-    raw = str(st.session_state.get("agr_cart_sync_payload", "") or "").strip()
+    raw = str(st.session_state.get(sync_key, "") or "").strip()
     if not raw:
         return
     try:
         payload = json.loads(raw)
-        if isinstance(payload, dict) and payload.get("action") == "clear_all_selection":
-            st.session_state["agr_cart"] = {}
-            st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+        if not isinstance(payload, dict):
             return
-        updates = payload.get("updates") if isinstance(payload, dict) else None
+        payload_agr = payload.get("agreement_id")
+        if payload_agr and payload_agr != expected_agr_id:
+            return
+
+        workspaces = st.session_state.get("agr_workspaces") or {}
+        ws = workspaces.get(expected_agr_id)
+        if not isinstance(ws, dict):
+            return
+
+        if payload.get("action") == "clear_all_selection":
+            ws["cart"] = {}
+            ws["cart_ver"] = int(ws.get("cart_ver", 0)) + 1
+            return
+
+        updates = payload.get("updates")
         if isinstance(updates, dict):
-            cart: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_cart", {}))
-            lookup: Dict[str, Dict[str, Any]] = st.session_state.get("agr_row_lookup", {})
+            cart: Dict[str, Dict[str, Any]] = dict(ws.get("cart") or {})
+            lookup: Dict[str, Dict[str, Any]] = ws.get("row_lookup") or {}
             for rk, info in updates.items():
                 if not isinstance(info, dict):
                     continue
@@ -206,7 +390,10 @@ def _process_agr_cart_sync() -> None:
                 if sel_price_col:
                     base_item = lookup.get(rk, cart.get(rk, {}))
                     prices_map = base_item.get("prices", {}) if isinstance(base_item, dict) else {}
-                    u_price = round(clean_float(prices_map.get(sel_price_col, base_item.get("Unit_Price", 0.0)), 0.0), 2)
+                    u_price = round(
+                        clean_float(prices_map.get(sel_price_col, base_item.get("Unit_Price", 0.0)), 0.0),
+                        2,
+                    )
                     cart[rk] = {
                         "Item_Code": clean_cell_str(base_item.get("Item_Code", rk)),
                         "Description": clean_cell_str(base_item.get("Description", "")),
@@ -217,11 +404,11 @@ def _process_agr_cart_sync() -> None:
                     }
                 else:
                     cart.pop(rk, None)
-            st.session_state["agr_cart"] = cart
+            ws["cart"] = cart
     except Exception:
         pass
     finally:
-        st.session_state["agr_cart_sync_payload"] = ""
+        st.session_state[sync_key] = ""
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -229,14 +416,12 @@ def _process_agr_cart_sync() -> None:
 # ═════════════════════════════════════════════════════════════════════════════
 
 def _render_upload_error_modal(
-    expected_cols: List[str],
     found_cols: List[str],
     diffs: List[str],
     filename: str,
     sheet_name: str,
 ) -> None:
-    """Render a centered red warning modal in the parent viewport explaining header mismatches."""
-    exp_json = json.dumps(expected_cols, ensure_ascii=False)
+    """Render a centered red warning modal in the parent viewport explaining upload validation errors."""
     found_json = json.dumps(found_cols, ensure_ascii=False)
     diffs_json = json.dumps(diffs, ensure_ascii=False)
     fname_json = json.dumps(str(filename or ""), ensure_ascii=False)
@@ -250,7 +435,6 @@ def _render_upload_error_modal(
         var old = pDoc.getElementById(MODAL_ID);
         if (old) old.remove();
 
-        var expectedCols = {exp_json};
         var foundCols = {found_json};
         var diffs = {diffs_json};
         var fileName = {fname_json};
@@ -267,7 +451,7 @@ def _render_upload_error_modal(
         hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(153,27,27,0.75);border-bottom:1.5px solid rgba(248,113,113,0.45);';
         var title = pDoc.createElement('div');
         title.style.cssText = 'font-size:16.5px;font-weight:900;color:#fecaca;letter-spacing:0.01em;';
-        title.textContent = '⚠️ Excel Column Headers Mismatch — Upload Rejected';
+        title.textContent = '⚠️ Invalid Agreement Excel File — Upload Rejected';
         var closeX = pDoc.createElement('button');
         closeX.type = 'button';
         closeX.textContent = '✕';
@@ -283,40 +467,30 @@ def _render_upload_error_modal(
         meta.textContent = 'File: ' + fileName + (sheetName ? ('  |  Sheet: ' + sheetName) : '');
         body.appendChild(meta);
 
-        function makeRow(lblText, items, badgeBg, badgeBdr, badgeClr) {{
+        if (foundCols.length) {{
           var wrap = pDoc.createElement('div');
           wrap.style.cssText = 'margin-bottom:10px;padding:9px 12px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid rgba(248,113,113,0.32);';
           var lbl = pDoc.createElement('div');
           lbl.style.cssText = 'font-size:13px;font-weight:800;color:#fca5a5;margin-bottom:6px;';
-          lbl.textContent = lblText;
+          lbl.textContent = 'Detected Excel Column Headers:';
           wrap.appendChild(lbl);
           var list = pDoc.createElement('div');
           list.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
-          if (!items.length) {{
-            var em = pDoc.createElement('span');
-            em.style.cssText = 'font-size:13px;color:#cbd5e1;font-style:italic;';
-            em.textContent = '(None found)';
-            list.appendChild(em);
-          }} else {{
-            items.forEach(function(it, idx) {{
-              var b = pDoc.createElement('span');
-              b.style.cssText = 'padding:3px 9px;border-radius:6px;font-size:13px;font-weight:800;background:' + badgeBg + ';border:1px solid ' + badgeBdr + ';color:' + badgeClr + ';';
-              b.textContent = (idx + 1) + '. ' + it;
-              list.appendChild(b);
-            }});
-          }}
+          foundCols.forEach(function(it, idx) {{
+            var b = pDoc.createElement('span');
+            b.style.cssText = 'padding:3px 9px;border-radius:6px;font-size:13px;font-weight:800;background:rgba(239,68,68,0.26);border:1px solid #f87171;color:#fee2e2;';
+            b.textContent = (idx + 1) + '. ' + it;
+            list.appendChild(b);
+          }});
           wrap.appendChild(list);
-          return wrap;
+          body.appendChild(wrap);
         }}
-
-        body.appendChild(makeRow('Expected Column Headers (Exact Order):', expectedCols, 'rgba(16,185,129,0.22)', '#34d399', '#a7f3d0'));
-        body.appendChild(makeRow('Uploaded Excel Column Headers:', foundCols, 'rgba(239,68,68,0.26)', '#f87171', '#fee2e2'));
 
         var diffBox = pDoc.createElement('div');
         diffBox.style.cssText = 'margin-top:10px;padding:10px 14px;border-radius:8px;background:rgba(0,0,0,0.35);border-left:4px solid #f87171;';
         var diffTitle = pDoc.createElement('div');
         diffTitle.style.cssText = 'font-size:14px;font-weight:900;color:#fde047;margin-bottom:6px;';
-        diffTitle.textContent = 'Detected Differences:';
+        diffTitle.textContent = 'Validation Errors:';
         diffBox.appendChild(diffTitle);
         var ul = pDoc.createElement('ul');
         ul.style.cssText = 'margin:0;padding-left:18px;font-size:14px;font-weight:700;color:#ffffff;';
@@ -331,14 +505,14 @@ def _render_upload_error_modal(
 
         var note = pDoc.createElement('div');
         note.style.cssText = 'margin-top:12px;font-size:13.5px;font-weight:700;color:#fed7aa;';
-        note.textContent = 'Please update the Excel file so it has ONLY the exact required columns in the exact order (no extra columns of any kind, and no "Required Quantity" or "Estimated cost" columns), then upload again.';
+        note.textContent = 'Please upload a valid Agreement BOQ Excel file (.xlsx) containing Item/Description/Unit/Rate columns (without Work Order export columns like Req. Quantity or Estimated Cost).';
         body.appendChild(note);
 
         var footer = pDoc.createElement('div');
         footer.style.cssText = 'padding:12px 20px;background:rgba(0,0,0,0.25);border-top:1px solid rgba(248,113,113,0.30);display:flex;justify-content:flex-end;';
         var okBtn = pDoc.createElement('button');
         okBtn.type = 'button';
-        okBtn.textContent = 'OK — I Will Fix the Excel File';
+        okBtn.textContent = 'OK';
         okBtn.style.cssText = 'padding:8px 20px;border-radius:8px;border:1.5px solid #fca5a5;background:#dc2626;color:#ffffff;font-size:14.5px;font-weight:900;cursor:pointer;';
         footer.appendChild(okBtn);
 
@@ -364,8 +538,9 @@ def _render_upload_error_modal(
     render_html_iframe(modal_html, height=1, hidden=True)
 
 
-def _render_upload_success_toast(filename: str, rows_count: int, sheet_name: str) -> None:
-    """Render a centered green success panel for exactly 3 seconds in the parent viewport."""
+def _render_upload_success_toast(agr_name: str, filename: str, rows_count: int, sheet_name: str) -> None:
+    """Render a centered green success panel for 3 seconds in the parent viewport."""
+    aname_json = json.dumps(str(agr_name or ""), ensure_ascii=False)
     fname_json = json.dumps(str(filename or ""), ensure_ascii=False)
     sname_json = json.dumps(str(sheet_name or ""), ensure_ascii=False)
 
@@ -377,16 +552,17 @@ def _render_upload_success_toast(filename: str, rows_count: int, sheet_name: str
         var old = pDoc.getElementById(TOAST_ID);
         if (old) old.remove();
 
+        var agrName = {aname_json};
         var fileName = {fname_json};
         var sheetName = {sname_json};
 
         var box = pDoc.createElement('div');
         box.id = TOAST_ID;
-        box.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:999999;background:linear-gradient(145deg,#065f46 0%,#064e3b 100%);border:2.5px solid #10b981;border-radius:14px;padding:20px 30px;min-width:340px;max-width:560px;text-align:center;color:#ecfdf5;font-family:Segoe UI,Tahoma,sans-serif;direction:ltr;box-shadow:0 20px 55px rgba(16,185,129,0.48),0 0 0 1px rgba(167,243,208,0.25);transition:opacity 0.35s ease;';
+        box.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:999999;background:linear-gradient(145deg,#065f46 0%,#064e3b 100%);border:2.5px solid #10b981;border-radius:14px;padding:20px 30px;min-width:340px;max-width:580px;text-align:center;color:#ecfdf5;font-family:Segoe UI,Tahoma,sans-serif;direction:ltr;box-shadow:0 20px 55px rgba(16,185,129,0.48),0 0 0 1px rgba(167,243,208,0.25);transition:opacity 0.35s ease;';
 
         var title = pDoc.createElement('div');
         title.style.cssText = 'font-size:17px;font-weight:900;color:#6ee7b7;margin-bottom:6px;';
-        title.textContent = '✅ Excel File Uploaded & Synced Successfully!';
+        title.textContent = '✅ Agreement Loaded & Saved: ' + agrName;
 
         var sub = pDoc.createElement('div');
         sub.style.cssText = 'font-size:14px;font-weight:700;color:#d1fae5;';
@@ -413,6 +589,7 @@ def _render_upload_success_toast(filename: str, rows_count: int, sheet_name: str
 # ═════════════════════════════════════════════════════════════════════════════
 
 def _build_agreement_resizable_table_html(
+    agreement_id: str,
     filtered_df: pd.DataFrame,
     excel_cols: List[str],
     code_col: Optional[str],
@@ -422,18 +599,17 @@ def _build_agreement_resizable_table_html(
     numeric_cols: set,
     cart: Dict[str, Dict[str, Any]],
     sheet_sig: str,
+    sync_input_label: str,
+    search_input_label: str,
+    editor_rev: int,
+    cart_ver: int,
     full_df: Optional[pd.DataFrame] = None,
 ) -> str:
     """
-    Build an LTR, non-sortable HTML table inside iframe with:
-    - BOQ-style orange & blue headers
-    - Mouse-drag column width resizing (⟷) persisted in localStorage
-    - Mouse-drag row height resizing (↕) persisted in localStorage
-    - Dedicated mutually-exclusive 'Select' column right next to each price column
-    - 'Req. Quantity' displayed ONLY in the W.O table ("حصر وتكلفة البنود الخاصة بالمقايسة")
-    - 'Estimated cost' column with live calculation and bidirectional sync
+    Build an LTR, non-sortable HTML table inside iframe scoped strictly to `agreement_id`:
+    - Table 1 (Agreement Items Table): displays Excel columns + Select + Estimated cost
+    - Table 2 (Active Work Order Table): حصر وتكلفة البنود الخاصة بالمقايسة
     """
-    # Table 1 (Agreement Items Table): displays Excel columns + Select + Estimated cost (NO Req. Quantity)
     agr_col_specs: List[Dict[str, Any]] = []
     for c in excel_cols:
         if c in price_cols:
@@ -449,8 +625,6 @@ def _build_agreement_resizable_table_html(
             agr_col_specs.append({"kind": "other", "name": c, "label": c})
     agr_col_specs.append({"kind": "est_cost", "name": "Estimated cost", "label": "Estimated cost"})
 
-    # Table 2 (Active W.O Table: حصر وتكلفة البنود الخاصة بالمقايسة):
-    # Includes Req. Quantity for user entry, NO Select columns, and displays ONLY the selected price column value (others show "—")
     wo_col_specs: List[Dict[str, Any]] = []
     qty_inserted = False
     for c in excel_cols:
@@ -731,7 +905,6 @@ def _build_agreement_resizable_table_html(
             f'No matching items found.</td></tr>'
         )
 
-    # ── Build Active Work Order (W.O) Selected Items Table rows from full_df ──
     source_for_wo = full_df if (isinstance(full_df, pd.DataFrame) and not full_df.empty) else filtered_df
     wo_tbody_parts: List[str] = []
     wo_row_count = 0
@@ -770,12 +943,19 @@ def _build_agreement_resizable_table_html(
     wo_default_ratios_json = json.dumps(wo_default_ratios)
     wo_min_widths_json = json.dumps(wo_min_widths)
     wo_divider_indices_json = json.dumps(wo_divider_indices)
-    col_storage_key = f"agr_col_widths_v4_{sheet_sig}_{agr_n_cols}"
-    row_storage_key = f"agr_row_heights_v2_{sheet_sig}"
-    wo_col_storage_key = f"wo_col_widths_v3_{sheet_sig}_{wo_n_cols}"
-    wo_row_storage_key = f"wo_row_heights_v1_{sheet_sig}"
+
+    slug = _agr_slug(agreement_id)
+    col_storage_key = f"agr_ui_col_v5_{slug}_{sheet_sig}_{agr_n_cols}"
+    row_storage_key = f"agr_ui_row_v3_{slug}_{sheet_sig}"
+    wo_col_storage_key = f"wo_ui_col_v4_{slug}_{sheet_sig}_{wo_n_cols}"
+    wo_row_storage_key = f"wo_ui_row_v2_{slug}_{sheet_sig}"
+
+    agr_id_json = json.dumps(agreement_id, ensure_ascii=False)
+    sync_label_json = json.dumps(sync_input_label, ensure_ascii=False)
+    search_label_json = json.dumps(search_input_label, ensure_ascii=False)
 
     return f"""<!DOCTYPE html>
+<!-- agr:{slug}|rev:{editor_rev}|cart:{cart_ver} -->
 <html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8" />
@@ -794,7 +974,6 @@ def _build_agreement_resizable_table_html(
     padding: 2px 0 4px 0;
   }}
 
-  /* ── Top Banner ── */
   .agr-top-banner {{
     background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 41, 59, 0.94) 100%);
     border: 1.5px solid rgba(234, 88, 12, 0.65);
@@ -881,7 +1060,6 @@ def _build_agreement_resizable_table_html(
     cursor: not-allowed;
   }}
 
-  /* ── Unified Table Wrapper ── */
   .agr-table-wrapper {{
     width: 100%;
     max-height: 520px;
@@ -940,7 +1118,6 @@ def _build_agreement_resizable_table_html(
     text-shadow: 0 0 8px rgba(16, 185, 129, 0.45);
   }}
 
-  /* ── Sticky Orange & Blue Column Header Panels ── */
   thead.agr-thead {{
     position: sticky;
     top: 0;
@@ -997,7 +1174,6 @@ def _build_agreement_resizable_table_html(
     line-height: 1.25;
   }}
 
-  /* ── Section Banner Rows ── */
   tr.agr-section-row td.agr-section-td {{
     background: linear-gradient(90deg, rgba(49, 46, 129, 0.94) 0%, rgba(109, 40, 217, 0.82) 50%, rgba(49, 46, 129, 0.94) 100%);
     border-bottom: 2px solid #a78bfa;
@@ -1011,7 +1187,6 @@ def _build_agreement_resizable_table_html(
     text-align: left;
   }}
 
-  /* ── Data Rows & Cells ── */
   tr.agr-row {{
     transition: background-color 0.12s ease;
     min-height: 32px;
@@ -1105,7 +1280,6 @@ def _build_agreement_resizable_table_html(
     cursor: pointer;
   }}
 
-  /* ── Req. Quantity & Estimated Cost Cells ── */
   .agr-qty-input {{
     width: 92%;
     max-width: 105px;
@@ -1168,7 +1342,6 @@ def _build_agreement_resizable_table_html(
     border-left: 1px solid rgba(16, 185, 129, 0.30);
   }}
 
-  /* ── Mouse Resize Handles ── */
   .col-resizer {{
     position: absolute;
     top: 0;
@@ -1218,7 +1391,7 @@ def _build_agreement_resizable_table_html(
   <div class="agr-top-banner">
     <div class="agr-top-flex">
       <div class="agr-title-group">
-        <span class="agr-main-title">📋 Agreement Items Table (Excel Sheet Order — LTR)</span>
+        <span class="agr-main-title">📋 Agreement Items Table ({html.escape(agreement_id)} — LTR)</span>
         <span class="agr-sub-badge">
           Showing <span id="agr-showing-count">{len(filtered_df)}</span> item(s) • Drag column borders (⟷) or row borders (↕) with mouse to resize widths &amp; heights
         </span>
@@ -1251,12 +1424,11 @@ def _build_agreement_resizable_table_html(
     </table>
   </div>
 
-  <!-- ══ Active Work Order (W.O) Selected Items Table ══ -->
   <div id="wo-section-container" dir="ltr">
     <div class="agr-top-banner">
       <div class="agr-top-flex">
         <div class="agr-title-group">
-          <span class="agr-main-title wo-ar-title" dir="rtl">📋 حصر وتكلفة البنود الخاصة بالمقايسة</span>
+          <span class="agr-main-title wo-ar-title" dir="rtl">📋 حصر وتكلفة البنود الخاصة بالمقايسة ({html.escape(agreement_id)})</span>
           <span class="agr-sub-badge">
             Work Order (W.O) Items: <strong id="wo-selected-count" style="color:#34d399;">{wo_row_count}</strong> item(s)
             &nbsp;•&nbsp; Total Estimated Cost: <strong id="wo-banner-total" style="color:#34d399;">{wo_grand_total_str}</strong>
@@ -1306,6 +1478,10 @@ def _build_agreement_resizable_table_html(
 
 <script>
 (function() {{
+  const AGR_ID = {agr_id_json};
+  const EDITOR_REV = {int(editor_rev)};
+  const SYNC_INPUT_LABEL = {sync_label_json};
+  const SEARCH_INPUT_LABEL = {search_label_json};
   const AGR_N_COLS = {agr_n_cols};
   const AGR_DEFAULT_RATIOS = {agr_default_ratios_json};
   const AGR_MIN_COL_WIDTHS = {agr_min_widths_json};
@@ -1362,7 +1538,6 @@ def _build_agreement_resizable_table_html(
     }} catch (e) {{}}
   }}
 
-  // ── Shared Resizable Table Controller (used by both Agreement & W.O tables) ──
   function createResizableTableController(cfg) {{
     const tbl = cfg.table;
     const wrap = cfg.wrapper;
@@ -1593,9 +1768,6 @@ def _build_agreement_resizable_table_html(
           initRowHeights(false);
         }}
       }},
-      applySavedRowHeights: function() {{
-        initRowHeights(false);
-      }},
     }};
   }}
 
@@ -1636,7 +1808,6 @@ def _build_agreement_resizable_table_html(
     if (woWrapper) ro.observe(woWrapper);
   }}
 
-  // ── Live Estimated cost calculation + Bidirectional Agreement <-> W.O Table Sync ──
   const pendingUpdates = {{}};
   let syncTimer = null;
 
@@ -1805,11 +1976,8 @@ def _build_agreement_resizable_table_html(
       woTr.style.height = '';
       woTr.setAttribute('data-row-idx', 'wo_' + rk);
       woTr.querySelectorAll('.row-resizer').forEach(r => r.setAttribute('data-row', 'wo_' + rk));
-
-      // Remove Select checkbox columns (Table 2 never shows Select columns)
       woTr.querySelectorAll('td.cell-sel-ml').forEach(td => td.remove());
 
-      // Inject the Req. Quantity cell at WO_QTY_COL_IDX
       if (!woTr.querySelector('.agr-qty-input') && WO_QTY_COL_IDX >= 0) {{
         const qtyTd = createWoQtyTd(rk, qtyValStr);
         if (WO_QTY_COL_IDX < woTr.children.length) {{
@@ -1819,18 +1987,15 @@ def _build_agreement_resizable_table_html(
         }}
       }}
 
-      // Append the red "X" delete button cell as the last column
       if (!woTr.querySelector('.wo-del-btn')) {{
         woTr.appendChild(createWoDeleteTd(rk));
       }}
 
-      // Normalize amber price-group dividers to match server-rendered Table 2 cells
       const divSet = new Set(WO_DIVIDER_INDICES);
       Array.from(woTr.children).forEach((td, idx) => {{
         td.classList.toggle('price-group-divider-r', divSet.has(idx));
       }});
 
-      // Insert in ascending Excel sheet order
       const newOrder = parseInt(woTr.getAttribute('data-excel-order') || '0', 10) || 0;
       const existingRows = Array.from(woTbody.querySelectorAll('tr.wo-row'));
       let insertBeforeNode = woEmptyRow || null;
@@ -1867,11 +2032,13 @@ def _build_agreement_resizable_table_html(
   }}
 
   function dispatchCartPayload(payload) {{
+    payload.agreement_id = AGR_ID;
+    payload.editor_rev = EDITOR_REV;
     const jsonStr = JSON.stringify(payload);
     try {{
       if (window.parent && window.parent.document) {{
         const pDoc = window.parent.document;
-        const input = pDoc.querySelector('input[aria-label="agr_cart_sync_payload"]');
+        const input = pDoc.querySelector('input[aria-label="' + SYNC_INPUT_LABEL + '"]');
         if (input) {{
           const proto = (window.parent.HTMLInputElement || window.HTMLInputElement).prototype;
           const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -1978,10 +2145,7 @@ def _build_agreement_resizable_table_html(
     btnCancel.textContent = '❌ إلغاء';
     btnCancel.style.cssText = 'flex:1;padding:10px 16px;border-radius:9px;border:1.5px solid #475569;background:#1e293b;color:#e2e8f0;font-size:1rem;font-weight:800;cursor:pointer;';
 
-    function onKeyDown(ev) {{
-      if (ev.key === 'Escape') closeModal();
-    }}
-
+    function onKeyDown(ev) {{ if (ev.key === 'Escape') closeModal(); }}
     function closeModal() {{
       try {{ targetDoc.removeEventListener('keydown', onKeyDown); }} catch (e) {{}}
       try {{ backdrop.remove(); }} catch (e) {{}}
@@ -1989,9 +2153,7 @@ def _build_agreement_resizable_table_html(
 
     targetDoc.addEventListener('keydown', onKeyDown);
     btnCancel.addEventListener('click', closeModal);
-    backdrop.addEventListener('click', function(ev) {{
-      if (ev.target === backdrop) closeModal();
-    }});
+    backdrop.addEventListener('click', function(ev) {{ if (ev.target === backdrop) closeModal(); }});
     btnConfirm.addEventListener('click', function() {{
       btnConfirm.disabled = true;
       btnConfirm.textContent = '⏳ جارٍ الإفراغ...';
@@ -2065,6 +2227,7 @@ def _build_agreement_resizable_table_html(
       const tops = info.targets.map(el => ({{ el: el, top: el.scrollTop }}));
       info.pWin.__agrScrollAnchor = {{
         ts: Date.now(),
+        agrId: AGR_ID,
         stayOnAgr: Boolean(stayOnAgrTable),
         agrTop: agrWrapper ? agrWrapper.scrollTop : 0,
         woTop: woWrapper ? woWrapper.scrollTop : 0,
@@ -2079,20 +2242,14 @@ def _build_agreement_resizable_table_html(
       const info = getParentScrollInfo();
       if (!info) return;
       const st = info.pWin.__agrScrollAnchor;
-      if (!st || (Date.now() - st.ts) > 6000) return;
+      if (!st || st.agrId !== AGR_ID || (Date.now() - st.ts) > 6000) return;
 
-      if (agrWrapper && typeof st.agrTop === 'number') {{
-        agrWrapper.scrollTop = st.agrTop;
-      }}
-      if (woWrapper && typeof st.woTop === 'number') {{
-        woWrapper.scrollTop = st.woTop;
-      }}
+      if (agrWrapper && typeof st.agrTop === 'number') agrWrapper.scrollTop = st.agrTop;
+      if (woWrapper && typeof st.woTop === 'number') woWrapper.scrollTop = st.woTop;
       if (Array.isArray(st.tops)) {{
         st.tops.forEach(item => {{
           try {{
-            if (item && item.el && item.el.isConnected) {{
-              item.el.scrollTop = item.top;
-            }}
+            if (item && item.el && item.el.isConnected) item.el.scrollTop = item.top;
           }} catch (e) {{}}
         }});
       }}
@@ -2116,9 +2273,7 @@ def _build_agreement_resizable_table_html(
       const el = pWin.document.getElementById('agr-item-added-ok-toast');
       if (!el) return;
       const exp = parseInt(el.getAttribute('data-expires-at') || '0', 10) || 0;
-      if (exp && Date.now() >= exp) {{
-        el.remove();
-      }}
+      if (exp && Date.now() >= exp) el.remove();
     }} catch (e) {{}}
   }}
 
@@ -2156,7 +2311,6 @@ def _build_agreement_resizable_table_html(
       box.appendChild(title);
       pDoc.body.appendChild(box);
 
-      // Schedule DOM removal in the PARENT window realm so it survives iframe reload on Streamlit rerun
       try {{
         const parentCleanup = new pWin.Function("var el=document.getElementById('agr-item-added-ok-toast');if(el)el.remove();");
         pWin.__agrAddToastRemoveTimer = pWin.setTimeout(parentCleanup, 1300);
@@ -2164,7 +2318,6 @@ def _build_agreement_resizable_table_html(
     }} catch (e) {{}}
   }}
 
-  // ── Table 1 (Agreement Items Table) Delegated Events ──
   if (agrTbody) {{
     agrTbody.addEventListener('change', function(e) {{
       const target = e.target;
@@ -2250,10 +2403,7 @@ def _build_agreement_resizable_table_html(
     btnCancel.textContent = 'إلغاء';
     btnCancel.style.cssText = 'flex:1;padding:9px 14px;border-radius:9px;border:1.5px solid rgba(254,202,202,0.55);background:rgba(15,23,42,0.85);color:#f8fafc;font-size:0.94rem;font-weight:800;cursor:pointer;';
 
-    function onKeyDown(ev) {{
-      if (ev.key === 'Escape') closeModal();
-    }}
-
+    function onKeyDown(ev) {{ if (ev.key === 'Escape') closeModal(); }}
     function closeModal() {{
       try {{ targetDoc.removeEventListener('keydown', onKeyDown); }} catch (e) {{}}
       try {{ backdrop.remove(); }} catch (e) {{}}
@@ -2261,9 +2411,7 @@ def _build_agreement_resizable_table_html(
 
     targetDoc.addEventListener('keydown', onKeyDown);
     btnCancel.addEventListener('click', closeModal);
-    backdrop.addEventListener('click', function(ev) {{
-      if (ev.target === backdrop) closeModal();
-    }});
+    backdrop.addEventListener('click', function(ev) {{ if (ev.target === backdrop) closeModal(); }});
     btnConfirm.addEventListener('click', function() {{
       btnConfirm.disabled = true;
       closeModal();
@@ -2283,7 +2431,6 @@ def _build_agreement_resizable_table_html(
     targetDoc.body.appendChild(backdrop);
   }}
 
-  // ── Table 2 (Active W.O Table: حصر وتكلفة البنود الخاصة بالمقايسة) Delegated Events ──
   if (woTbody) {{
     woTbody.addEventListener('click', function(e) {{
       const delBtn = e.target && e.target.closest ? e.target.closest('.wo-del-btn') : null;
@@ -2300,7 +2447,6 @@ def _build_agreement_resizable_table_html(
     woTbody.addEventListener('change', function(e) {{
       const target = e.target;
       if (!target) return;
-
       if (target.classList.contains('agr-qty-input')) {{
         const rk = target.getAttribute('data-rk');
         const tr = target.closest('tr');
@@ -2334,7 +2480,6 @@ def _build_agreement_resizable_table_html(
     }});
   }}
 
-  // ── Instant Live Search (scoped strictly to Agreement Items Table #agr-tbody) ──
   function applyLiveSearch(rawQuery) {{
     const q = String(rawQuery || '').trim().toLowerCase();
     const tokens = q ? q.split(/\\s+/).filter(Boolean) : [];
@@ -2365,7 +2510,7 @@ def _build_agreement_resizable_table_html(
       if (!window.parent || !window.parent.document) return;
       const pDoc = window.parent.document;
       const sInp = (
-        pDoc.querySelector('input[aria-label="🔎 Search (Item, Description, Unit...) and create W.O"]')
+        pDoc.querySelector('input[aria-label="' + SEARCH_INPUT_LABEL + '"]')
         || pDoc.querySelector('input[aria-label*="Search (Item"]')
         || pDoc.querySelector('input[placeholder*="C.009"]')
       );
@@ -2417,125 +2562,551 @@ def _build_agreement_resizable_table_html(
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Uploaded File Review Dialog
+# In-Memory Agreement Preview Dialog
 # ═════════════════════════════════════════════════════════════════════════════
 
-def _render_uploaded_file_review_body(
-    excel_path: str,
-    upload_meta: Optional[Dict[str, Any]],
-    active_sheet_hint: str = "",
-) -> None:
-    """Render full read-only review of the uploaded Agreement Excel file."""
-    if not excel_path or not os.path.exists(excel_path):
-        st.warning("⚠️ No uploaded Agreement Excel file found to review.")
-        return
-
-    meta = upload_meta if isinstance(upload_meta, dict) else {}
-    fname = str(meta.get("filename") or os.path.basename(excel_path) or "agreement.xlsx")
-    uploaded_at = str(meta.get("uploaded_at") or "")
-    try:
-        kb_size = os.path.getsize(excel_path) / 1024.0
-        size_txt = f"{kb_size:.1f} KB"
-    except Exception:
-        size_txt = "—"
-
-    sheets_info, wb_active_sheet = get_excel_sheet_info(excel_path)
-    sheet_names = [s[0] for s in sheets_info] if sheets_info else []
-    sheet_labels = {s[0]: s[1] for s in sheets_info}
-
-    default_sheet = active_sheet_hint or str(meta.get("sheet_name") or "") or wb_active_sheet
-    if sheet_names and default_sheet not in sheet_names:
-        default_sheet = sheet_names[0]
-
-    chosen_sheet = default_sheet
-    if len(sheet_names) > 1:
-        chosen_sheet = st.selectbox(
-            "📑 Excel Sheet:",
-            options=sheet_names,
-            index=sheet_names.index(default_sheet) if default_sheet in sheet_names else 0,
-            format_func=lambda s: sheet_labels.get(s, s),
-            key="agr_review_sheet_select",
-        )
-
-    try:
-        raw_df, used_sheet = read_excel_sheet_exact(excel_path, sheet_name=chosen_sheet or None)
-    except Exception as exc:
-        st.error(f"⚠️ Could not read uploaded Excel file: {exc}")
-        return
+def _render_agreement_review_body(agreement: Dict[str, Any]) -> None:
+    """Render full read-only review of the currently active agreement from memory."""
+    raw_df = agreement_to_dataframe(agreement)
+    agr_name = str(agreement.get("name") or agreement.get("id") or "—")
+    fname = str(agreement.get("source_filename") or f"{agr_name}.xlsx")
+    sheet_name = str(agreement.get("sheet_name") or "—")
+    updated_txt = format_display_timestamp(agreement.get("updated_at") or agreement.get("created_at"))
 
     st.markdown(
         f"""<div dir="ltr" style="direction:ltr; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
             padding:10px 14px; border-radius:9px; margin-bottom:10px;
             background:linear-gradient(135deg, rgba(15,23,42,0.95) 0%, rgba(30,41,59,0.92) 100%);
             border:1.5px solid rgba(56,189,248,0.55); color:#e2e8f0; font-size:0.86rem; font-weight:700;">
-            <span>📄 <strong style="color:#ffffff;">{html.escape(fname)}</strong>
-                &nbsp;•&nbsp; Sheet: <strong style="color:#38bdf8;">{html.escape(used_sheet or chosen_sheet or '—')}</strong>
-                &nbsp;•&nbsp; Size: <strong style="color:#cbd5e1;">{html.escape(size_txt)}</strong>
+            <span>📄 <strong style="color:#fb923c;">{html.escape(agr_name)}</strong>
+                ({html.escape(fname)}) &nbsp;•&nbsp; Sheet: <strong style="color:#38bdf8;">{html.escape(sheet_name)}</strong>
             </span>
             <span>
                 Rows: <strong style="color:#34d399;">{len(raw_df)}</strong>
                 &nbsp;•&nbsp; Columns: <strong style="color:#fbbf24;">{len(raw_df.columns)}</strong>
-                {f' &nbsp;•&nbsp; <span style="color:#94a3b8;">{html.escape(uploaded_at)}</span>' if uploaded_at else ''}
+                &nbsp;•&nbsp; <span style="color:#94a3b8;">Updated: {html.escape(updated_txt)}</span>
             </span>
         </div>""",
         unsafe_allow_html=True,
     )
 
     if raw_df.empty:
-        st.info("ℹ️ The selected sheet has no data rows.")
-    else:
-        review_q = st.text_input(
-            "🔎 Search inside uploaded file:",
-            value="",
-            placeholder="Type code, description, unit, or price to filter preview...",
-            key="agr_review_search_input",
-        )
-        disp_df = raw_df.copy()
-        if str(review_q or "").strip():
-            tokens = [t for t in str(review_q).strip().lower().split() if t]
-            if tokens:
-                row_text = disp_df.astype(str).agg(" ".join, axis=1).str.lower()
-                mask = pd.Series(True, index=disp_df.index)
-                for tok in tokens:
-                    mask &= row_text.str.contains(re.escape(tok), regex=True, na=False)
-                disp_df = disp_df[mask].copy()
+        st.info("ℹ️ This agreement contains no data rows.")
+        return
 
-        disp_df.index = range(1, len(disp_df) + 1)
-        disp_df.index.name = "#"
-        st.caption(f"Showing **{len(disp_df)}** of **{len(raw_df)}** row(s) — exact uploaded Excel content (read-only).")
-        st.dataframe(disp_df, height=420, **_DF_STRETCH_KWARGS)
+    review_q = st.text_input(
+        "🔎 Search inside agreement table:",
+        value="",
+        placeholder="Type code, description, unit, or price to filter preview...",
+        key=f"agr_review_search_{_agr_slug(agr_name)}",
+    )
+    disp_df = raw_df.copy()
+    if str(review_q or "").strip():
+        tokens = [t for t in str(review_q).strip().lower().split() if t]
+        if tokens:
+            row_text = disp_df.astype(str).agg(" ".join, axis=1).str.lower()
+            mask = pd.Series(True, index=disp_df.index)
+            for tok in tokens:
+                mask &= row_text.str.contains(re.escape(tok), regex=True, na=False)
+            disp_df = disp_df[mask].copy()
 
-    try:
-        with open(excel_path, "rb") as f_xlsx:
-            xlsx_raw_bytes = f_xlsx.read()
-        st.download_button(
-            label=f"📥 Download Original Excel ({fname})",
-            data=xlsx_raw_bytes,
-            file_name=fname if fname.lower().endswith(".xlsx") else f"{fname}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key="agr_review_download_orig_btn",
-            **_BTN_STRETCH_KWARGS,
-        )
-    except Exception:
-        pass
+    disp_df.index = range(1, len(disp_df) + 1)
+    disp_df.index.name = "#"
+    st.caption(f"Showing **{len(disp_df)}** of **{len(raw_df)}** row(s) (read-only).")
+    st.dataframe(disp_df, height=420, **_DF_STRETCH_KWARGS)
 
 
 if hasattr(st, "dialog"):
-    @st.dialog("📄 Uploaded file review", width="large")
-    def _open_uploaded_file_review_dialog(
-        excel_path: str,
-        upload_meta: Optional[Dict[str, Any]],
-        active_sheet_hint: str = "",
-    ) -> None:
-        _render_uploaded_file_review_body(excel_path, upload_meta, active_sheet_hint)
+    @st.dialog("📄 معاينة جدول الاتفاقية النشطة (Agreement Review)", width="large")
+    def _open_agreement_review_dialog(agreement: Dict[str, Any]) -> None:
+        _render_agreement_review_body(agreement)
 else:
-    def _open_uploaded_file_review_dialog(
-        excel_path: str,
-        upload_meta: Optional[Dict[str, Any]],
-        active_sheet_hint: str = "",
-    ) -> None:
-        with st.expander("📄 Uploaded file review", expanded=True):
-            _render_uploaded_file_review_body(excel_path, upload_meta, active_sheet_hint)
+    def _open_agreement_review_dialog(agreement: Dict[str, Any]) -> None:
+        with st.expander("📄 معاينة جدول الاتفاقية النشطة", expanded=True):
+            _render_agreement_review_body(agreement)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Sub-Renderers: Work Orders History & Viewer + 3-Level Storage Hub
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _render_work_orders_history_and_viewer(
+    state: Dict[str, Any],
+    active_agr_id: str,
+    active_agr: Dict[str, Any],
+    ws: Dict[str, Any],
+    row_lookup: Dict[str, Dict[str, Any]],
+    price_cols: List[str],
+) -> Optional[Dict[str, Any]]:
+    """
+    Render the Work Orders History & Viewer directly under the Full-Width Active Agreement Banner.
+    Shows ONLY Work Orders belonging to `active_agr_id`.
+    Returns the currently loaded Work Order record (or None if in New Work Order mode).
+    """
+    wos: Dict[str, Dict[str, Any]] = active_agr.get("work_orders") or {}
+    ordered_wos = sorted(
+        [wo for wo in wos.values() if isinstance(wo, dict)],
+        key=lambda rec: parse_iso_timestamp(rec.get("updated_at") or rec.get("created_at")),
+        reverse=True,
+    )
+    active_wo_no = ws.get("active_wo_number")
+    if active_wo_no and active_wo_no not in wos:
+        ws["active_wo_number"] = None
+        active_wo_no = None
+
+    slug = _agr_slug(active_agr_id)
+
+    st.markdown(
+        f"""<div class="agr-section-heading">
+            📋 سجل أوامر الشغل للاتفاقية النشطة: <span style="color:#fb923c;">{html.escape(active_agr['name'])}</span>
+            ({len(ordered_wos)} أمر شغل)
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    with st.container(border=True):
+        top_c1, top_c2 = st.columns([3.0, 1.5], gap="small")
+        with top_c1:
+            if active_wo_no:
+                st.markdown(
+                    f"""<div dir="rtl" style="direction:rtl; text-align:right; padding:6px 10px; border-radius:8px;
+                        background:rgba(16,185,129,0.14); border:1px solid rgba(52,211,153,0.55); color:#a7f3d0; font-weight:800;">
+                        ✏️ المعروض حالياً للمعاينة والتعديل: <strong style="color:#ffffff;">{html.escape(active_wo_no)}</strong>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    """<div dir="rtl" style="direction:rtl; text-align:right; padding:6px 10px; border-radius:8px;
+                        background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.45); color:#bae6fd; font-weight:800;">
+                        🆕 الوضع الحالي: إنشاء أمر شغل جديد (اختر البنود من الجدول أدناه أو اضغط على أي أمر شغل قديم لاستعراضه)
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+        with top_c2:
+            if st.button(
+                "➕ إنشاء أمر شغل جديد (New W.O)",
+                key=f"agr_new_wo_btn_{slug}",
+                type="primary",
+                **_BTN_STRETCH_KWARGS,
+            ):
+                _reset_workspace_to_new_wo(active_agr_id, active_agr)
+                st.rerun()
+
+        if not ordered_wos:
+            st.info(
+                f"ℹ️ لا توجد أوامر شغل محفوظة للاتفاقية **{active_agr['name']}** حتى الآن. "
+                "حدد البنود والكميات من الجدول أدناه ثم احفظ أول أمر شغل."
+            )
+        else:
+            # Structured header row
+            h1, h2, h3, h4, h5, h6 = st.columns([1.6, 1.1, 0.9, 1.3, 1.5, 1.6], gap="small")
+            h1.markdown("**رقم أمر الشغل**")
+            h2.markdown("**التاريخ**")
+            h3.markdown("**البنود**")
+            h4.markdown("**إجمالي القيمة (EGP)**")
+            h5.markdown("**آخر تحديث (updated_at)**")
+            h6.markdown("**إجراءات**")
+
+            for idx_w, wo in enumerate(ordered_wos):
+                wo_no = str(wo.get("wo_number") or "")
+                is_cur = (active_wo_no == wo_no)
+                wo_slug = hashlib.md5(f"{active_agr_id}::{wo_no}".encode("utf-8")).hexdigest()[:8]
+
+                c1, c2, c3, c4, c5, c6 = st.columns([1.6, 1.1, 0.9, 1.3, 1.5, 1.6], gap="small")
+                with c1:
+                    badge = "🟢 " if is_cur else "📄 "
+                    st.markdown(f"**{badge}{wo_no}**")
+                with c2:
+                    st.write(str(wo.get("issue_date") or "—"))
+                with c3:
+                    st.write(f"{int(wo.get('items_count', len(wo.get('items') or [])))}")
+                with c4:
+                    st.write(f"{clean_float(wo.get('grand_total', 0.0)):,.2f}")
+                with c5:
+                    st.caption(format_display_timestamp(wo.get("updated_at") or wo.get("created_at")))
+                with c6:
+                    act_a, act_b = st.columns([2.2, 1.0], gap="small")
+                    with act_a:
+                        btn_lbl = "✅ معروض" if is_cur else "📂 عرض / تعديل"
+                        if st.button(
+                            btn_lbl,
+                            key=f"wo_load_{slug}_{wo_slug}_{idx_w}",
+                            disabled=is_cur,
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            _load_wo_into_workspace(active_agr_id, active_agr, wo, row_lookup, price_cols)
+                            st.rerun()
+                    with act_b:
+                        if st.button(
+                            "🗑️",
+                            key=f"wo_del_{slug}_{wo_slug}_{idx_w}",
+                            help=f"حذف أمر الشغل {wo_no}",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            updated_state = delete_work_order(state, active_agr_id, wo_no)
+                            st.session_state["app_state"] = updated_state
+                            if active_wo_no == wo_no:
+                                _reset_workspace_to_new_wo(
+                                    active_agr_id,
+                                    updated_state["agreements"][active_agr_id],
+                                )
+                            queue_local_storage_save()
+                            st.session_state["agr_wo_success_msg"] = f"🗑️ تم حذف أمر الشغل '{wo_no}'."
+                            st.rerun()
+
+    loaded_wo = wos.get(active_wo_no) if active_wo_no else None
+    if isinstance(loaded_wo, dict) and loaded_wo.get("items"):
+        with st.container(border=True):
+            st.markdown(
+                f"""<div dir="rtl" style="direction:rtl; text-align:right; font-weight:900; color:#34d399; font-size:1.0rem; margin-bottom:8px;">
+                    📄 تفاصيل أمر الشغل المعروض حالياً: <span style="color:#ffffff;">{html.escape(str(loaded_wo['wo_number']))}</span>
+                    &nbsp;|&nbsp; <span style="color:#fb923c;">الاتفاقية: {html.escape(active_agr['name'])}</span>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+            mc1, mc2, mc3, mc4 = st.columns(4)
+            with mc1:
+                st.metric("رقم أمر الشغل", str(loaded_wo.get("wo_number", "")))
+            with mc2:
+                st.metric("التاريخ", str(loaded_wo.get("issue_date", "")))
+            with mc3:
+                st.metric("عدد البنود", f"{len(loaded_wo.get('items', []))} بند")
+            with mc4:
+                st.metric("الإجمالي (EGP)", f"{clean_float(loaded_wo.get('grand_total', 0.0)):,.2f}")
+
+            meta_line_parts = []
+            if loaded_wo.get("project_site"):
+                meta_line_parts.append(f"**المشروع / الموقع:** {loaded_wo['project_site']}")
+            if loaded_wo.get("contractor"):
+                meta_line_parts.append(f"**المقاول:** {loaded_wo['contractor']}")
+            if loaded_wo.get("duration"):
+                meta_line_parts.append(f"**المدة:** {loaded_wo['duration']}")
+            meta_line_parts.append(f"**آخر تحديث:** {format_display_timestamp(loaded_wo.get('updated_at'))}")
+            st.caption("  •  ".join(meta_line_parts))
+
+            if str(loaded_wo.get("work_description") or "").strip():
+                wd_raw = str(loaded_wo.get("work_description", ""))
+                wd_dir = _detect_text_dir(wd_raw)
+                wd_align = "right" if wd_dir == "rtl" else "left"
+                st.markdown(
+                    f"""<div dir="{wd_dir}" style="direction:{wd_dir}; text-align:{wd_align}; unicode-bidi:plaintext; padding:8px 12px; margin:6px 0 10px 0;
+                        border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
+                        color:#e2e8f0; font-size:0.9rem;">
+                        <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📋 Work Description / Scope of Work:</strong></div>
+                        {html.escape(wd_raw).replace(chr(10), "<br/>")}
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+
+            view_df = pd.DataFrame(loaded_wo["items"])
+            disp_cols = [c for c in ("Item_Code", "Description", "Unit", "Rate_Type", "W.O Qty", "Unit_Price", "Total_Price") if c in view_df.columns]
+            st.dataframe(
+                view_df[disp_cols],
+                hide_index=True,
+                column_config={
+                    "Item_Code": st.column_config.TextColumn("Item"),
+                    "Description": st.column_config.TextColumn("Description"),
+                    "Unit": st.column_config.TextColumn("Unit"),
+                    "Rate_Type": st.column_config.TextColumn("Rate Type"),
+                    "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
+                    "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
+                    "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
+                },
+                **_DF_STRETCH_KWARGS,
+            )
+
+    return loaded_wo
+
+
+def _render_unified_storage_hub(
+    state: Dict[str, Any],
+    active_agr_id: str,
+    active_agr: Optional[Dict[str, Any]],
+    loaded_wo: Optional[Dict[str, Any]],
+) -> None:
+    """
+    Render the unified, independent 3-Level Save, Export & Import Section:
+      Level 1: Persistent Browser LocalStorage (`streamlit-local-storage`) + Reset Session
+      Level 2: Export All Data (.json) & Import/Restore (.json) with Smart Merge / Replace All
+      Level 3: Export-Only Excel (.xlsx) for Current Work Order & All Active Agreement Work Orders
+    """
+    agr_count, wo_count = count_state_totals(state)
+
+    st.markdown(
+        """<div class="storage-hub-banner">
+            <h3>🗄️ منظومة الحفظ والتصدير والاستيراد الموحدة (3 مستويات مستقلة)</h3>
+            <p>المستوى الأول: الحفظ التلقائي الدائم في المتصفح (LocalStorage) &nbsp;•&nbsp; المستوى الثاني: النسخ الاحتياطي الشامل (.json) والدمج الذكي &nbsp;•&nbsp; المستوى الثالث: التصدير بصيغة Excel للطباعة (.xlsx Export Only)</p>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    # Display Smart Merge / Replace All completion summary if available
+    imp_report = st.session_state.get("import_summary_report")
+    if isinstance(imp_report, dict) and imp_report:
+        with st.container(border=True):
+            rep_c1, rep_c2 = st.columns([9, 1])
+            with rep_c1:
+                if imp_report.get("mode") == "smart_merge":
+                    agrs_add = imp_report.get("agreements_added") or []
+                    agrs_upd = imp_report.get("agreements_updated") or []
+                    wos_add = imp_report.get("wo_added") or []
+                    wos_upd = imp_report.get("wo_updated") or []
+                    wos_kept = imp_report.get("wo_kept_local") or []
+                    st.success("✅ **تم تنفيذ الدمج الذكي (Smart Merge) وحفظ النتيجة في LocalStorage بنجاح!**")
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("اتفاقيات مضافة", len(agrs_add))
+                    m2.metric("أوامر شغل مضافة", len(wos_add))
+                    m3.metric("أوامر شغل مُحدَّثة (أحدث)", len(wos_upd))
+                    m4.metric("أوامر شغل مُبقى عليها (المتصفح أحدث)", len(wos_kept))
+
+                    details_lines: List[str] = []
+                    if agrs_add:
+                        details_lines.append("• **اتفاقيات جديدة أُضيفت:** " + ", ".join(agrs_add))
+                    if agrs_upd:
+                        details_lines.append("• **اتفاقيات حُدثت بياناتها:** " + ", ".join(agrs_upd))
+                    if wos_add:
+                        details_lines.append(
+                            "• **أوامر شغل جديدة أُضيفت:** "
+                            + ", ".join(f"{x['agreement']}/{x['wo_number']}" for x in wos_add)
+                        )
+                    if wos_upd:
+                        details_lines.append(
+                            "• **أوامر شغل حُدّثت لأن الملف المستورد أحدث (`updated_at`):** "
+                            + ", ".join(f"{x['agreement']}/{x['wo_number']}" for x in wos_upd)
+                        )
+                    if wos_kept:
+                        details_lines.append(
+                            "• **أوامر شغل تم الإبقاء على نسخة المتصفح لكونها أحدث (`updated_at`):** "
+                            + ", ".join(f"{x['agreement']}/{x['wo_number']}" for x in wos_kept)
+                        )
+                    if details_lines:
+                        st.markdown("\n".join(details_lines))
+                    else:
+                        st.info("ℹ️ جميع البيانات متطابقة بالفعل ولا توجد تغييرات جديدة.")
+                else:
+                    st.success(
+                        f"✅ **تم تنفيذ الاستبدال الكامل (Replace All) بنجاح!** "
+                        f"تم استبدال ({imp_report.get('previous_agreements_count', 0)} اتفاقية / {imp_report.get('previous_wo_count', 0)} أمر شغل) "
+                        f"بـ ({imp_report.get('new_agreements_count', 0)} اتفاقية / {imp_report.get('new_wo_count', 0)} أمر شغل) وحفظها في LocalStorage."
+                    )
+            with rep_c2:
+                if st.button("✕", key="dismiss_import_report_btn", help="إخفاء ملخص الاستيراد", **_BTN_STRETCH_KWARGS):
+                    st.session_state.pop("import_summary_report", None)
+                    st.rerun()
+
+    col_l1, col_l2, col_l3 = st.columns(3, gap="medium")
+
+    # ── Level 1: Persistent Browser LocalStorage ──
+    with col_l1:
+        with st.container(border=True):
+            st.markdown('<span class="storage-level-badge lvl-1-badge">المستوى الأول — Browser LocalStorage</span>', unsafe_allow_html=True)
+            st.markdown("#### 💾 الحفظ التلقائي الدائم على الجهاز")
+            last_saved = format_display_timestamp(st.session_state.get("_ls_last_saved_at") or state.get("updated_at"))
+            if agr_count > 0:
+                st.success(f"محفوظ تلقائياً على هذا الجهاز ✓\n\n**{agr_count}** اتفاقية • **{wo_count}** أمر شغل\n\nآخر حفظ: `{last_saved}`")
+            else:
+                st.info("جلسة جديدة — سيتم الحفظ تلقائياً في LocalStorage فور رفع أول اتفاقية.")
+
+            if st.button(
+                "🗑️ مسح البيانات وبدء جلسة جديدة",
+                key="ls_reset_request_btn",
+                disabled=(agr_count == 0 and st.session_state.get("_ls_status") != "saved"),
+                **_BTN_STRETCH_KWARGS,
+            ):
+                st.session_state["confirm_ls_reset"] = True
+                st.rerun()
+
+            if st.session_state.get("confirm_ls_reset", False):
+                st.warning(
+                    f"⚠️ تحذير: سيتم مسح جميع البيانات المحفوظة على هذا الجهاز نهائياً "
+                    f"({agr_count} اتفاقية و {wo_count} أمر شغل) وبدء جلسة فارغة!"
+                )
+                rc1, rc2 = st.columns(2)
+                with rc1:
+                    if st.button("✅ تأكيد المسح النهائي", key="ls_reset_confirm_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                        st.session_state["app_state"] = create_empty_state()
+                        st.session_state["agr_workspaces"] = {}
+                        st.session_state["confirm_ls_reset"] = False
+                        st.session_state.pop("pending_json_import", None)
+                        st.session_state.pop("import_summary_report", None)
+                        st.session_state["agr_uploader_nonce"] = int(st.session_state.get("agr_uploader_nonce", 0)) + 1
+                        queue_local_storage_clear()
+                        st.rerun()
+                with rc2:
+                    if st.button("❌ إلغاء", key="ls_reset_cancel_btn", **_BTN_STRETCH_KWARGS):
+                        st.session_state["confirm_ls_reset"] = False
+                        st.rerun()
+
+    # ── Level 2: JSON Export & Smart Merge / Replace-All Import ──
+    with col_l2:
+        with st.container(border=True):
+            st.markdown('<span class="storage-level-badge lvl-2-badge">المستوى الثاني — .json Backup &amp; Smart Merge</span>', unsafe_allow_html=True)
+            st.markdown("#### 🔄 تصدير واستيراد حالة المشروع الشاملة (.json)")
+
+            json_bytes = export_state_to_json_bytes(state)
+            ts_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            st.download_button(
+                label="📤 Export All Data (.json)",
+                data=json_bytes,
+                file_name=f"agreements_work_orders_backup_{ts_tag}.json",
+                mime="application/json",
+                key="json_export_all_btn",
+                disabled=(agr_count == 0),
+                help="تنزيل ملف JSON واحد شامل يضم جميع الاتفاقيات وكافة أوامر الشغل المرتبطة بها",
+                **_BTN_STRETCH_KWARGS,
+            )
+
+            json_nonce = int(st.session_state.get("json_import_nonce", 0))
+            uploaded_json = st.file_uploader(
+                "📥 Import & Restore (.json):",
+                type=["json"],
+                key=f"json_import_uploader_{json_nonce}",
+                help="رفع ملف .json محفوظ مسبقاً لاستعادة أو دمج الاتفاقيات وأوامر الشغل",
+            )
+
+            if uploaded_json is not None:
+                raw_j_bytes = uploaded_json.getvalue()
+                j_md5 = hashlib.md5(raw_j_bytes).hexdigest()
+                if st.session_state.get("_last_json_import_md5") != j_md5:
+                    ok_j, parsed_inc, err_j = parse_and_validate_import_json(raw_j_bytes)
+                    if not ok_j or parsed_inc is None:
+                        st.error(f"❌ {err_j}")
+                    else:
+                        st.session_state["_last_json_import_md5"] = j_md5
+                        st.session_state["pending_json_import"] = {
+                            "filename": getattr(uploaded_json, "name", "backup.json"),
+                            "state": parsed_inc,
+                        }
+                        st.rerun()
+
+            pending_imp = st.session_state.get("pending_json_import")
+            if isinstance(pending_imp, dict) and isinstance(pending_imp.get("state"), dict):
+                inc_state = pending_imp["state"]
+                inc_agr_cnt, inc_wo_cnt = count_state_totals(inc_state)
+                inc_names = ", ".join(inc_state.get("agreements", {}).keys()) or "—"
+
+                st.info(
+                    f"📦 **ملف جاهز للاستيراد:** `{pending_imp.get('filename', 'backup.json')}`\n\n"
+                    f"يحتوي على **{inc_agr_cnt}** اتفاقية ({inc_names}) و **{inc_wo_cnt}** أمر شغل."
+                )
+
+                if agr_count > 0:
+                    st.warning("🛡️ **حماية ضد فقدان البيانات:** المتصفح يحتوي بالفعل على بيانات سابقة. اختر طريقة الاستيراد:")
+                    merge_choice = st.radio(
+                        "طريقة الاستيراد (Import Mode):",
+                        options=[
+                            "الدمج الذكي (Smart Merge — الخيار الافتراضي)",
+                            "الاستبدال الكامل (Replace All)",
+                        ],
+                        index=0,
+                        key="json_import_mode_radio",
+                    )
+                    is_replace_mode = merge_choice.startswith("الاستبدال الكامل")
+                    if is_replace_mode:
+                        st.error(
+                            f"⚠️ **تحذير قبل التأكيد:** سيتم مسح جميع البيانات الحالية في المتصفح بالكامل "
+                            f"(**{agr_count} اتفاقية** و **{wo_count} أمر شغل حالية**) واستبدالها بمحتوى ملف `.json` المستورد!"
+                        )
+                    ic1, ic2 = st.columns(2)
+                    with ic1:
+                        confirm_lbl = "⚠️ تأكيد الاستبدال الكامل" if is_replace_mode else "✅ تنفيذ الدمج الذكي"
+                        if st.button(confirm_lbl, key="json_import_exec_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                            if is_replace_mode:
+                                final_state, rep = replace_all_state(state, inc_state)
+                            else:
+                                final_state, rep = smart_merge_states(state, inc_state)
+                            st.session_state["app_state"] = final_state
+                            st.session_state["agr_workspaces"] = {}
+                            st.session_state["import_summary_report"] = rep
+                            st.session_state.pop("pending_json_import", None)
+                            st.session_state.pop("_last_json_import_md5", None)
+                            st.session_state["json_import_nonce"] = json_nonce + 1
+                            queue_local_storage_save()
+                            st.rerun()
+                    with ic2:
+                        if st.button("❌ إلغاء الاستيراد", key="json_import_cancel_btn", **_BTN_STRETCH_KWARGS):
+                            st.session_state.pop("pending_json_import", None)
+                            st.session_state.pop("_last_json_import_md5", None)
+                            st.session_state["json_import_nonce"] = json_nonce + 1
+                            st.rerun()
+                else:
+                    ic1, ic2 = st.columns(2)
+                    with ic1:
+                        if st.button("✅ استعادة البيانات الآن", key="json_restore_empty_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                            final_state, rep = smart_merge_states(state, inc_state)
+                            st.session_state["app_state"] = final_state
+                            st.session_state["agr_workspaces"] = {}
+                            st.session_state["import_summary_report"] = rep
+                            st.session_state.pop("pending_json_import", None)
+                            st.session_state.pop("_last_json_import_md5", None)
+                            st.session_state["json_import_nonce"] = json_nonce + 1
+                            queue_local_storage_save()
+                            st.rerun()
+                    with ic2:
+                        if st.button("❌ إلغاء", key="json_restore_cancel_btn", **_BTN_STRETCH_KWARGS):
+                            st.session_state.pop("pending_json_import", None)
+                            st.session_state.pop("_last_json_import_md5", None)
+                            st.session_state["json_import_nonce"] = json_nonce + 1
+                            st.rerun()
+
+    # ── Level 3: Print-Ready Excel (.xlsx) Export Only ──
+    with col_l3:
+        with st.container(border=True):
+            st.markdown('<span class="storage-level-badge lvl-3-badge">المستوى الثالث — Excel (.xlsx Export Only)</span>', unsafe_allow_html=True)
+            st.markdown("#### 📊 التصدير بصيغة Excel للطباعة والتسليم")
+
+            agr_name_disp = active_agr.get("name", active_agr_id) if isinstance(active_agr, dict) else ""
+            active_wos = (active_agr.get("work_orders") or {}) if isinstance(active_agr, dict) else {}
+
+            if isinstance(loaded_wo, dict) and loaded_wo.get("items"):
+                single_bytes = export_single_wo_to_excel(agr_name_disp, loaded_wo)
+                safe_wo_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(loaded_wo.get("wo_number") or "WO"))
+                st.download_button(
+                    label=f"📥 تصدير أمر الشغل المعروض ({loaded_wo['wo_number']}) (.xlsx)",
+                    data=single_bytes,
+                    file_name=f"{safe_wo_fn}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    key=f"xl_export_single_{_agr_slug(active_agr_id)}_{safe_wo_fn}",
+                    **_BTN_STRETCH_KWARGS,
+                )
+            else:
+                st.download_button(
+                    label="📥 تصدير أمر الشغل المعروض حالياً (.xlsx)",
+                    data=b"",
+                    file_name="work_order.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="xl_export_single_disabled",
+                    disabled=True,
+                    help="اختر أمر شغل من السجل أو أنشئ أمر شغل جديداً ثم اضغط هنا لتصديره",
+                    **_BTN_STRETCH_KWARGS,
+                )
+
+            if active_wos and isinstance(active_agr, dict):
+                all_bytes = export_all_agreement_wos_to_excel(agr_name_disp, active_wos)
+                safe_agr_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(agr_name_disp or "Agreement"))
+                st.download_button(
+                    label=f"📚 تصدير جميع أوامر الشغل للاتفاقية {agr_name_disp} ({len(active_wos)}) (.xlsx)",
+                    data=all_bytes,
+                    file_name=f"{safe_agr_fn}_All_Work_Orders.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"xl_export_all_{_agr_slug(active_agr_id)}_{len(active_wos)}",
+                    **_BTN_STRETCH_KWARGS,
+                )
+            else:
+                st.download_button(
+                    label="📚 تصدير جميع أوامر الشغل للاتفاقية النشطة (.xlsx)",
+                    data=b"",
+                    file_name="all_work_orders.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="xl_export_all_disabled",
+                    disabled=True,
+                    help="أنشئ أمر شغل واحداً على الأقل في الاتفاقية النشطة لتفعيل التصدير الجماعي",
+                    **_BTN_STRETCH_KWARGS,
+                )
+
+            st.caption("ℹ️ تصدير Excel بتنسيق هندسي RTL جاهز للطباعة والتسليم فقط (لا يوجد استيراد Excel لأوامر الشغل).")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2543,352 +3114,229 @@ else:
 # ═════════════════════════════════════════════════════════════════════════════
 
 def render_agreement_wo_section() -> None:
-    """
-    Render the standalone 'Agreement & W.O (Masonry & Plastering Works)' interface.
-    """
-    # ── Session state initialization (strictly standalone keys) ──
-    if "agr_excel_path" not in st.session_state:
-        st.session_state["agr_excel_path"] = DEFAULT_EXCEL_PATH
-    if "agr_sheet_name" not in st.session_state:
-        st.session_state["agr_sheet_name"] = ""
-    if "agr_cart" not in st.session_state:
-        st.session_state["agr_cart"] = {}
-    if "agr_cart_ver" not in st.session_state:
-        st.session_state["agr_cart_ver"] = 0
-    if "agr_changelog" not in st.session_state:
-        st.session_state["agr_changelog"] = pd.DataFrame()
-    if "agr_sync_status" not in st.session_state:
-        st.session_state["agr_sync_status"] = ""
-    if "agr_last_wo" not in st.session_state:
-        st.session_state["agr_last_wo"] = None
-    if "agr_page" not in st.session_state:
-        st.session_state["agr_page"] = 1
+    """Render the complete Multi-Agreement & Work Order Management interface."""
+    # ── Stage A: Persistent LocalStorage Initialization & Hydration ──
+    local_s, had_ls_key_before = create_local_storage()
+    hydrated = hydrate_state_from_local_storage(local_s, had_ls_key_before)
 
-    # ── 1. Automatic Real-Time Sync (Lightweight mtime+size check on every rerun) ──
-    _excel_path_live = st.session_state["agr_excel_path"]
-    _upload_meta_auto = load_upload_meta()
-    _excel_exists_auto = bool(_excel_path_live) and os.path.exists(_excel_path_live)
+    state: Dict[str, Any] = normalize_state(st.session_state.get("app_state"))
+    st.session_state["app_state"] = state
 
-    if _upload_meta_auto and _excel_exists_auto:
-        try:
-            _st_stat = os.stat(_excel_path_live)
-            _cur_file_sig = (int(_st_stat.st_mtime_ns), int(_st_stat.st_size))
-        except Exception:
-            _cur_file_sig = None
+    agr_count, wo_count = count_state_totals(state)
+    ls_status = st.session_state.get("_ls_status", "checking")
 
-        _need_auto_sync = (
-            (not st.session_state.get("agr_synced_once", False))
-            or (st.session_state.get("agr_last_file_sig") != _cur_file_sig)
-            or (not os.path.exists(JSON_CACHE_PATH))
-            or (not isinstance(st.session_state.get("agr_df"), pd.DataFrame))
-            or st.session_state["agr_df"].empty
-        )
-
-        if _need_auto_sync:
-            df_synced, chg_df, status_msg, used_sheet = sync_agreement_excel(
-                excel_path=_excel_path_live,
-                force=False,
-                sheet_name=st.session_state.get("agr_sheet_name") or None,
-            )
-            try:
-                _disk_md5_auto = compute_file_md5(_excel_path_live)
-                if _disk_md5_auto and _disk_md5_auto != str(_upload_meta_auto.get("md5", "")).strip():
-                    save_upload_meta(
-                        filename=str(_upload_meta_auto.get("filename") or "agreement.xlsx"),
-                        md5_hex=_disk_md5_auto,
-                        sheet_name=used_sheet,
-                        rows_count=len(df_synced),
-                    )
-            except Exception:
-                pass
-            st.session_state["agr_df"] = df_synced
-            st.session_state["agr_sheet_name"] = used_sheet
-            up_fname = str(_upload_meta_auto.get("filename") or "")
-            st.session_state["agr_sync_status"] = (
-                f"{status_msg} [Uploaded: {up_fname}]" if up_fname else status_msg
-            )
-            if not chg_df.empty:
-                st.session_state["agr_changelog"] = chg_df
-            st.session_state["agr_has_uploaded"] = True
-            st.session_state["agr_last_file_sig"] = _cur_file_sig
-            st.session_state["agr_synced_once"] = True
+    if not hydrated and agr_count == 0:
+        pill_cls = "ls-status-checking"
+        pill_txt = "🔄 جارٍ فحص البيانات المحفوظة على هذا الجهاز..."
+    elif agr_count > 0 or ls_status == "saved":
+        pill_cls = "ls-status-saved"
+        pill_txt = "محفوظ تلقائياً على هذا الجهاز ✓"
     else:
-        st.session_state["agr_df"] = pd.DataFrame()
-        st.session_state["agr_sheet_name"] = ""
-        st.session_state["agr_has_uploaded"] = False
-        st.session_state["agr_last_file_sig"] = None
-        st.session_state["agr_sync_status"] = (
-            "⚠️ No uploaded Agreement Excel file — please upload a valid Excel file (.xlsx) below."
-        )
-        st.session_state["agr_synced_once"] = True
+        pill_cls = "ls-status-empty"
+        pill_txt = "ℹ️ جلسة جديدة — جاهز لرفع الاتفاقيات أو استيراد نسخة .json"
 
-    # Show 3-second green success panel after a valid Excel upload
-    _ok_toast = st.session_state.pop("agr_upload_success_toast", None)
-    if isinstance(_ok_toast, dict):
-        _render_upload_success_toast(
-            filename=str(_ok_toast.get("filename", "")),
-            rows_count=int(_ok_toast.get("rows", 0)),
-            sheet_name=str(_ok_toast.get("sheet", "")),
-        )
-
-    # ── 2. Persistent Change-Detection Warning Banner ──
-    chg_df_live: pd.DataFrame = st.session_state.get("agr_changelog", pd.DataFrame())
-    if isinstance(chg_df_live, pd.DataFrame) and not chg_df_live.empty:
-        st.warning(
-            f"⚠️ **{len(chg_df_live)} change(s) detected in the Agreement Excel file compared to the previous cached version!** "
-            "Review the details below."
-        )
-        chg_exp_kwargs: Dict[str, Any] = {"expanded": False}
-        if _EXPANDER_SUPPORTS_ON_CHANGE:
-            chg_exp_kwargs["key"] = "agr_changes_exp"
-            chg_exp_kwargs["on_change"] = "rerun"
-        with st.expander(f"🔎 View Detected Changes ({len(chg_df_live)} change(s))", **chg_exp_kwargs):
-            if (not _EXPANDER_SUPPORTS_ON_CHANGE) or st.session_state.get("agr_changes_exp", False):
-                st.dataframe(chg_df_live, hide_index=True, **_DF_STRETCH_KWARGS)
-                if st.button("✔️ Dismiss Changes Banner", key="agr_dismiss_chg_btn"):
-                    st.session_state["agr_changelog"] = pd.DataFrame()
-                    st.rerun()
-
-    # ── 3. Direct Excel Upload Control + Uploaded File Review Button ──
     st.markdown(
-        """<style>
-        .st-key-agr_uploaded_file_review_btn button {
-            background: linear-gradient(135deg, #0369a1 0%, #0284c7 100%) !important;
-            color: #ffffff !important;
-            border: 1.5px solid rgba(56, 189, 248, 0.78) !important;
-            font-weight: 800 !important;
-            border-radius: 10px !important;
-            min-height: 54px !important;
-            box-shadow: 0 4px 14px rgba(2, 132, 199, 0.32) !important;
-            transition: transform 0.12s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
-        }
-        .st-key-agr_uploaded_file_review_btn button:hover:not(:disabled) {
-            filter: brightness(1.10) !important;
-            transform: translateY(-1px) !important;
-            box-shadow: 0 6px 18px rgba(56, 189, 248, 0.45) !important;
-        }
-        .st-key-agr_uploaded_file_review_btn button:disabled {
-            opacity: 0.48 !important;
-            cursor: not-allowed !important;
-        }
-        </style>""",
+        f"""<div class="ls-status-bar">
+            <span class="ls-status-pill {pill_cls}">{pill_txt}</span>
+            <span class="ls-meta-counts">إجمالي المحفوظ: <strong style="color:#f8fafc;">{agr_count}</strong> اتفاقية &nbsp;•&nbsp; <strong style="color:#34d399;">{wo_count}</strong> أمر شغل</span>
+        </div>""",
         unsafe_allow_html=True,
     )
-    _up_col_kwargs: Dict[str, Any] = {"gap": "small"}
-    if _COLS_SUPPORTS_VALIGN:
-        _up_col_kwargs["vertical_alignment"] = "bottom"
-    c_up_ctrl, c_up_review = st.columns([4.3, 1.3], **_up_col_kwargs)
-    with c_up_ctrl:
-        uploaded_xlsx = st.file_uploader(
-            "📤 Upload Agreement Excel File (.xlsx):",
-            type=["xlsx"],
-            key="agr_file_uploader",
+
+    # Show 3-second green success panel after uploading valid Agreement Excel file(s)
+    ok_toast = st.session_state.pop("agr_upload_success_toast", None)
+    if isinstance(ok_toast, dict):
+        _render_upload_success_toast(
+            agr_name=str(ok_toast.get("agr_name", "")),
+            filename=str(ok_toast.get("filename", "")),
+            rows_count=int(ok_toast.get("rows", 0)),
+            sheet_name=str(ok_toast.get("sheet", "")),
         )
-    _has_review_synced, _review_meta_now, _ = is_uploaded_file_synced(
-        st.session_state["agr_excel_path"]
-    )
-    _can_review_uploaded = bool(
-        _has_review_synced
-        and st.session_state.get("agr_excel_path")
-        and os.path.exists(st.session_state["agr_excel_path"])
-    )
-    with c_up_review:
-        _review_clicked = st.button(
-            "📄 Uploaded file review",
-            key="agr_uploaded_file_review_btn",
-            disabled=not _can_review_uploaded,
-            help=(
-                "Review the uploaded Agreement Excel file content & sheets"
-                if _can_review_uploaded
-                else "Upload a valid Agreement Excel file (.xlsx) first to review it"
-            ),
-            **_BTN_STRETCH_KWARGS,
-        )
-    if _review_clicked and _can_review_uploaded:
-        _open_uploaded_file_review_dialog(
-            excel_path=st.session_state["agr_excel_path"],
-            upload_meta=_review_meta_now,
-            active_sheet_hint=str(st.session_state.get("agr_sheet_name") or ""),
-        )
-    if uploaded_xlsx is None:
-        st.session_state["agr_last_processed_upload_token"] = None
-        if st.session_state.get("agr_uploader_had_file", False):
-            st.session_state["agr_uploader_had_file"] = False
-            st.session_state["agr_df"] = pd.DataFrame()
-            st.session_state["agr_sheet_name"] = ""
-            st.session_state["agr_has_uploaded"] = False
-            st.session_state["agr_last_file_sig"] = None
-            st.session_state["agr_cart"] = {}
-            st.session_state["agr_cart_ver"] += 1
-            st.session_state["agr_sync_status"] = (
-                "⚠️ No uploaded Agreement Excel file — please upload a valid Excel file (.xlsx) below."
+
+    # ── Stage B: Multi-Agreement Dropdown & Upload Additional Agreement Control ──
+    agreements: Dict[str, Dict[str, Any]] = state.get("agreements") or {}
+    agreement_ids = list(agreements.keys())
+
+    if agreement_ids:
+        active_id = state.get("active_agreement_id", "")
+        if active_id not in agreements:
+            active_id = agreement_ids[0]
+            state["active_agreement_id"] = active_id
+
+        top_sel_col, top_add_col, top_rev_col = st.columns([2.6, 1.8, 1.3], gap="small")
+        with top_sel_col:
+            selected_id = st.selectbox(
+                "📂 الاتفاقية النشطة (Select Loaded Agreement):",
+                options=agreement_ids,
+                index=agreement_ids.index(active_id),
+                key="agr_active_selector",
             )
-            try:
-                if os.path.exists(UPLOAD_META_PATH):
-                    os.remove(UPLOAD_META_PATH)
-            except Exception:
-                pass
-            st.rerun()
+        if selected_id and selected_id != active_id and selected_id in agreements:
+            state["active_agreement_id"] = selected_id
+            active_id = selected_id
+            queue_local_storage_save()
 
-        _has_persisted_up, _persisted_meta, _ = is_uploaded_file_synced(
-            st.session_state["agr_excel_path"]
-        )
-        if _has_persisted_up and isinstance(_persisted_meta, dict):
-            _p_fname = str(_persisted_meta.get("filename") or "agreement.xlsx")
-            _p_rows = int(_persisted_meta.get("rows_count") or 0)
-            _p_at = str(_persisted_meta.get("uploaded_at") or "")
-            try:
-                _p_kb = os.path.getsize(st.session_state["agr_excel_path"]) / 1024.0
-                _p_size_txt = f"{_p_kb:.1f} KB"
-            except Exception:
-                _p_size_txt = ""
-            c_up_chip, c_up_rm = st.columns([5.2, 0.8], gap="small")
-            with c_up_chip:
-                st.markdown(
-                    f"""<div dir="ltr" style="direction:ltr; display:flex; align-items:center; justify-content:space-between;
-                        padding:7px 14px; border-radius:8px; margin-top:-6px; margin-bottom:6px;
-                        background:rgba(16,185,129,0.12); border:1.5px solid rgba(16,185,129,0.55); color:#d1fae5;
-                        font-size:0.88rem; font-weight:700;">
-                        <span>📄 <strong style="color:#ffffff;">{html.escape(_p_fname)}</strong>
-                            {f' &nbsp;•&nbsp; <span style="color:#94a3b8;">{_p_size_txt}</span>' if _p_size_txt else ''}
-                            &nbsp;•&nbsp; <span style="color:#6ee7b7;">{_p_rows} items</span>
-                        </span>
-                        <span style="color:#34d399; font-size:0.82rem;">✅ Uploaded &amp; Synced{f' ({html.escape(_p_at)})' if _p_at else ''}</span>
-                    </div>""",
-                    unsafe_allow_html=True,
+        with top_add_col:
+            st.markdown('<div style="height: 28px;"></div>', unsafe_allow_html=True)
+            if st.button(
+                "➕ رفع اتفاقية جديدة / إضافية (Upload Additional Agreement)",
+                key="agr_toggle_add_btn",
+                **_BTN_STRETCH_KWARGS,
+            ):
+                st.session_state["show_add_agreement_panel"] = not bool(
+                    st.session_state.get("show_add_agreement_panel", False)
                 )
-            with c_up_rm:
-                if st.button("✕", key="agr_remove_uploaded_file_btn", help="Remove uploaded Excel file", **_BTN_STRETCH_KWARGS):
-                    st.session_state["agr_uploader_had_file"] = False
-                    st.session_state["agr_last_processed_upload_token"] = None
-                    st.session_state["agr_df"] = pd.DataFrame()
-                    st.session_state["agr_sheet_name"] = ""
-                    st.session_state["agr_has_uploaded"] = False
-                    st.session_state["agr_last_file_sig"] = None
-                    st.session_state["agr_cart"] = {}
-                    st.session_state["agr_cart_ver"] += 1
-                    st.session_state["agr_sync_status"] = (
-                        "⚠️ No uploaded Agreement Excel file — please upload a valid Excel file (.xlsx) below."
-                    )
-                    try:
-                        if os.path.exists(UPLOAD_META_PATH):
-                            os.remove(UPLOAD_META_PATH)
-                    except Exception:
-                        pass
-                    st.rerun()
-    else:
-        uploaded_bytes = uploaded_xlsx.getvalue()
-        uploaded_md5 = hashlib.md5(uploaded_bytes).hexdigest()
-        upload_token = (
-            getattr(uploaded_xlsx, "file_id", None),
-            getattr(uploaded_xlsx, "name", ""),
-            len(uploaded_bytes),
-            uploaded_md5,
-        )
-        if st.session_state.get("agr_last_processed_upload_token") != upload_token:
-            st.session_state["agr_last_processed_upload_token"] = upload_token
-
-            cur_df_ref = st.session_state.get("agr_df")
-            if isinstance(cur_df_ref, pd.DataFrame) and not cur_df_ref.empty:
-                cur_df_clean = clean_exact_dataframe(cur_df_ref)
-                expected_upload_cols = [
-                    c for c in cur_df_clean.columns
-                    if not str(c).startswith("_") and str(c).strip().lower() not in FORBIDDEN_UPLOAD_COLS
-                ]
-            else:
-                expected_upload_cols = ["Item", "Description", "Unit", "Supply & Apply", "Manpower"]
-
-            try:
-                is_ok, found_hdrs, diff_list, chk_sheet = validate_uploaded_excel_headers(
-                    file_bytes=uploaded_bytes,
-                    expected_cols=expected_upload_cols,
-                    sheet_name=None,
-                )
-            except Exception as val_exc:
-                is_ok = False
-                found_hdrs = []
-                diff_list = [f"Could not read the uploaded Excel file: {val_exc}"]
-                chk_sheet = ""
-
-            if not is_ok:
-                play_warning_sound(force=True)
-                _render_upload_error_modal(
-                    expected_cols=expected_upload_cols,
-                    found_cols=found_hdrs,
-                    diffs=diff_list,
-                    filename=getattr(uploaded_xlsx, "name", "uploaded.xlsx"),
-                    sheet_name=chk_sheet,
-                )
-            else:
-                st.session_state["agr_uploader_had_file"] = True
-                ensure_data_dir()
-                target_xlsx = st.session_state["agr_excel_path"] or DEFAULT_EXCEL_PATH
-                os.makedirs(os.path.dirname(os.path.abspath(target_xlsx)), exist_ok=True)
-                with open(target_xlsx, "wb") as f_out:
-                    f_out.write(uploaded_bytes)
-                df_synced, chg_df, status_msg, used_sheet = sync_agreement_excel(
-                    excel_path=target_xlsx,
-                    force=True,
-                    sheet_name=None,
-                )
-                up_name = getattr(uploaded_xlsx, "name", "agreement.xlsx")
-                save_upload_meta(
-                    filename=up_name,
-                    md5_hex=uploaded_md5,
-                    sheet_name=used_sheet,
-                    rows_count=len(df_synced),
-                )
-                st.session_state["agr_df"] = df_synced
-                st.session_state["agr_sheet_name"] = used_sheet
-                st.session_state["agr_sync_status"] = f"{status_msg} [Uploaded: {up_name}]"
-                st.session_state["agr_has_uploaded"] = True
-                try:
-                    _st_up = os.stat(target_xlsx)
-                    st.session_state["agr_last_file_sig"] = (int(_st_up.st_mtime_ns), int(_st_up.st_size))
-                except Exception:
-                    st.session_state["agr_last_file_sig"] = None
-                st.session_state["agr_synced_once"] = True
-                st.session_state["agr_cart"] = {}
-                st.session_state["agr_cart_ver"] += 1
-                st.session_state["agr_page"] = 1
-                if not chg_df.empty:
-                    st.session_state["agr_changelog"] = chg_df
-                st.session_state["agr_upload_success_toast"] = {
-                    "filename": up_name,
-                    "rows": len(df_synced),
-                    "sheet": used_sheet,
-                }
                 st.rerun()
 
-    has_upload_live, _upload_meta_live, _upload_err_live = is_uploaded_file_synced(
-        st.session_state["agr_excel_path"]
-    )
-    agr_df: pd.DataFrame = st.session_state.get("agr_df", pd.DataFrame())
-    if (not has_upload_live) or agr_df is None or agr_df.empty:
+        with top_rev_col:
+            st.markdown('<div style="height: 28px;"></div>', unsafe_allow_html=True)
+            if st.button(
+                "📄 معاينة جدول الاتفاقية",
+                key="agr_review_active_btn",
+                **_BTN_STRETCH_KWARGS,
+            ):
+                _open_agreement_review_dialog(agreements[active_id])
+
+    show_upload_panel = (len(agreement_ids) == 0) or bool(st.session_state.get("show_add_agreement_panel", False))
+    if show_upload_panel:
+        with st.container(border=True):
+            up_hdr_l, up_hdr_r = st.columns([5.0, 1.0])
+            with up_hdr_l:
+                st.markdown(
+                    "**📤 رفع ملف اتفاقية جديد / إضافي (.xlsx)** — تتم إضافة الاتفاقيات الجديدة دون مسح الاتفاقيات المحملة مسبقاً."
+                )
+            with up_hdr_r:
+                if len(agreement_ids) > 0:
+                    if st.button("✕ إغلاق", key="close_add_agr_panel_btn", **_BTN_STRETCH_KWARGS):
+                        st.session_state["show_add_agreement_panel"] = False
+                        st.rerun()
+
+            up_nonce = int(st.session_state.get("agr_uploader_nonce", 0))
+            custom_agr_name = st.text_input(
+                "🏷️ اسم الاتفاقية (اختياري — يُؤخذ تلقائياً من اسم الملف مثل F1, F2):",
+                value="",
+                placeholder="مثال: F1 أو F2 (اتركه فارغاً لاستخدام اسم الملف تلقائياً عند رفع ملف أو عدة ملفات)",
+                key=f"agr_custom_name_input_{up_nonce}",
+            )
+            uploaded_files = st.file_uploader(
+                "اختر ملف أو ملفات Excel للاتفاقيات (.xlsx):",
+                type=["xlsx"],
+                accept_multiple_files=True,
+                key=f"agr_multi_uploader_{up_nonce}",
+            )
+
+            if uploaded_files:
+                files_list = uploaded_files if isinstance(uploaded_files, list) else [uploaded_files]
+                added_summary: List[Dict[str, Any]] = []
+                rejected_first: Optional[Dict[str, Any]] = None
+
+                for idx_f, uf in enumerate(files_list):
+                    raw_b = uf.getvalue()
+                    fname = getattr(uf, "name", f"Agreement_{idx_f + 1}.xlsx")
+                    ok_p, payload, diffs, found_hdrs, used_sheet = parse_agreement_excel_bytes(
+                        file_bytes=raw_b,
+                        filename=fname,
+                        sheet_name=None,
+                    )
+                    if not ok_p or payload is None:
+                        if rejected_first is None:
+                            rejected_first = {
+                                "found_cols": found_hdrs,
+                                "diffs": diffs,
+                                "filename": fname,
+                                "sheet_name": used_sheet,
+                            }
+                    else:
+                        desired_name = (
+                            custom_agr_name.strip()
+                            if (custom_agr_name.strip() and len(files_list) == 1)
+                            else ""
+                        )
+                        state, new_id = add_agreement(
+                            state=state,
+                            name=desired_name,
+                            source_filename=fname,
+                            sheet_name=payload["sheet_name"],
+                            columns=payload["columns"],
+                            rows=payload["rows"],
+                        )
+                        added_summary.append({
+                            "agr_name": new_id,
+                            "filename": fname,
+                            "rows": payload["rows_count"],
+                            "sheet": payload["sheet_name"],
+                        })
+
+                if rejected_first is not None:
+                    play_warning_sound(force=True)
+                    _render_upload_error_modal(
+                        found_cols=rejected_first["found_cols"],
+                        diffs=rejected_first["diffs"],
+                        filename=rejected_first["filename"],
+                        sheet_name=rejected_first["sheet_name"],
+                    )
+
+                if added_summary:
+                    st.session_state["app_state"] = state
+                    st.session_state["show_add_agreement_panel"] = False
+                    st.session_state["agr_uploader_nonce"] = up_nonce + 1
+                    st.session_state["agr_upload_success_toast"] = added_summary[-1]
+                    queue_local_storage_save()
+                    st.rerun()
+
+    # If no agreements loaded yet, show prompt + unified 3-level storage hub (so Level 2 JSON restore works right away)
+    if not agreement_ids:
         st.info(
-            "📤 Please upload a valid **Agreement Excel file (.xlsx)** with columns "
-            "`Item`, `Description`, `Unit`, `Supply & Apply`, `Manpower` to load the items table and generate Work Orders."
+            "📤 ارفع ملف **اتفاقية Excel (.xlsx)** أعلاه (مثل `F1.xlsx`, `F2.xlsx`) أو استورد ملف حالة محفوظة **`.json`** من القسم الموحد أدناه."
         )
+        _render_unified_storage_hub(state=state, active_agr_id="", active_agr=None, loaded_wo=None)
+        flush_local_storage_if_needed(local_s)
         return
 
-    agr_df = clean_exact_dataframe(agr_df)
+    # ── Stage C: Full-Width Centered Active Agreement Banner (100% width) ──
+    active_agr_id = state["active_agreement_id"]
+    active_agr = agreements[active_agr_id]
+    agr_name = str(active_agr.get("name") or active_agr_id)
+    agr_fname = str(active_agr.get("source_filename") or f"{agr_name}.xlsx")
+    agr_wos = active_agr.get("work_orders") or {}
+    agr_rows_cnt = len(active_agr.get("rows") or [])
+    agr_updated = format_display_timestamp(active_agr.get("updated_at") or active_agr.get("created_at"))
 
+    st.markdown(
+        f"""<div class="active-agr-banner">
+            <div class="active-agr-banner-title">
+                الاتفاقية النشطة: <span class="agr-name-highlight">{html.escape(agr_name)}</span>
+            </div>
+            <div class="active-agr-banner-sub">
+                الملف المرجعي: <strong>{html.escape(agr_fname)}</strong>
+                &nbsp;•&nbsp; عدد بنود الاتفاقية: <strong>{agr_rows_cnt}</strong>
+                &nbsp;•&nbsp; عدد أوامر الشغل المحفوظة: <strong>{len(agr_wos)}</strong>
+                &nbsp;•&nbsp; آخر تحديث: <strong>{html.escape(agr_updated)}</strong>
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    # Prepare active agreement DataFrame, column roles, and lookup map
+    agr_df = agreement_to_dataframe(active_agr)
     excel_cols = [
         c for c in agr_df.columns
         if not str(c).startswith("_") and c not in ("Select", "Req. Quantity", "اختيار", "الكمية المطلوبة")
     ]
-    roles = resolve_column_roles(agr_df[excel_cols])
+    roles = resolve_column_roles(agr_df[excel_cols]) if not agr_df.empty else {
+        "code_col": None, "desc_col": None, "unit_col": None, "price_cols": [], "numeric_cols": set()
+    }
     code_col = roles["code_col"]
     desc_col = roles["desc_col"]
     unit_col = roles["unit_col"]
     price_cols = roles["price_cols"]
     numeric_cols = roles["numeric_cols"]
 
-    key_map = build_unique_key_map(agr_df[excel_cols])
+    key_map = build_unique_key_map(agr_df[excel_cols]) if not agr_df.empty else {}
     all_rows = []
     section_titles: List[str] = []
     seen_sections: set = set()
-    current_section: str = ""
+    current_section = ""
     for order_idx, (u_key, r_dict) in enumerate(key_map.items()):
         row_copy = {c: r_dict.get(c, "") for c in excel_cols}
         row_copy["_row_key"] = u_key
@@ -2909,44 +3357,69 @@ def render_agreement_wo_section() -> None:
         all_rows.append(row_copy)
     full_df = pd.DataFrame(all_rows)
 
-    # ── 4. Smart Search & Resizable Interactive Table ──
-    c_srch, c_flt, c_cart_info = st.columns([2.4, 1.6, 1.0], gap="small")
+    row_lookup: Dict[str, Dict[str, Any]] = {}
+    if not full_df.empty:
+        for _, r_all in full_df.iterrows():
+            rk_all = str(r_all["_row_key"])
+            prices_dict = {pc: round(clean_float(r_all[pc], 0.0), 2) for pc in price_cols}
+            default_price = prices_dict[price_cols[0]] if price_cols else 0.0
+            row_lookup[rk_all] = {
+                "Item_Code": (clean_cell_str(r_all[code_col]) if code_col else "") or rk_all,
+                "Description": clean_cell_str(r_all[desc_col]) if desc_col else "",
+                "Unit": clean_cell_str(r_all[unit_col]) if unit_col else "",
+                "Unit_Price": default_price,
+                "prices": prices_dict,
+            }
 
+    ws = _ensure_workspace(active_agr_id, active_agr)
+    ws["row_lookup"] = row_lookup
+
+    # Display feedback message after WO save/update/delete
+    wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
+    if wo_success_msg:
+        st.success(wo_success_msg)
+
+    # ── Stage D: Work Orders History & Viewer (Active Agreement Only) ──
+    loaded_wo = _render_work_orders_history_and_viewer(
+        state=state,
+        active_agr_id=active_agr_id,
+        active_agr=active_agr,
+        ws=ws,
+        row_lookup=row_lookup,
+        price_cols=price_cols,
+    )
+
+    # ── Stage E: Interactive Search, Filter & Resizable Agreement/W.O Tables ──
+    slug = _agr_slug(active_agr_id)
+    editor_rev = int(ws.get("editor_rev", 1))
+    cart_ver = int(ws.get("cart_ver", 0))
+    search_label = f"🔎 Search ({agr_name} — Item, Description, Unit...) and create W.O"
+    search_key = f"agr_search_{slug}"
+    filter_key = f"agr_section_filter_{slug}"
+    sync_key = f"agr_cart_sync_payload_{slug}_{editor_rev}"
+
+    c_srch, c_flt, c_cart_info = st.columns([2.4, 1.6, 1.0], gap="small")
     with c_srch:
         st.text_input(
-            "🔎 Search (Item, Description, Unit...) and create W.O",
-            value="",
-            key="agr_search_query",
+            search_label,
+            value=st.session_state.get(search_key, ""),
+            key=search_key,
             placeholder="e.g. C.009, plastering, brick, M2...",
         )
 
     with c_flt:
         filter_options = ["Show all"] + section_titles
-        if st.session_state.get("agr_section_filter") not in filter_options:
-            st.session_state["agr_section_filter"] = "Show all"
+        if st.session_state.get(filter_key) not in filter_options:
+            st.session_state[filter_key] = "Show all"
         selected_section = st.selectbox(
             "📂 Filter (Category):",
             options=filter_options,
-            key="agr_section_filter",
+            key=filter_key,
         )
-
-    row_lookup: Dict[str, Dict[str, Any]] = {}
-    for _, r_all in full_df.iterrows():
-        rk_all = str(r_all["_row_key"])
-        prices_dict = {pc: round(clean_float(r_all[pc], 0.0), 2) for pc in price_cols}
-        default_price = prices_dict[price_cols[0]] if price_cols else 0.0
-        row_lookup[rk_all] = {
-            "Item_Code": (clean_cell_str(r_all[code_col]) if code_col else "") or rk_all,
-            "Description": clean_cell_str(r_all[desc_col]) if desc_col else "",
-            "Unit": clean_cell_str(r_all[unit_col]) if unit_col else "",
-            "Unit_Price": default_price,
-            "prices": prices_dict,
-        }
-    st.session_state["agr_row_lookup"] = row_lookup
 
     st.markdown(
         """<style>
-        div[data-testid="stTextInput"]:has(input[aria-label="agr_cart_sync_payload"]) {
+        div[data-testid="stTextInput"]:has(input[aria-label^="agr_cart_sync_payload"]) {
             position: fixed !important;
             left: -9999px !important;
             top: -9999px !important;
@@ -2958,20 +3431,21 @@ def render_agreement_wo_section() -> None:
             padding: 0 !important;
             overflow: hidden !important;
         }
-        div[data-testid="stTextInput"]:has(input[aria-label="🔎 Search (Item, Description, Unit...) and create W.O"]) div[data-testid="InputInstructions"] {
+        div[data-testid="stTextInput"]:has(input[aria-label*="Search ("]) div[data-testid="InputInstructions"] {
             display: none !important;
         }
         </style>""",
         unsafe_allow_html=True,
     )
     st.text_input(
-        "agr_cart_sync_payload",
-        key="agr_cart_sync_payload",
+        sync_key,
+        key=sync_key,
         label_visibility="collapsed",
         on_change=_process_agr_cart_sync,
+        args=(active_agr_id, sync_key),
     )
 
-    cart: Dict[str, Dict[str, Any]] = st.session_state["agr_cart"]
+    cart: Dict[str, Dict[str, Any]] = ws["cart"]
     for rk_c, c_item in cart.items():
         if rk_c in row_lookup:
             sel_pc = str(c_item.get("selected_price_col") or (price_cols[0] if price_cols else ""))
@@ -2988,15 +3462,17 @@ def render_agreement_wo_section() -> None:
             unsafe_allow_html=True,
         )
 
-    if selected_section and selected_section != "Show all":
+    if selected_section and selected_section != "Show all" and not full_df.empty:
         filtered_df = full_df[full_df["_section_title"] == selected_section].reset_index(drop=True)
     else:
         filtered_df = full_df.copy()
 
     sheet_sig = hashlib.md5(
-        f"{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
+        f"{agr_name}||{active_agr.get('sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
     ).hexdigest()[:6]
+
     table_html = _build_agreement_resizable_table_html(
+        agreement_id=active_agr_id,
         filtered_df=filtered_df,
         excel_cols=excel_cols,
         code_col=code_col,
@@ -3006,6 +3482,10 @@ def render_agreement_wo_section() -> None:
         numeric_cols=numeric_cols,
         cart=cart,
         sheet_sig=sheet_sig,
+        sync_input_label=sync_key,
+        search_input_label=search_label,
+        editor_rev=editor_rev,
+        cart_ver=cart_ver,
         full_df=full_df,
     )
     est_height_agr = min(610, 120 + max(1, len(filtered_df)) * 42)
@@ -3013,32 +3493,25 @@ def render_agreement_wo_section() -> None:
     est_height = est_height_agr + est_height_wo + 28
     render_html_iframe(table_html, height=est_height, scrolling=False)
 
-    # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
-    history = load_wo_history()
-    suggested_wo_no = suggest_next_wo_number(history)
+    # ── Stage F: Work Order Creation / Editing Form (with AI Assistant) ──
+    editing_wo_no = ws.get("active_wo_number")
+    form_prefix = f"agr_{slug}_{editor_rev}"
+    wo_no_key = f"{form_prefix}_wo_number"
+    date_key = f"{form_prefix}_issue_date"
+    site_key = f"{form_prefix}_project_site"
+    contr_key = f"{form_prefix}_contractor"
+    dur_key = f"{form_prefix}_duration"
+    desc_key = f"{form_prefix}_work_desc"
+    notes_key = f"{form_prefix}_notes"
 
-    if "_agr_pending_wo_number" in st.session_state:
-        st.session_state["agr_wo_number_input"] = str(st.session_state.pop("_agr_pending_wo_number") or suggested_wo_no)
-    elif "agr_wo_number_input" not in st.session_state:
-        st.session_state["agr_wo_number_input"] = suggested_wo_no
-    if "agr_wo_project_site_input" not in st.session_state:
-        st.session_state["agr_wo_project_site_input"] = ""
-    if "agr_wo_work_desc" not in st.session_state:
-        st.session_state["agr_wo_work_desc"] = ""
-    if "agr_wo_ai_proposals" not in st.session_state:
-        st.session_state["agr_wo_ai_proposals"] = []
-    if "agr_wo_ai_mode" not in st.session_state:
-        st.session_state["agr_wo_ai_mode"] = ""
-    if "agr_wo_ai_error" not in st.session_state:
-        st.session_state["agr_wo_ai_error"] = ""
-    if "agr_wo_ai_applied_notice" not in st.session_state:
-        st.session_state["agr_wo_ai_applied_notice"] = ""
-    if "agr_wo_gemini_model" not in st.session_state:
-        st.session_state["agr_wo_gemini_model"] = GEMINI_WO_MODELS[0]
-
+    form_heading = (
+        f"✏️ تعديل أمر الشغل: {editing_wo_no} (الاتفاقية: {agr_name})"
+        if editing_wo_no
+        else f"📝 إنشاء أمر شغل جديد (الاتفاقية: {agr_name})"
+    )
     st.markdown(
-        """<div dir="ltr" style="direction:ltr; text-align:left; font-size:1.05rem; font-weight:900; color:#fbbf24; margin:14px 0 6px 0;">
-            📝 Work Order Generation Form
+        f"""<div dir="rtl" style="direction:rtl; text-align:right; font-size:1.05rem; font-weight:900; color:#fbbf24; margin:14px 0 6px 0;">
+            {html.escape(form_heading)}
         </div>""",
         unsafe_allow_html=True,
     )
@@ -3048,63 +3521,82 @@ def render_agreement_wo_section() -> None:
         with f_r1_c1:
             wo_number = st.text_input(
                 "🔢 Work Order No. (W.O No.):",
-                key="agr_wo_number_input",
+                value=str(ws.get("form_wo_number") or suggest_next_wo_number(agr_name, agr_wos)),
+                key=wo_no_key,
             )
+            ws["form_wo_number"] = wo_number
         with f_r1_c2:
             issue_date = st.date_input(
                 "📅 Issue Date:",
-                value=datetime.date.today(),
-                key="agr_wo_issue_date_input",
+                value=_parse_date_safe(ws.get("form_issue_date")),
+                key=date_key,
             )
+            ws["form_issue_date"] = str(issue_date)
         with f_r1_c3:
             project_site = st.text_input(
                 "🏗️ Project / Site:",
+                value=str(ws.get("form_project_site") or ""),
                 placeholder="Enter project or site name...",
-                key="agr_wo_project_site_input",
+                key=site_key,
             )
+            ws["form_project_site"] = project_site
 
         f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
         with f_r2_c1:
             contractor_name = st.text_input(
                 "🏢 Contractor / Company Name:",
+                value=str(ws.get("form_contractor") or ""),
                 placeholder="Enter contractor or company name...",
-                key="agr_wo_contractor_input",
+                key=contr_key,
             )
+            ws["form_contractor"] = contractor_name
         with f_r2_c2:
             exec_duration = st.text_input(
                 "⏱️ Execution Duration (Optional):",
+                value=str(ws.get("form_duration") or ""),
                 placeholder="e.g. 30 Days",
-                key="agr_wo_duration_input",
+                key=dur_key,
             )
+            ws["form_duration"] = exec_duration
 
         work_description = st.text_area(
             "📋 Work Description / Scope of Work:",
+            value=str(ws.get("form_work_desc") or ""),
             height=110,
-            placeholder="Write scope of work in Arabic (for engineering English translation) or English (for proofreading & refinement)... e.g., أعمال مباني طوب أسمنتي وطرطشة وبؤج وأوتار وبياض محارة...",
-            key="agr_wo_work_desc",
+            placeholder="Write scope of work in Arabic (for engineering English translation) or English (for proofreading & refinement)...",
+            key=desc_key,
         )
-        _bind_work_desc_auto_bidi(work_description)
+        ws["form_work_desc"] = work_description
+        _bind_work_desc_auto_bidi(work_description, desc_key)
+
+        wo_notes = st.text_input(
+            "🗒️ Notes (Optional):",
+            value=str(ws.get("form_notes") or ""),
+            placeholder="Any additional notes...",
+            key=notes_key,
+        )
+        ws["form_notes"] = wo_notes
 
         ai_btn_c1, ai_btn_c2 = st.columns(2)
         with ai_btn_c1:
             btn_translate_en = st.button(
                 "🌐 Translate to English",
-                key="agr_wo_ai_translate_btn",
+                key=f"{form_prefix}_ai_translate_btn",
                 help="Translate Arabic work description into 3 professional civil/masonry/plastering English proposals.",
                 **_BTN_STRETCH_KWARGS,
             )
         with ai_btn_c2:
             btn_correct_refine = st.button(
                 "✨ Correct & Refine",
-                key="agr_wo_ai_refine_btn",
+                key=f"{form_prefix}_ai_refine_btn",
                 help="Proofread & refine English work description into 3 engineering proposals (Concise, Standard, Detailed).",
                 **_BTN_STRETCH_KWARGS,
             )
 
         if btn_translate_en or btn_correct_refine:
             ai_mode = "translate" if btn_translate_en else "refine"
-            st.session_state["agr_wo_ai_applied_notice"] = ""
-            st.session_state["agr_wo_ai_error"] = ""
+            ws["ai_applied_notice"] = ""
+            ws["ai_error"] = ""
             spinner_msg = (
                 "🌐 Translating Arabic scope into 3 engineering English proposals..."
                 if ai_mode == "translate"
@@ -3114,23 +3606,22 @@ def render_agreement_wo_section() -> None:
                 proposals_res, err_res = call_wo_ai_assistant(
                     text=work_description,
                     mode=ai_mode,
-                    model_name=st.session_state.get("agr_wo_gemini_model", GEMINI_WO_MODELS[0]),
+                    model_name=ws.get("gemini_model", GEMINI_WO_MODELS[0]),
                 )
             if proposals_res:
-                st.session_state["agr_wo_ai_proposals"] = proposals_res
-                st.session_state["agr_wo_ai_mode"] = ai_mode
+                ws["ai_proposals"] = proposals_res
+                ws["ai_mode"] = ai_mode
             if err_res:
-                st.session_state["agr_wo_ai_error"] = err_res
+                ws["ai_error"] = err_res
 
-        if st.session_state.get("agr_wo_ai_error"):
-            st.warning(f"⚠️ {st.session_state['agr_wo_ai_error']}")
+        if ws.get("ai_error"):
+            st.warning(f"⚠️ {ws['ai_error']}")
+        if ws.get("ai_applied_notice"):
+            st.success(ws["ai_applied_notice"])
 
-        if st.session_state.get("agr_wo_ai_applied_notice"):
-            st.success(st.session_state["agr_wo_ai_applied_notice"])
-
-        ai_proposals = st.session_state.get("agr_wo_ai_proposals") or []
+        ai_proposals = ws.get("ai_proposals") or []
         if ai_proposals:
-            p_mode = st.session_state.get("agr_wo_ai_mode", "")
+            p_mode = ws.get("ai_mode", "")
             p_title = (
                 "🌐 AI Engineering English Translation Proposals"
                 if p_mode == "translate"
@@ -3147,8 +3638,9 @@ def render_agreement_wo_section() -> None:
             with hdr_right:
                 st.button(
                     "🗑️ Clear",
-                    key="agr_wo_ai_clear_btn",
+                    key=f"{form_prefix}_ai_clear_btn",
                     on_click=_clear_wo_ai_proposals,
+                    args=(active_agr_id,),
                     **_BTN_STRETCH_KWARGS,
                 )
 
@@ -3175,51 +3667,55 @@ def render_agreement_wo_section() -> None:
                     with pc2:
                         st.button(
                             "📥 Use This",
-                            key=f"agr_wo_ai_use_btn_{p_idx}",
+                            key=f"{form_prefix}_ai_use_btn_{p_idx}",
                             on_click=_apply_wo_ai_proposal,
-                            args=(p_text,),
+                            args=(active_agr_id, desc_key, p_text),
                             **_BTN_STRETCH_KWARGS,
                         )
                     st.code(p_text, language=None, wrap_lines=True)
 
+        submit_label = (
+            f"💾 حفظ التعديلات على أمر الشغل ({editing_wo_no})"
+            if editing_wo_no
+            else "💾 حفظ وإنشاء أمر الشغل (Save Work Order)"
+        )
         submitted_wo = st.button(
-            "Generate & Review Work Order",
+            submit_label,
             type="primary",
-            key="agr_wo_generate_submit_btn",
+            key=f"{form_prefix}_submit_btn",
             **_BTN_STRETCH_KWARGS,
         )
 
-    auto_expand_output = bool(st.session_state.pop("agr_wo_just_generated", False))
-    wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
-    if wo_success_msg:
-        st.success(wo_success_msg)
-
     if submitted_wo:
         selected_list = [
-            v for v in st.session_state["agr_cart"].values()
+            (rk_it, v)
+            for rk_it, v in cart.items()
             if round(clean_float(v.get("qty", 0.0)), 2) > 0.0
         ]
         wo_no_clean = str(wo_number or "").strip()
-        existing_wo_nos = {
-            str(h.get("wo_number", "")).strip().lower()
-            for h in history
-            if isinstance(h, dict) and str(h.get("wo_number", "")).strip()
+
+        existing_other_nos = {
+            k.strip().lower()
+            for k in agr_wos.keys()
+            if (not editing_wo_no) or (k.strip().lower() != str(editing_wo_no).strip().lower())
         }
+
         if not selected_list:
-            st.error("⚠️ Please select at least one item and enter a 'Req. Quantity' greater than zero before generating the Work Order.")
+            st.error("⚠️ يرجى تحديد بند واحد على الأقل وإدخال كمية (Req. Quantity) أكبر من الصفر قبل الحفظ.")
         elif not wo_no_clean:
-            st.error("⚠️ Please enter a valid Work Order No. (W.O No.).")
-        elif wo_no_clean.lower() in existing_wo_nos:
-            st.error(f"⚠️ Work Order No. '{wo_no_clean}' already exists in the W.O History Log. Please use a unique W.O No.")
+            st.error("⚠️ يرجى إدخال رقم أمر شغل صحيح (W.O No.).")
+        elif wo_no_clean.lower() in existing_other_nos:
+            st.error(f"⚠️ رقم أمر الشغل '{wo_no_clean}' موجود بالفعل في الاتفاقية '{agr_name}'. يرجى اختيار رقم فريد.")
         else:
             summary_rows = []
             grand_total = 0.0
-            for it in selected_list:
+            for rk_it, it in selected_list:
                 q_v = round(clean_float(it["qty"]), 2)
                 p_v = round(clean_float(it["Unit_Price"]), 2)
                 t_v = round(q_v * p_v, 2)
                 grand_total += t_v
                 summary_rows.append({
+                    "row_key": rk_it,
                     "Item_Code": it["Item_Code"],
                     "Description": it["Description"],
                     "Unit": it["Unit"],
@@ -3229,140 +3725,51 @@ def render_agreement_wo_section() -> None:
                     "Total_Price": t_v,
                 })
 
-            wo_meta = {
+            wo_payload = {
                 "wo_number": wo_no_clean,
                 "issue_date": str(issue_date),
                 "project_site": str(project_site or "").strip(),
                 "contractor": str(contractor_name or "").strip(),
                 "duration": str(exec_duration or "").strip(),
                 "work_description": str(work_description or "").strip(),
-                "notes": "",
+                "notes": str(wo_notes or "").strip(),
                 "items_count": len(summary_rows),
                 "grand_total": round(grand_total, 2),
-                "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "items": summary_rows,
             }
 
-            history.append(wo_meta)
-            save_wo_history(history)
-            st.session_state["agr_last_wo"] = wo_meta
-
-            _clear_wo_ai_proposals()
-            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
-            st.session_state["agr_wo_just_generated"] = True
-            st.session_state["agr_wo_success_msg"] = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved to W.O History Log!"
+            updated_state = upsert_work_order(
+                state=state,
+                agreement_id=active_agr_id,
+                wo_record=wo_payload,
+                original_wo_number=editing_wo_no,
+            )
+            st.session_state["app_state"] = updated_state
+            saved_wo = updated_state["agreements"][active_agr_id]["work_orders"][wo_no_clean]
+            _load_wo_into_workspace(
+                active_agr_id,
+                updated_state["agreements"][active_agr_id],
+                saved_wo,
+                row_lookup,
+                price_cols,
+            )
+            queue_local_storage_save()
+            action_word = "تحديث" if editing_wo_no else "إنشاء وحفظ"
+            st.session_state["agr_wo_success_msg"] = (
+                f"✅ تم {action_word} أمر الشغل '{wo_no_clean}' في الاتفاقية '{agr_name}' وحفظه تلقائياً في LocalStorage!"
+            )
             st.rerun()
 
-    # ── 6. Output & Export Section ──
-    last_wo = st.session_state.get("agr_last_wo")
-    with st.expander(
-        "📦 Work Order Output & Export",
-        expanded=auto_expand_output,
-    ):
-        if not last_wo or not last_wo.get("items"):
-            st.info("ℹ️ No Work Order generated in this session yet — select items and click 'Generate & Review Work Order'.")
-        else:
-            out_df = pd.DataFrame(last_wo["items"])
-            m_c1, m_c2, m_c3 = st.columns(3)
-            with m_c1:
-                st.metric("🔢 Work Order No.", last_wo["wo_number"])
-            with m_c2:
-                st.metric("📦 Selected Items", f"{len(out_df)} item(s)")
-            with m_c3:
-                st.metric("💰 Grand Total (EGP)", f"{float(last_wo['grand_total']):,.2f}")
+    # ── Stage G: Unified 3-Level Save, Export & Import Section ──
+    _render_unified_storage_hub(
+        state=state,
+        active_agr_id=active_agr_id,
+        active_agr=active_agr,
+        loaded_wo=loaded_wo,
+    )
 
-            if str(last_wo.get("work_description") or "").strip():
-                _wd_raw = str(last_wo.get("work_description", ""))
-                _wd_dir = _detect_text_dir(_wd_raw)
-                _wd_align = "right" if _wd_dir == "rtl" else "left"
-                st.markdown(
-                    f"""<div dir="{_wd_dir}" style="direction:{_wd_dir}; text-align:{_wd_align}; unicode-bidi:plaintext; padding:8px 12px; margin:6px 0 10px 0;
-                        border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
-                        color:#e2e8f0; font-size:0.9rem;">
-                        <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📋 Work Description / Scope of Work:</strong></div>
-                        {html.escape(_wd_raw).replace(chr(10), "<br/>")}
-                    </div>""",
-                    unsafe_allow_html=True,
-                )
-
-            st.dataframe(
-                out_df,
-                hide_index=True,
-                column_config={
-                    "Item_Code": st.column_config.TextColumn("Item"),
-                    "Description": st.column_config.TextColumn("Description"),
-                    "Unit": st.column_config.TextColumn("Unit"),
-                    "Rate_Type": st.column_config.TextColumn("Rate Type"),
-                    "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
-                    "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
-                    "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
-                },
-                **_DF_STRETCH_KWARGS,
-            )
-
-            xlsx_bytes = export_wo_to_excel(last_wo, out_df)
-            safe_fname = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(last_wo["wo_number"]))
-            st.download_button(
-                label="📥 Download Work Order (.xlsx)",
-                data=xlsx_bytes,
-                file_name=f"{safe_fname}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                key=f"agr_dl_xlsx_{safe_fname}",
-                **_BTN_STRETCH_KWARGS,
-            )
-
-    # ── 7. Secondary Collapsed Expander: Work Order History & Cumulative Quantities ──
-    hist_exp_kwargs: Dict[str, Any] = {"expanded": False}
-    if _EXPANDER_SUPPORTS_ON_CHANGE:
-        hist_exp_kwargs["key"] = "agr_hist_exp"
-        hist_exp_kwargs["on_change"] = "rerun"
-    with st.expander(
-        f"📚 Work Order History Log & Cumulative Quantities ({len(history)})",
-        **hist_exp_kwargs,
-    ):
-        if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
-            st.caption("💡 Click to expand the Work Order History Log and cumulative consumed quantities.")
-        elif not history:
-            st.info("ℹ️ No previous Work Orders recorded in `data/wo_history.json`.")
-        else:
-            hist_summary = []
-            cum_map: Dict[tuple, Dict[str, Any]] = {}
-            for h_rec in reversed(history):
-                hist_summary.append({
-                    "W.O No.": h_rec.get("wo_number", ""),
-                    "Issue Date": h_rec.get("issue_date", ""),
-                    "Project / Site": h_rec.get("project_site", ""),
-                    "Contractor": h_rec.get("contractor", ""),
-                    "Items Count": h_rec.get("items_count", len(h_rec.get("items", []))),
-                    "Grand Total (EGP)": round(clean_float(h_rec.get("grand_total", 0.0)), 2),
-                })
-                for it in h_rec.get("items", []):
-                    ic = clean_cell_str(it.get("Item_Code", "")) or clean_cell_str(it.get("Description", ""))[:30]
-                    rt = clean_cell_str(it.get("Rate_Type", "")) or "—"
-                    cum_key = (ic, rt)
-                    if cum_key not in cum_map:
-                        cum_map[cum_key] = {
-                            "Item": it.get("Item_Code", ""),
-                            "Description": it.get("Description", ""),
-                            "Unit": it.get("Unit", ""),
-                            "Rate Type": rt,
-                            "Cumulative Qty": 0.0,
-                            "Cumulative Cost (EGP)": 0.0,
-                        }
-                    cum_map[cum_key]["Cumulative Qty"] = round(
-                        cum_map[cum_key]["Cumulative Qty"] + clean_float(it.get("W.O Qty", 0.0)), 2
-                    )
-                    cum_map[cum_key]["Cumulative Cost (EGP)"] = round(
-                        cum_map[cum_key]["Cumulative Cost (EGP)"] + clean_float(it.get("Total_Price", 0.0)), 2
-                    )
-
-            st.markdown("**📋 Issued Work Orders:**")
-            st.dataframe(pd.DataFrame(hist_summary), hide_index=True, **_DF_STRETCH_KWARGS)
-
-            if cum_map:
-                st.markdown("**📊 Cumulative Consumed Quantities per Item:**")
-                st.dataframe(pd.DataFrame(list(cum_map.values())), hide_index=True, **_DF_STRETCH_KWARGS)
+    # ── Stage H: Flush any queued LocalStorage writes at the end of settled render ──
+    flush_local_storage_if_needed(local_s)
 
 
 # Backward-compatible alias
