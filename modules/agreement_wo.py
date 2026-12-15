@@ -2112,7 +2112,7 @@ def _build_work_order_items_table_html(cart: Dict[str, Dict[str, Any]]) -> str:
   #woi-root-container {{
     width: 100%;
     direction: ltr;
-    padding: 4px 0 6px 0;
+    padding: 2px 0 2px 0;
   }}
   .woi-top-banner {{
     background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(6, 78, 59, 0.45) 100%);
@@ -2383,7 +2383,7 @@ def _build_work_order_items_table_html(cart: Dict[str, Dict[str, Any]]) -> str:
       const rect = rootContainer.getBoundingClientRect();
       const contentH = Math.ceil(rect.height || rootContainer.scrollHeight || rootContainer.offsetHeight || 0);
       if (contentH < 80) return;
-      const h = contentH + 8;
+      const h = contentH + 2;
       if (window.frameElement) {{
         window.frameElement.style.height = h + 'px';
         window.frameElement.style.minHeight = h + 'px';
@@ -2477,6 +2477,92 @@ def _build_work_order_items_table_html(cart: Dict[str, Dict[str, Any]]) -> str:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+# Cost Plus Row Delete Helpers & Red Centered Confirmation Dialog
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _request_delete_cost_plus(row_idx: int) -> None:
+    """Queue a Cost Plus item row for deletion confirmation and trigger the warning beep."""
+    st.session_state["pending_delete_cost_plus_idx"] = int(row_idx)
+    st.session_state["play_delete_cost_plus_beep"] = True
+
+
+def _dismiss_delete_cost_plus_modal() -> None:
+    """Cancel and close the Cost Plus deletion confirmation modal."""
+    st.session_state["pending_delete_cost_plus_idx"] = None
+    st.session_state["play_delete_cost_plus_beep"] = False
+
+
+def _execute_delete_cost_plus_row(del_idx: int) -> None:
+    """
+    Remove Cost Plus row `del_idx` (1-based), shift subsequent rows down without
+    losing any entered values, and decrement `agr_cost_plus_count` by 1.
+    Must run before Cost Plus widgets are instantiated in the current rerun.
+    """
+    cur_count = int(st.session_state.get("agr_cost_plus_count", 0))
+    if cur_count <= 0 or del_idx < 1 or del_idx > cur_count:
+        return
+
+    field_prefixes = (
+        "agr_cp_desc_",
+        "cost_plus_unit_",
+        "agr_cp_qty_",
+        "agr_cp_rate_",
+    )
+    for j in range(del_idx, cur_count):
+        for prefix in field_prefixes:
+            src_key = f"{prefix}{j + 1}"
+            dst_key = f"{prefix}{j}"
+            if src_key in st.session_state:
+                st.session_state[dst_key] = st.session_state[src_key]
+            else:
+                st.session_state.pop(dst_key, None)
+
+    for prefix in field_prefixes:
+        st.session_state.pop(f"{prefix}{cur_count}", None)
+
+    st.session_state["agr_cost_plus_count"] = max(0, cur_count - 1)
+
+
+@st.dialog(
+    "⚠️ تأكيد حذف البند",
+    width="small",
+    position="center",
+    dismissible=True,
+    on_dismiss=_dismiss_delete_cost_plus_modal,
+)
+def _show_delete_cost_plus_dialog() -> None:
+    """Centered red confirmation dialog asking the user to confirm deleting a Cost Plus row."""
+    del_idx = st.session_state.get("pending_delete_cost_plus_idx")
+    if del_idx is None:
+        return
+
+    st.markdown(
+        """
+        <div class="cp-del-dialog-marker" style="display:none;"></div>
+        <div dir="auto" style="text-align:center; font-size:1.22rem; font-weight:900;
+            color:#ffffff; line-height:1.8; padding:12px 6px 20px 6px;
+            text-shadow:0 1px 3px rgba(0,0,0,0.35);">
+            هل تريد حذف البند؟
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    c_ok, c_cancel = st.columns(2, gap="medium")
+    with c_ok:
+        if st.button("موافق", key="cp_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["_agr_commit_delete_cost_plus_idx"] = int(del_idx)
+            st.session_state["pending_delete_cost_plus_idx"] = None
+            st.session_state["play_delete_cost_plus_beep"] = False
+            st.rerun()
+    with c_cancel:
+        if st.button("إلغاء", key="cp_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["pending_delete_cost_plus_idx"] = None
+            st.session_state["play_delete_cost_plus_beep"] = False
+            st.rerun()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 # Main UI Renderer
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -2499,6 +2585,15 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_cost_plus_count"] = 0
     if "agr_cost_plus_items" not in st.session_state:
         st.session_state["agr_cost_plus_items"] = []
+    if "pending_delete_cost_plus_idx" not in st.session_state:
+        st.session_state["pending_delete_cost_plus_idx"] = None
+    if "play_delete_cost_plus_beep" not in st.session_state:
+        st.session_state["play_delete_cost_plus_beep"] = False
+
+    # Apply confirmed Cost Plus row deletion BEFORE instantiating any Cost Plus widgets
+    _commit_del_cp_idx = st.session_state.pop("_agr_commit_delete_cost_plus_idx", None)
+    if _commit_del_cp_idx is not None:
+        _execute_delete_cost_plus_row(int(_commit_del_cp_idx))
     if "agr_changelog" not in st.session_state:
         st.session_state["agr_changelog"] = pd.DataFrame()
     if "agr_sync_status" not in st.session_state:
@@ -2902,34 +2997,102 @@ def render_agreement_wo_section() -> None:
 
     # ── 4b. Dedicated Target Table: Work Order Items (Directly Below Agreement Items Table) ──
     woi_html = _build_work_order_items_table_html(cart)
-    woi_est_height = min(460, 155 + max(1, len(cart)) * 44)
+    woi_est_height = min(460, 130 + max(1, len(cart)) * 38)
     render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
 
-    # ── 4c. Vertical Spacing & Cost Plus Items Section ──
+    # ── 4c. Compact Divider & Cost Plus Items Section ──
+    COST_PLUS_UNIT_OPTIONS: List[str] = [
+        "square meter",
+        "cubic meter",
+        "L. M",
+        "NO",
+        "Lot",
+        "KG",
+    ]
+
     st.markdown(
-        """<div style="height: 28px;"></div>
-        <hr style="border: none; border-top: 1.5px solid rgba(251, 146, 60, 0.35); margin: 0 0 18px 0;" />
-        <style>
+        """<style>
         div[data-testid="stTextInput"]:has(input[aria-label^="CP_DESC_"]) input {
             unicode-bidi: plaintext !important;
             direction: auto !important;
         }
-        </style>""",
-        unsafe_allow_html=True,
-    )
-
-    def _set_cost_plus_count(val: int) -> None:
-        st.session_state["agr_cost_plus_count"] = max(0, int(val))
-
-    st.markdown(
-        """<div dir="ltr" style="direction:ltr; text-align:left; font-size:1.05rem; font-weight:900; color:#fb923c; margin:0 0 8px 0;">
-            ➕ Cost Plus Items
-        </div>""",
+        div[class*="st-key-delete_cost_plus_"] button {
+            background: rgba(220, 53, 69, 0.22) !important;
+            color: #fecaca !important;
+            border: 1.5px solid rgba(239, 68, 68, 0.72) !important;
+            font-weight: 900 !important;
+            font-size: 0.92rem !important;
+            border-radius: 7px !important;
+            min-height: 38px !important;
+            padding: 0 6px !important;
+            transition: all 0.14s ease !important;
+        }
+        div[class*="st-key-delete_cost_plus_"] button:hover {
+            background: #dc3545 !important;
+            border-color: #fca5a5 !important;
+            color: #ffffff !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 4px 12px rgba(220, 53, 69, 0.50) !important;
+        }
+        /* Centered Red Confirmation Modal for Cost Plus Row Delete */
+        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-del-dialog-marker) {
+            background: linear-gradient(145deg, #dc3545 0%, #b91c1c 100%) !important;
+            border: 2.5px solid #fca5a5 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(220, 53, 69, 0.58), 0 0 0 1px rgba(254, 202, 202, 0.30) !important;
+            color: #ffffff !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-del-dialog-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-del-dialog-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-del-dialog-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-del-dialog-marker) [data-testid="stDialogHeader"] {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-del-dialog-marker) button[aria-label="Close"] {
+            color: #ffffff !important;
+        }
+        .st-key-cp_del_confirm_btn button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #86efac !important;
+            font-weight: 900 !important;
+            font-size: 1.02rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.30) !important;
+        }
+        .st-key-cp_del_confirm_btn button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-cp_del_cancel_btn button {
+            background: rgba(15, 23, 42, 0.78) !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+            font-weight: 800 !important;
+            font-size: 1.02rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+        }
+        .st-key-cp_del_cancel_btn button:hover {
+            background: rgba(15, 23, 42, 0.96) !important;
+            border-color: #ffffff !important;
+        }
+        .cp-compact-header-wrap {
+            margin-top: -10px;
+            margin-bottom: -6px;
+        }
+</style>
+<div class="cp-compact-header-wrap">
+<hr style="margin-top: 6px; margin-bottom: 10px; border: none; border-top: 1.5px solid rgba(251, 146, 60, 0.40);" />
+<div dir="ltr" style="direction:ltr; text-align:left; font-size:1.05rem; font-weight:900; color:#fb923c; margin:2px 0 4px 0;">➕ Cost Plus Items</div>
+</div>""",
         unsafe_allow_html=True,
     )
 
     with st.container(border=True):
-        cp_top_c1, cp_top_c2, cp_top_c3 = st.columns([1.4, 1.5, 1.5], vertical_alignment="bottom")
+        cp_top_c1, cp_top_c2 = st.columns([1.4, 2.2], vertical_alignment="bottom")
         with cp_top_c1:
             cost_plus_count = int(
                 st.number_input(
@@ -2941,24 +3104,6 @@ def render_agreement_wo_section() -> None:
                     help="Enter the number of Cost Plus items (0, 1, 2, 3...) to dynamically generate input rows below.",
                 )
             )
-        with cp_top_c2:
-            st.markdown(
-                """<div dir="ltr" style="font-size:0.78rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">
-                    Quick Select Count:
-                </div>""",
-                unsafe_allow_html=True,
-            )
-            qb_cols = st.columns(4, gap="small")
-            for q_idx, q_val in enumerate((0, 1, 2, 3)):
-                with qb_cols[q_idx]:
-                    st.button(
-                        str(q_val),
-                        key=f"agr_cp_quick_{q_val}",
-                        type="primary" if cost_plus_count == q_val else "secondary",
-                        on_click=_set_cost_plus_count,
-                        args=(q_val,),
-                        **_BTN_STRETCH_KWARGS,
-                    )
 
         cp_items_live: List[Dict[str, Any]] = []
         cp_grand_total = 0.0
@@ -2968,7 +3113,7 @@ def render_agreement_wo_section() -> None:
                 """<div dir="ltr" style="margin:12px 0 8px 0; padding:7px 10px; border-radius:8px;
                     background:linear-gradient(135deg, rgba(234,88,12,0.28) 0%, rgba(2,132,199,0.24) 100%);
                     border:1px solid rgba(251,146,60,0.45); display:grid;
-                    grid-template-columns: 0.45fr 3.2fr 0.9fr 1.05fr 1.25fr 1.15fr;
+                    grid-template-columns: 0.42fr 2.85fr 1.22fr 0.96fr 1.15fr 1.05fr 0.48fr;
                     gap:8px; align-items:center; text-align:center; font-size:0.78rem; font-weight:900;">
                     <span style="color:#fb923c;">#</span>
                     <span style="color:#00f5ff; text-align:left; padding-left:4px;">Item Description</span>
@@ -2976,13 +3121,14 @@ def render_agreement_wo_section() -> None:
                     <span style="color:#fb923c;">Quantity</span>
                     <span style="color:#fb923c;">Unit Cost / Rate</span>
                     <span style="color:#4ade80;">Total (EGP)</span>
+                    <span style="color:#fca5a5;">✕</span>
                 </div>""",
                 unsafe_allow_html=True,
             )
 
             for cp_i in range(1, cost_plus_count + 1):
-                r_c1, r_c2, r_c3, r_c4, r_c5, r_c6 = st.columns(
-                    [0.45, 3.2, 0.9, 1.05, 1.25, 1.15],
+                r_c1, r_c2, r_c3, r_c4, r_c5, r_c6, r_c7 = st.columns(
+                    [0.42, 2.85, 1.22, 0.96, 1.15, 1.05, 0.48],
                     gap="small",
                     vertical_alignment="center",
                 )
@@ -3001,11 +3147,11 @@ def render_agreement_wo_section() -> None:
                         placeholder=f"Cost Plus Item #{cp_i} description (Arabic / English)...",
                     )
                 with r_c3:
-                    cp_unit = st.text_input(
+                    cp_unit = st.selectbox(
                         f"CP_UNIT_{cp_i}",
-                        key=f"agr_cp_unit_{cp_i}",
+                        options=COST_PLUS_UNIT_OPTIONS,
+                        key=f"cost_plus_unit_{cp_i}",
                         label_visibility="collapsed",
-                        placeholder="e.g. LS, M2",
                     )
                 with r_c4:
                     cp_qty = float(
@@ -3040,6 +3186,15 @@ def render_agreement_wo_section() -> None:
                         </div>""",
                         unsafe_allow_html=True,
                     )
+                with r_c7:
+                    st.button(
+                        "✕",
+                        key=f"delete_cost_plus_{cp_i}",
+                        help=f"حذف البند رقم {cp_i}",
+                        on_click=_request_delete_cost_plus,
+                        args=(cp_i,),
+                        **_BTN_STRETCH_KWARGS,
+                    )
                 cp_items_live.append(
                     {
                         "index": cp_i,
@@ -3053,7 +3208,7 @@ def render_agreement_wo_section() -> None:
 
         st.session_state["agr_cost_plus_items"] = cp_items_live
 
-        with cp_top_c3:
+        with cp_top_c2:
             st.markdown(
                 f"""<div dir="ltr" style="direction:ltr; padding:8px 12px; border-radius:8px;
                     background:rgba(16,185,129,0.14); border:1.5px solid rgba(52,211,153,0.55);
@@ -3062,6 +3217,13 @@ def render_agreement_wo_section() -> None:
                 </div>""",
                 unsafe_allow_html=True,
             )
+
+    # Trigger audio beep once & open centered red confirmation modal when a row delete is pending
+    if st.session_state.get("pending_delete_cost_plus_idx") is not None:
+        if st.session_state.get("play_delete_cost_plus_beep", False):
+            st.session_state["play_delete_cost_plus_beep"] = False
+            play_warning_sound(force=True)
+        _show_delete_cost_plus_dialog()
 
     # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
     history = load_wo_history()

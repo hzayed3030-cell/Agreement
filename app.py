@@ -58,9 +58,47 @@ def _inject_global_styles() -> None:
             font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
         }
         .block-container {
-            padding-top: 3.75rem;
+            padding-top: 4.25rem;
             padding-bottom: 2rem;
             max-width: 1500px;
+        }
+        /* Keep Streamlit Native Header, Developer Toolbar & Rerun / Always Rerun Controls Visible & Elevated */
+        header[data-testid="stHeader"] {
+            visibility: visible !important;
+            opacity: 1 !important;
+            z-index: 999999 !important;
+            background: rgba(15, 23, 42, 0.92) !important;
+            backdrop-filter: blur(8px) !important;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.22) !important;
+            overflow: visible !important;
+        }
+        [data-testid="stToolbar"],
+        [data-testid="stStatusWidget"] {
+            visibility: visible !important;
+            opacity: 1 !important;
+            z-index: 1000000 !important;
+            overflow: visible !important;
+        }
+        [data-testid="stStatusWidget"] button,
+        [data-testid="stToolbar"] button[kind="header"],
+        [data-testid="stToolbar"] button[kind="headerNoPadding"] {
+            visibility: visible !important;
+            cursor: pointer !important;
+            font-weight: 800 !important;
+            border-radius: 8px !important;
+            transition: transform 0.12s ease, filter 0.15s ease, box-shadow 0.15s ease !important;
+        }
+        [data-testid="stStatusWidget"] button {
+            background: linear-gradient(135deg, #ea580c 0%, #f97316 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fdba74 !important;
+            padding: 4px 12px !important;
+            box-shadow: 0 3px 10px rgba(234, 88, 12, 0.45) !important;
+        }
+        [data-testid="stStatusWidget"] button:hover {
+            filter: brightness(1.12) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 5px 14px rgba(249, 115, 22, 0.60) !important;
         }
         /* Top GitHub Action Bar Buttons */
         .st-key-gh_btn_push button {
@@ -210,6 +248,72 @@ def _inject_global_styles() -> None:
             background: rgba(15, 23, 42, 0.96) !important;
             border-color: #ffffff !important;
         }
+        /* In-App Live Code-Change Watcher Bar (Rerun & Auto Rerun) */
+        .code-watch-banner {
+            background: linear-gradient(135deg, rgba(234, 88, 12, 0.24) 0%, rgba(185, 28, 28, 0.28) 100%);
+            border: 2px solid #fb923c;
+            border-radius: 12px;
+            padding: 10px 16px;
+            margin-bottom: 6px;
+            color: #fff7ed;
+            font-size: 0.96rem;
+            font-weight: 800;
+            box-shadow: 0 8px 24px rgba(234, 88, 12, 0.30);
+        }
+        .st-key-live_code_rerun_btn button {
+            background: linear-gradient(135deg, #ea580c 0%, #f97316 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fdba74 !important;
+            font-weight: 900 !important;
+            font-size: 0.94rem !important;
+            border-radius: 9px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 14px rgba(234, 88, 12, 0.42) !important;
+        }
+        .st-key-live_code_rerun_btn button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-live_code_auto_btn button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #86efac !important;
+            font-weight: 900 !important;
+            font-size: 0.94rem !important;
+            border-radius: 9px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 14px rgba(22, 163, 74, 0.42) !important;
+        }
+        .st-key-live_code_auto_btn button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .auto-rerun-status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            background: rgba(22, 163, 74, 0.18);
+            border: 1.5px solid rgba(74, 222, 128, 0.65);
+            color: #86efac;
+            font-size: 0.80rem;
+            font-weight: 800;
+        }
+        .st-key-live_code_auto_off_btn button {
+            background: rgba(30, 41, 59, 0.85) !important;
+            color: #fca5a5 !important;
+            border: 1px solid rgba(248, 113, 113, 0.55) !important;
+            font-weight: 800 !important;
+            font-size: 0.78rem !important;
+            border-radius: 999px !important;
+            min-height: 30px !important;
+            padding: 0 10px !important;
+        }
+        .st-key-live_code_auto_off_btn button:hover {
+            background: rgba(220, 38, 38, 0.35) !important;
+            color: #ffffff !important;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -255,21 +359,69 @@ def _run_startup_github_check() -> None:
     st.session_state["github_startup_checked"] = True
     try:
         res = check_remote_updates(APP_DIR, timeout=8)
+        checked = bool(res.get("checked"))
         behind = int(res.get("behind_count") or 0)
-        if res.get("update_available") and behind > 0:
+        if checked and res.get("update_available") and behind > 0:
             st.session_state["github_update_available"] = True
             st.session_state["github_behind_count"] = behind
             st.session_state["show_github_update_modal"] = True
             st.session_state["github_update_beep_played"] = False
-        else:
+            st.session_state["show_no_updates_banner"] = False
+        elif checked and behind == 0:
             st.session_state["github_update_available"] = False
             st.session_state["github_behind_count"] = 0
             st.session_state["show_github_update_modal"] = False
+            st.session_state["show_no_updates_banner"] = True
+        else:
+            # Offline / fetch failed / not a git repo -> fail silently
+            st.session_state["github_update_available"] = False
+            st.session_state["github_behind_count"] = 0
+            st.session_state["show_github_update_modal"] = False
+            st.session_state["show_no_updates_banner"] = False
     except Exception:
         # Fail silently offline / no-git / timeout
         st.session_state["github_update_available"] = False
         st.session_state["github_behind_count"] = 0
         st.session_state["show_github_update_modal"] = False
+        st.session_state["show_no_updates_banner"] = False
+
+
+def _render_no_updates_banner() -> None:
+    """Render a centered green 'لا يوجد تحديثات' overlay banner that auto-dismisses after 2 seconds."""
+    st.markdown(
+        """
+        <style>
+        @keyframes ghNoUpdatesFadeOut {
+            0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.96); visibility: visible; }
+            10%  { opacity: 1; transform: translate(-50%, -50%) scale(1); visibility: visible; }
+            80%  { opacity: 1; transform: translate(-50%, -50%) scale(1); visibility: visible; }
+            100% { opacity: 0; transform: translate(-50%, -50%) scale(0.96); visibility: hidden; pointer-events: none; }
+        }
+        .gh-no-updates-overlay {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 999999;
+            background: linear-gradient(135deg, #28a745 0%, #16a34a 100%);
+            color: #ffffff;
+            border: 3px solid #86efac;
+            border-radius: 22px;
+            padding: 36px 72px;
+            min-width: 480px;
+            max-width: 90vw;
+            text-align: center;
+            font-size: 38px;
+            font-weight: 800;
+            line-height: 1.45;
+            box-shadow: 0 24px 64px rgba(22, 163, 74, 0.55), 0 0 0 2px rgba(187, 247, 208, 0.35);
+            pointer-events: none;
+            animation: ghNoUpdatesFadeOut 2s ease forwards;
+        }
+</style>
+<div class="gh-no-updates-overlay" dir="auto" role="status" aria-live="polite">لا يوجد تحديثات</div>""",
+        unsafe_allow_html=True,
+    )
 
 
 @st.dialog(
@@ -440,7 +592,82 @@ def _render_github_toolbar() -> None:
                 st.rerun()
 
 
+_WATCH_IGNORE_DIRS = {"venv", ".venv", "__pycache__", ".git", "data", "node_modules"}
+_WATCH_EXTENSIONS = {".py", ".css", ".toml", ".html", ".js", ".json"}
+
+
+def _get_project_code_mtime(base_dir: str) -> float:
+    """Return the latest modification timestamp across project source/config files."""
+    latest = 0.0
+    try:
+        for root, dirs, files in os.walk(base_dir):
+            dirs[:] = [d for d in dirs if d not in _WATCH_IGNORE_DIRS]
+            for fname in files:
+                _, ext = os.path.splitext(fname)
+                if ext.lower() not in _WATCH_EXTENSIONS:
+                    continue
+                fpath = os.path.join(root, fname)
+                try:
+                    mt = os.path.getmtime(fpath)
+                    if mt > latest:
+                        latest = mt
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    return latest
+
+
+@st.fragment(run_every="2s")
+def _render_live_code_watcher() -> None:
+    """
+    Periodic non-blocking watcher that detects disk modifications to project files
+    and surfaces prominent on-screen 'Rerun' and 'Auto Rerun' buttons (or reloads automatically).
+    """
+    loaded_mtime = float(st.session_state.get("loaded_code_mtime", 0.0))
+    current_mtime = _get_project_code_mtime(APP_DIR)
+    auto_enabled = bool(st.session_state.get("auto_rerun_enabled", False))
+
+    if loaded_mtime > 0.0 and current_mtime > loaded_mtime + 1e-6:
+        if auto_enabled:
+            st.session_state["loaded_code_mtime"] = current_mtime
+            st.rerun(scope="app")
+            return
+
+        with st.container():
+            st.markdown(
+                """<div class="code-watch-banner" dir="auto">🔄 تم تحديث الكود — اضغط لتفعيل التعديلات على الشاشة &nbsp;|&nbsp; Code updated — click to apply changes</div>""",
+                unsafe_allow_html=True,
+            )
+            wc1, wc2, _ = st.columns([1.15, 1.35, 3.5], gap="small", vertical_alignment="center")
+            with wc1:
+                if st.button("🔄 Rerun", key="live_code_rerun_btn", **_BTN_STRETCH_KWARGS):
+                    st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+                    st.rerun(scope="app")
+            with wc2:
+                if st.button("⚡ Auto Rerun", key="live_code_auto_btn", **_BTN_STRETCH_KWARGS):
+                    st.session_state["auto_rerun_enabled"] = True
+                    st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+                    st.rerun(scope="app")
+    elif auto_enabled:
+        bc1, bc2, _ = st.columns([1.3, 0.7, 4.0], gap="small", vertical_alignment="center")
+        with bc1:
+            st.markdown(
+                """<div class="auto-rerun-status-badge" dir="ltr">⚡ Auto Rerun: ON</div>""",
+                unsafe_allow_html=True,
+            )
+        with bc2:
+            if st.button("إيقاف", key="live_code_auto_off_btn", help="Turn off Auto Rerun", **_BTN_STRETCH_KWARGS):
+                st.session_state["auto_rerun_enabled"] = False
+                st.rerun(scope="fragment")
+
+
 def main() -> None:
+    if "loaded_code_mtime" not in st.session_state:
+        st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+    if "auto_rerun_enabled" not in st.session_state:
+        st.session_state["auto_rerun_enabled"] = False
+
     _inject_global_styles()
     _run_startup_github_check()
 
@@ -449,6 +676,9 @@ def main() -> None:
             st.session_state["github_update_beep_played"] = True
             play_github_update_beep()
         _show_github_update_dialog()
+    elif st.session_state.get("show_no_updates_banner", False):
+        st.session_state["show_no_updates_banner"] = False
+        _render_no_updates_banner()
 
     st.markdown(
         """
@@ -460,6 +690,7 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
+    _render_live_code_watcher()
     _render_github_toolbar()
     st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
 
