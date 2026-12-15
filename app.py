@@ -1,6 +1,6 @@
 """
-Agreement & Work Order — Masonry & Plastering Works
-====================================================
+Petromaint Agreement and Work Orders {CSA}
+==========================================
 Standalone Streamlit Application
 Run with:
     streamlit run app.py
@@ -21,14 +21,21 @@ if APP_DIR not in sys.path:
 import streamlit as st
 
 st.set_page_config(
-    page_title="Agreement & Work Order — Masonry & Plastering Works",
+    page_title="Petromaint Agreement and Work Orders {CSA}",
     page_icon="📋",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
 from modules.agreement_wo import render_agreement_wo_section
-from utils.github_sync import get_repo_info, pull_from_github, push_to_github
+from utils.github_sync import (
+    GitResult,
+    check_remote_updates,
+    get_repo_info,
+    pull_from_github,
+    push_to_github,
+)
+from utils.sound_alert import play_github_update_beep
 
 _BTN_STRETCH_KWARGS: Dict[str, Any] = (
     {"width": "stretch"}
@@ -158,10 +165,156 @@ def _inject_global_styles() -> None:
             font-weight: 600;
             color: #cbd5e1;
         }
+        /* Centered Red GitHub Startup Update Modal */
+        div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) {
+            background: linear-gradient(145deg, #dc3545 0%, #b91c1c 100%) !important;
+            border: 2.5px solid #fca5a5 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(220, 53, 69, 0.58), 0 0 0 1px rgba(254, 202, 202, 0.30) !important;
+            color: #ffffff !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) [data-testid="stDialogHeader"] {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) button[aria-label="Close"] {
+            color: #ffffff !important;
+        }
+        .st-key-gh_upd_confirm button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #86efac !important;
+            font-weight: 900 !important;
+            font-size: 1.02rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.30) !important;
+        }
+        .st-key-gh_upd_confirm button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-gh_upd_cancel button {
+            background: rgba(15, 23, 42, 0.78) !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+            font-weight: 800 !important;
+            font-size: 1.02rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+        }
+        .st-key-gh_upd_cancel button:hover {
+            background: rgba(15, 23, 42, 0.96) !important;
+            border-color: #ffffff !important;
+        }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
+
+def _execute_pull_from_github() -> GitResult:
+    """Shared Pull from GitHub workflow used by both the toolbar button and startup update modal."""
+    with st.spinner("جارٍ سحب التعديلات من GitHub..."):
+        res = pull_from_github(APP_DIR)
+    st.session_state["gh_sync_feedback"] = {
+        "ok": res.ok,
+        "status": res.status,
+        "title": res.title,
+        "message": res.message,
+        "details": res.details,
+        "commit_hash": res.commit_hash,
+        "commit_url": res.commit_url,
+        "changed_files": res.changed_files,
+    }
+    if res.ok and res.status == "success":
+        st.cache_data.clear()
+        for _k in (
+            "agr_synced_once",
+            "agr_last_file_sig",
+            "agr_df",
+            "agr_sheet_name",
+            "agr_wo_number_input",
+        ):
+            st.session_state.pop(_k, None)
+    return res
+
+
+def _dismiss_github_update_modal() -> None:
+    """Dismiss the startup GitHub update modal for the remainder of the session."""
+    st.session_state["show_github_update_modal"] = False
+
+
+def _run_startup_github_check() -> None:
+    """Run a one-time-per-session remote comparison against GitHub on app startup."""
+    if st.session_state.get("github_startup_checked", False):
+        return
+    st.session_state["github_startup_checked"] = True
+    try:
+        res = check_remote_updates(APP_DIR, timeout=8)
+        behind = int(res.get("behind_count") or 0)
+        if res.get("update_available") and behind > 0:
+            st.session_state["github_update_available"] = True
+            st.session_state["github_behind_count"] = behind
+            st.session_state["show_github_update_modal"] = True
+            st.session_state["github_update_beep_played"] = False
+        else:
+            st.session_state["github_update_available"] = False
+            st.session_state["github_behind_count"] = 0
+            st.session_state["show_github_update_modal"] = False
+    except Exception:
+        # Fail silently offline / no-git / timeout
+        st.session_state["github_update_available"] = False
+        st.session_state["github_behind_count"] = 0
+        st.session_state["show_github_update_modal"] = False
+
+
+@st.dialog(
+    "🔔 تنبيه تحديث من GitHub",
+    width="small",
+    position="center",
+    dismissible=True,
+    on_dismiss=_dismiss_github_update_modal,
+)
+def _show_github_update_dialog() -> None:
+    """Centered red alert modal prompting the user to pull newer GitHub commits."""
+    behind_count = int(st.session_state.get("github_behind_count") or 0)
+    commits_badge = (
+        f'<div dir="auto" style="text-align:center; margin-bottom:10px;">'
+        f'<span style="display:inline-block; padding:3px 12px; border-radius:999px; '
+        f'background:rgba(255,255,255,0.18); border:1px solid rgba(255,255,255,0.45); '
+        f'color:#ffffff; font-size:0.86rem; font-weight:800;">'
+        f'عدد التحديثات الجديدة المتاحة: {behind_count}</span></div>'
+        if behind_count > 0
+        else ""
+    )
+    st.markdown(
+        f"""
+        <div class="gh-update-dialog-marker" style="display:none;"></div>
+        {commits_badge}
+        <div dir="auto" style="text-align:center; font-size:1.14rem; font-weight:800;
+            color:#ffffff; line-height:1.8; padding:8px 6px 18px 6px;
+            text-shadow:0 1px 3px rgba(0,0,0,0.35);">
+            يوجد تحديثات في منصة الـ GitHub، هل أقوم بسحبها وتحديث الكود الحالي؟
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    c_ok, c_cancel = st.columns(2, gap="medium")
+    with c_ok:
+        if st.button("موافق", key="gh_upd_confirm", **_BTN_STRETCH_KWARGS):
+            _execute_pull_from_github()
+            st.session_state["show_github_update_modal"] = False
+            st.session_state["github_update_available"] = False
+            st.rerun()
+    with c_cancel:
+        if st.button("إلغاء", key="gh_upd_cancel", **_BTN_STRETCH_KWARGS):
+            st.session_state["show_github_update_modal"] = False
+            st.rerun()
 
 
 def _render_github_toolbar() -> None:
@@ -246,28 +399,9 @@ def _render_github_toolbar() -> None:
         st.rerun()
 
     if pull_clicked:
-        with st.spinner("جارٍ سحب التعديلات من GitHub..."):
-            res = pull_from_github(APP_DIR)
-        st.session_state["gh_sync_feedback"] = {
-            "ok": res.ok,
-            "status": res.status,
-            "title": res.title,
-            "message": res.message,
-            "details": res.details,
-            "commit_hash": res.commit_hash,
-            "commit_url": res.commit_url,
-            "changed_files": res.changed_files,
-        }
-        if res.ok and res.status == "success":
-            st.cache_data.clear()
-            for _k in (
-                "agr_synced_once",
-                "agr_last_file_sig",
-                "agr_df",
-                "agr_sheet_name",
-                "agr_wo_number_input",
-            ):
-                st.session_state.pop(_k, None)
+        _execute_pull_from_github()
+        st.session_state["show_github_update_modal"] = False
+        st.session_state["github_update_available"] = False
         st.rerun()
 
     feedback = st.session_state.get("gh_sync_feedback")
@@ -308,11 +442,18 @@ def _render_github_toolbar() -> None:
 
 def main() -> None:
     _inject_global_styles()
+    _run_startup_github_check()
+
+    if st.session_state.get("show_github_update_modal", False):
+        if not st.session_state.get("github_update_beep_played", False):
+            st.session_state["github_update_beep_played"] = True
+            play_github_update_beep()
+        _show_github_update_dialog()
 
     st.markdown(
         """
         <div class="agr-app-header">
-            <h1>📋 Agreement &amp; Work Order — Masonry &amp; Plastering Works</h1>
+            <h1>📋 Petromaint Agreement and Work Orders {CSA}</h1>
             <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; W.O History</p>
         </div>
         """,

@@ -898,6 +898,7 @@ def export_wo_to_excel(
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
+    wb.properties.title = "Petromaint Agreement and Work Orders {CSA}"
     ws = wb.active
     ws.title = "Work Order"
     ws.views.sheetView[0].rightToLeft = True
@@ -928,10 +929,10 @@ def export_wo_to_excel(
 
     # Row 1: Title Banner (8 columns: A..H)
     ws.merge_cells("A1:H1")
-    ws["A1"] = "أمر شغل أعمال المباني والمحارة — WORK ORDER (Masonry & Plastering Works)"
+    ws["A1"] = "Petromaint Agreement and Work Orders {CSA}"
     ws["A1"].font = title_font
     ws["A1"].fill = navy_fill
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     ws.row_dimensions[1].height = 34
 
     # Metadata Block (Rows 3+)

@@ -1,6 +1,6 @@
 """
 utils/github_sync.py
-GitHub synchronization helpers for the Agreement & Work Order Streamlit app.
+GitHub synchronization helpers for the Petromaint Agreement and Work Orders {CSA} Streamlit app.
 Provides one-click Push ("Update Git Hub"), Browse URL resolution ("تصفح Explore Git Hub"),
 and safe Pull ("Pull from Git Hub") with conflict protection.
 """
@@ -139,6 +139,55 @@ def get_repo_info(repo_dir: str) -> Dict[str, Any]:
         pass
 
     return info
+
+
+def check_remote_updates(repo_dir: str, timeout: int = 8) -> Dict[str, Any]:
+    """
+    Safely check if the remote GitHub branch has newer commits than local HEAD.
+    Designed for one-time startup checks: uses a short timeout and fails silently
+    if offline, not a git repo, or git is unavailable.
+    """
+    result: Dict[str, Any] = {
+        "checked": False,
+        "update_available": False,
+        "behind_count": 0,
+        "branch": "",
+    }
+    if shutil.which("git") is None or not os.path.isdir(repo_dir):
+        return result
+
+    try:
+        top = _run_git(["rev-parse", "--is-inside-work-tree"], repo_dir, timeout=min(timeout, 5))
+        if top.returncode != 0 or top.stdout.strip().lower() != "true":
+            return result
+
+        br = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_dir, timeout=min(timeout, 5))
+        branch = br.stdout.strip() if br.returncode == 0 else ""
+        if not branch or branch == "HEAD":
+            return result
+        result["branch"] = branch
+
+        # Fetch latest remote refs with a short timeout so offline startups never hang
+        fetch_res = _run_git(["fetch", "origin", branch], repo_dir, timeout=timeout)
+        if fetch_res.returncode != 0:
+            return result
+
+        result["checked"] = True
+
+        # Primary comparison against upstream tracking branch @{u}, with fallback to origin/<branch>
+        rev_res = _run_git(["rev-list", "--count", "HEAD..@{u}"], repo_dir, timeout=min(timeout, 5))
+        if rev_res.returncode != 0 or not rev_res.stdout.strip().isdigit():
+            rev_res = _run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], repo_dir, timeout=min(timeout, 5))
+
+        if rev_res.returncode == 0 and rev_res.stdout.strip().isdigit():
+            behind = int(rev_res.stdout.strip())
+            result["behind_count"] = behind
+            result["update_available"] = behind > 0
+    except Exception:
+        # Fail silently on timeout, network errors, or unexpected git issues
+        return result
+
+    return result
 
 
 def push_to_github(repo_dir: str) -> GitResult:

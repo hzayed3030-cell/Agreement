@@ -106,3 +106,88 @@ def play_warning_sound(force: bool = False) -> None:
         render_html_iframe(js_code, height=1, width=1, hidden=True)
     except Exception:
         pass
+
+
+def play_github_update_beep() -> None:
+    """
+    Emit a clear two-tone notification chime/beep via browser Web Audio API
+    when remote GitHub updates are detected on startup.
+    Includes graceful fallback if browser autoplay suspends AudioContext until first interaction.
+    """
+    try:
+        js_code = """
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"></head>
+        <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+        <script>
+        (function() {
+            try {
+                var pWin = window.parent || window;
+                var AudioCtx = pWin.AudioContext || pWin.webkitAudioContext || window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+
+                var played = false;
+                function playTwoToneChime() {
+                    if (played) return;
+                    try {
+                        var ctx = pWin.__ghUpdateBeepCtx || new AudioCtx();
+                        pWin.__ghUpdateBeepCtx = ctx;
+                        var triggerNotes = function() {
+                            if (played) return;
+                            played = true;
+                            var now = ctx.currentTime;
+                            var tones = [
+                                { freq: 880.0, start: 0.0, dur: 0.16 },
+                                { freq: 1174.66, start: 0.19, dur: 0.24 }
+                            ];
+                            tones.forEach(function(item) {
+                                var osc = ctx.createOscillator();
+                                var gain = ctx.createGain();
+                                osc.type = 'triangle';
+                                osc.frequency.setValueAtTime(item.freq, now + item.start);
+                                gain.gain.setValueAtTime(0.0001, now + item.start);
+                                gain.gain.linearRampToValueAtTime(0.32, now + item.start + 0.015);
+                                gain.gain.exponentialRampToValueAtTime(0.0001, now + item.start + item.dur);
+                                osc.connect(gain);
+                                gain.connect(ctx.destination);
+                                osc.start(now + item.start);
+                                osc.stop(now + item.start + item.dur + 0.01);
+                            });
+                        };
+
+                        if (ctx.state === 'suspended') {
+                            ctx.resume().then(function() {
+                                if (ctx.state === 'running') triggerNotes();
+                            }).catch(function() {});
+                        } else {
+                            triggerNotes();
+                        }
+                    } catch (e) {}
+                }
+
+                playTwoToneChime();
+
+                // Graceful fallback: if browser autoplay policy blocked immediate audio,
+                // play once on the very first user pointer/key gesture.
+                var targetDoc = (pWin && pWin.document) ? pWin.document : document;
+                var unlockOnce = function() {
+                    playTwoToneChime();
+                    try { targetDoc.removeEventListener('pointerdown', unlockOnce, true); } catch (e) {}
+                    try { targetDoc.removeEventListener('keydown', unlockOnce, true); } catch (e) {}
+                };
+                setTimeout(function() {
+                    if (!played) {
+                        try { targetDoc.addEventListener('pointerdown', unlockOnce, true); } catch (e) {}
+                        try { targetDoc.addEventListener('keydown', unlockOnce, true); } catch (e) {}
+                    }
+                }, 120);
+            } catch (e) {}
+        })();
+        </script>
+        </body>
+        </html>
+        """
+        render_html_iframe(js_code, height=1, width=1, hidden=True)
+    except Exception:
+        pass

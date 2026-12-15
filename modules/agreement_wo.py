@@ -1,7 +1,7 @@
 """
 modules/agreement_wo.py
-Agreement & Work Order (W.O) — Masonry & Plastering Works
-==========================================================
+Petromaint Agreement and Work Orders {CSA}
+==========================================
 Standalone Streamlit interface extracted from Module 16 (Integrated Survey & Cost Estimated Table).
 Features:
 - Automated Excel-to-JSON Sync with MD5 & Diff Change Detection
@@ -181,26 +181,102 @@ def _clear_wo_ai_proposals() -> None:
 
 
 def _process_agr_cart_sync() -> None:
-    """Process incoming JSON cart updates dispatched from the resizable Agreement table iframe."""
+    """Process incoming JSON cart/draft updates dispatched from the Agreement & Work Order tables."""
     raw = str(st.session_state.get("agr_cart_sync_payload", "") or "").strip()
     if not raw:
         return
     try:
         payload = json.loads(raw)
-        if isinstance(payload, dict) and payload.get("action") == "clear_all_selection":
+        if not isinstance(payload, dict):
+            return
+
+        action = str(payload.get("action") or "").strip()
+
+        if action == "clear_all_selection":
             st.session_state["agr_cart"] = {}
+            st.session_state["agr_draft"] = {}
             st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
             return
-        updates = payload.get("updates") if isinstance(payload, dict) else None
+
+        # Merge any in-progress draft inputs from other rows so user entries persist across reruns
+        drafts_in = payload.get("drafts")
+        if isinstance(drafts_in, dict):
+            draft_state: Dict[str, Dict[str, Any]] = {}
+            for drk, dinfo in drafts_in.items():
+                if not isinstance(dinfo, dict):
+                    continue
+                d_pcol = str(dinfo.get("selected_price_col") or "").strip()
+                d_qty = round(clean_float(dinfo.get("qty", 0.0), 0.0), 2)
+                if d_pcol or d_qty > 0:
+                    draft_state[str(drk)] = {
+                        "selected_price_col": d_pcol,
+                        "qty": d_qty,
+                    }
+            st.session_state["agr_draft"] = draft_state
+
+        cart: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_cart", {}))
+        draft: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_draft", {}))
+        lookup: Dict[str, Dict[str, Any]] = st.session_state.get("agr_row_lookup", {})
+
+        if action == "add_item":
+            rk = str(payload.get("rk") or "").strip()
+            sel_price_col = str(payload.get("selected_price_col") or "").strip()
+            qty_val = round(clean_float(payload.get("qty", 0.0), 0.0), 2)
+            if not rk or not sel_price_col or qty_val <= 0:
+                return
+
+            base_item = lookup.get(rk, cart.get(rk, {}))
+            prices_map = base_item.get("prices", {}) if isinstance(base_item, dict) else {}
+            u_price = round(clean_float(prices_map.get(sel_price_col, base_item.get("Unit_Price", 0.0)), 0.0), 2)
+            tot_val = round(qty_val * u_price, 2)
+
+            existing = cart.get(rk)
+            if (
+                existing
+                and str(existing.get("selected_price_col") or "") == sel_price_col
+                and abs(round(clean_float(existing.get("qty", 0.0), 0.0), 2) - qty_val) < 0.005
+            ):
+                # Prevent duplicate accidental additions of the exact same item/rate/qty
+                return
+
+            cart[rk] = {
+                "Item_Code": clean_cell_str(base_item.get("Item_Code", rk)),
+                "Description": clean_cell_str(base_item.get("Description", "")),
+                "Unit": clean_cell_str(base_item.get("Unit", "")),
+                "Unit_Price": u_price,
+                "selected_price_col": sel_price_col,
+                "qty": qty_val,
+                "Total_Price": tot_val,
+            }
+            draft[rk] = {
+                "selected_price_col": sel_price_col,
+                "qty": qty_val,
+            }
+            st.session_state["agr_cart"] = cart
+            st.session_state["agr_draft"] = draft
+            st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+            return
+
+        if action == "remove_item":
+            rk = str(payload.get("rk") or "").strip()
+            if rk:
+                cart.pop(rk, None)
+                if payload.get("reset_draft", True):
+                    draft.pop(rk, None)
+                st.session_state["agr_cart"] = cart
+                st.session_state["agr_draft"] = draft
+                st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+            return
+
+        # Fallback legacy batch updates support
+        updates = payload.get("updates")
         if isinstance(updates, dict):
-            cart: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_cart", {}))
-            lookup: Dict[str, Dict[str, Any]] = st.session_state.get("agr_row_lookup", {})
             for rk, info in updates.items():
                 if not isinstance(info, dict):
                     continue
                 sel_price_col = str(info.get("selected_price_col") or "").strip()
                 qty_val = round(clean_float(info.get("qty", 0.0), 0.0), 2)
-                if sel_price_col:
+                if sel_price_col and qty_val > 0:
                     base_item = lookup.get(rk, cart.get(rk, {}))
                     prices_map = base_item.get("prices", {}) if isinstance(base_item, dict) else {}
                     u_price = round(clean_float(prices_map.get(sel_price_col, base_item.get("Unit_Price", 0.0)), 0.0), 2)
@@ -211,6 +287,7 @@ def _process_agr_cart_sync() -> None:
                         "Unit_Price": u_price,
                         "selected_price_col": sel_price_col,
                         "qty": qty_val,
+                        "Total_Price": round(qty_val * u_price, 2),
                     }
                 else:
                     cart.pop(rk, None)
@@ -419,6 +496,7 @@ def _build_agreement_resizable_table_html(
     numeric_cols: set,
     cart: Dict[str, Dict[str, Any]],
     sheet_sig: str,
+    draft: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> str:
     """
     Build an LTR, English-only, non-sortable HTML table inside iframe with:
@@ -426,8 +504,9 @@ def _build_agreement_resizable_table_html(
     - Mouse-drag column width resizing (⟷) persisted in localStorage
     - Mouse-drag row height resizing (↕) persisted in localStorage
     - Dedicated mutually-exclusive 'Select' column right next to each price column
-    - 'Req. Quantity' and 'Estimated cost' columns with live calculation
+    - 'Req. Quantity', 'Estimated cost', and stateful 'إضافة' (Add ✓) columns
     """
+    draft_map: Dict[str, Dict[str, Any]] = draft if isinstance(draft, dict) else {}
     col_specs: List[Dict[str, Any]] = []
     qty_inserted = False
     for c in excel_cols:
@@ -452,6 +531,7 @@ def _build_agreement_resizable_table_html(
     if not qty_inserted:
         col_specs.append({"kind": "qty", "name": "Req. Quantity", "label": "Req. Quantity"})
     col_specs.append({"kind": "est_cost", "name": "Estimated cost", "label": "Estimated cost"})
+    col_specs.append({"kind": "add_action", "name": "إضافة", "label": "إضافة"})
 
     n_cols = len(col_specs)
 
@@ -463,23 +543,26 @@ def _build_agreement_resizable_table_html(
             col_weights.append(0.80)
             min_widths.append(54)
         elif k == "desc":
-            col_weights.append(3.55)
+            col_weights.append(3.40)
             min_widths.append(135)
         elif k == "unit":
             col_weights.append(0.60)
             min_widths.append(46)
         elif k == "price":
-            col_weights.append(1.10)
+            col_weights.append(1.08)
             min_widths.append(72)
         elif k == "select":
-            col_weights.append(0.56)
+            col_weights.append(0.55)
             min_widths.append(46)
         elif k == "qty":
-            col_weights.append(1.00)
-            min_widths.append(80)
+            col_weights.append(0.98)
+            min_widths.append(78)
         elif k == "est_cost":
-            col_weights.append(1.15)
-            min_widths.append(85)
+            col_weights.append(1.12)
+            min_widths.append(82)
+        elif k == "add_action":
+            col_weights.append(0.68)
+            min_widths.append(54)
         else:
             col_weights.append(0.95)
             min_widths.append(60)
@@ -540,10 +623,23 @@ def _build_agreement_resizable_table_html(
                 continue
 
             in_cart = rk in cart
-            cur_qty = round(clean_float(cart[rk]["qty"], 0.0), 2) if in_cart else 0.0
-            cur_sel_pcol = str(cart[rk].get("selected_price_col") or "") if in_cart else ""
-            if in_cart and not cur_sel_pcol and price_cols:
-                cur_sel_pcol = price_cols[0]
+            draft_entry = draft_map.get(rk)
+            if in_cart:
+                cur_qty = round(clean_float(
+                    draft_entry.get("qty", cart[rk].get("qty", 0.0)) if isinstance(draft_entry, dict) else cart[rk].get("qty", 0.0),
+                    0.0,
+                ), 2)
+                cur_sel_pcol = str(
+                    (draft_entry.get("selected_price_col") if isinstance(draft_entry, dict) else None)
+                    or cart[rk].get("selected_price_col")
+                    or ""
+                )
+            elif isinstance(draft_entry, dict):
+                cur_qty = round(clean_float(draft_entry.get("qty", 0.0), 0.0), 2)
+                cur_sel_pcol = str(draft_entry.get("selected_price_col") or "")
+            else:
+                cur_qty = 0.0
+                cur_sel_pcol = ""
 
             sel_price_val = round(clean_float(r[cur_sel_pcol], 0.0), 2) if (cur_sel_pcol and cur_sel_pcol in r) else 0.0
             est_cost_val = round(cur_qty * sel_price_val, 2) if (cur_sel_pcol and cur_qty > 0) else 0.0
@@ -551,7 +647,10 @@ def _build_agreement_resizable_table_html(
 
             qty_str = f"{cur_qty:.2f}" if cur_qty > 0 else "0"
             zebra_cls = "agr-even-row" if (row_idx % 2 == 0) else "agr-odd-row"
-            sel_cls = " agr-row-selected" if bool(cur_sel_pcol) else ""
+            sel_cls = " agr-row-selected" if in_cart else ""
+
+            added_pcol_esc = html.escape(str(cart[rk].get("selected_price_col") or "") if in_cart else "", quote=True)
+            added_qty_str = f"{round(clean_float(cart[rk].get('qty', 0.0), 0.0), 2):.2f}" if in_cart else "0.00"
 
             tds: List[str] = []
             for col_i, spec in enumerate(col_specs):
@@ -566,7 +665,7 @@ def _build_agreement_resizable_table_html(
                 elif k == "desc":
                     tds.append(
                         f'<td class="agr-td cell-desc">'
-                        f'<div class="cell-desc-wrap">{html.escape(clean_cell_str(r[spec["name"]]))}</div>'
+                        f'<div class="cell-desc-wrap" dir="auto">{html.escape(clean_cell_str(r[spec["name"]]))}</div>'
                         f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
                         f'</td>'
                     )
@@ -617,6 +716,24 @@ def _build_agreement_resizable_table_html(
                         f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
                         f'</td>'
                     )
+                elif k == "add_action":
+                    btn_state_cls = "agr-add-btn-added" if in_cart else "agr-add-btn-pending"
+                    btn_title = (
+                        "Added to Work Order Items (change rate/quantity and click again to update)"
+                        if in_cart
+                        else "Add item to Work Order Items (requires Rate Selection and Quantity > 0)"
+                    )
+                    tds.append(
+                        f'<td class="agr-td cell-add-action">'
+                        f'<div class="cell-center-wrap">'
+                        f'<button type="button" class="agr-add-btn {btn_state_cls}" '
+                        f'data-rk="{rk_esc}" data-added="{"1" if in_cart else "0"}" '
+                        f'data-added-pcol="{added_pcol_esc}" data-added-qty="{added_qty_str}" '
+                        f'title="{html.escape(btn_title, quote=True)}" aria-label="إضافة">✓</button>'
+                        f'</div>'
+                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
+                        f'</td>'
+                    )
                 else:
                     tds.append(
                         f'<td class="agr-td cell-unit">'
@@ -639,7 +756,7 @@ def _build_agreement_resizable_table_html(
     tbody_joined = "".join(tbody_parts)
     default_ratios_json = json.dumps(default_ratios)
     min_widths_json = json.dumps(min_widths)
-    col_storage_key = f"agr_col_widths_v3_{sheet_sig}_{n_cols}"
+    col_storage_key = f"agr_col_widths_v4_{sheet_sig}_{n_cols}"
     row_storage_key = f"agr_row_heights_v2_{sheet_sig}"
 
     return f"""<!DOCTYPE html>
@@ -959,6 +1076,57 @@ def _build_agreement_resizable_table_html(
     font-weight: 900;
     color: #34d399;
     text-shadow: 0 0 6px rgba(16, 185, 129, 0.35);
+  }}
+  td.cell-add-action {{
+    background: rgba(15, 23, 42, 0.35);
+  }}
+  .agr-add-btn {{
+    width: 34px;
+    height: 28px;
+    border-radius: 7px;
+    font-size: 0.98rem;
+    font-weight: 900;
+    color: #ffffff;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    transition: transform 0.12s ease, background-color 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    font-family: inherit;
+    outline: none;
+  }}
+  .agr-add-btn-pending {{
+    background: #dc3545;
+    border: 1.5px solid #f87171;
+    box-shadow: 0 2px 8px rgba(220, 53, 69, 0.45);
+  }}
+  .agr-add-btn-pending:hover {{
+    background: #c82333;
+    border-color: #fca5a5;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(220, 53, 69, 0.65);
+  }}
+  .agr-add-btn-added {{
+    background: #28a745;
+    border: 1.5px solid #4ade80;
+    box-shadow: 0 2px 8px rgba(40, 167, 69, 0.48);
+  }}
+  .agr-add-btn-added:hover {{
+    background: #218838;
+    border-color: #86efac;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(40, 167, 69, 0.68);
+  }}
+  @keyframes agrBtnShake {{
+    0%, 100% {{ transform: translateX(0); }}
+    20% {{ transform: translateX(-4px); }}
+    40% {{ transform: translateX(4px); }}
+    60% {{ transform: translateX(-3px); }}
+    80% {{ transform: translateX(3px); }}
+  }}
+  .agr-btn-shake {{
+    animation: agrBtnShake 0.32s ease;
   }}
 
   /* ── Mouse Resize Handles ── */
@@ -1321,19 +1489,77 @@ def _build_agreement_resizable_table_html(
     }});
   }}
 
-  // ── Live Estimated cost calculation + mutually-exclusive per-price Select sync ──
-  const pendingUpdates = {{}};
-  let syncTimer = null;
-
+  // ── Live Estimated cost calculation + stateful إضافة (Add ✓) validation & sync ──
   function formatMoney(num) {{
     const n = Number(num) || 0;
     return n.toLocaleString('en-US', {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
   }}
 
-  function recomputeRowAndQueue(tr, rk, delayMs) {{
-    if (!tr || !rk) return;
-    const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
-    const activeChk = chks.find(c => c.checked) || null;
+  function showParentToast(message, variant) {{
+    try {{
+      const targetDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+      const TOAST_ID = 'agr-action-validation-toast';
+      const old = targetDoc.getElementById(TOAST_ID);
+      if (old) old.remove();
+
+      const palette = variant === 'success'
+        ? {{ bg: 'linear-gradient(135deg,#065f46 0%,#064e3b 100%)', bdr: '#28a745', clr: '#ecfdf5', shadow: 'rgba(40,167,69,0.45)' }}
+        : variant === 'info'
+        ? {{ bg: 'linear-gradient(135deg,#0c4a6e 0%,#0f172a 100%)', bdr: '#38bdf8', clr: '#e0f2fe', shadow: 'rgba(56,189,248,0.40)' }}
+        : {{ bg: 'linear-gradient(135deg,#7f1d1d 0%,#450a0a 100%)', bdr: '#f59e0b', clr: '#fef3c7', shadow: 'rgba(220,53,69,0.50)' }};
+
+      const box = targetDoc.createElement('div');
+      box.id = TOAST_ID;
+      box.style.cssText =
+        'position:fixed;top:24px;left:50%;transform:translateX(-50%);z-index:9999999;' +
+        'background:' + palette.bg + ';border:2px solid ' + palette.bdr + ';border-radius:12px;' +
+        'padding:12px 20px;min-width:320px;max-width:640px;color:' + palette.clr + ';' +
+        'font-family:Segoe UI,Tahoma,sans-serif;font-size:0.92rem;font-weight:800;line-height:1.5;' +
+        'box-shadow:0 14px 36px ' + palette.shadow + ';display:flex;align-items:center;gap:12px;' +
+        'transition:opacity 0.3s ease;direction:ltr;text-align:left;';
+
+      const txt = targetDoc.createElement('div');
+      txt.style.cssText = 'flex:1;';
+      txt.textContent = message;
+
+      const closeBtn = targetDoc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '✕';
+      closeBtn.style.cssText = 'background:transparent;border:none;color:' + palette.clr + ';font-size:1rem;font-weight:900;cursor:pointer;padding:0 4px;';
+      closeBtn.addEventListener('click', function() {{ try {{ box.remove(); }} catch (e) {{}} }});
+
+      box.appendChild(txt);
+      box.appendChild(closeBtn);
+      targetDoc.body.appendChild(box);
+
+      setTimeout(function() {{
+        try {{
+          box.style.opacity = '0';
+          setTimeout(function() {{ try {{ box.remove(); }} catch (e) {{}} }}, 320);
+        }} catch (e) {{}}
+      }}, 3400);
+    }} catch (e) {{}}
+  }}
+
+  function collectAllDrafts() {{
+    const drafts = {{}};
+    document.querySelectorAll('#agr-tbody tr.agr-row[data-rk]').forEach(tr => {{
+      const rk = tr.getAttribute('data-rk');
+      if (!rk) return;
+      const activeChk = tr.querySelector('.agr-price-chk:checked');
+      const qtyInp = tr.querySelector('.agr-qty-input');
+      const selPcol = activeChk ? (activeChk.getAttribute('data-pcol') || '') : '';
+      const qty = qtyInp ? Math.max(0, parseFloat(qtyInp.value) || 0) : 0;
+      if (selPcol || qty > 0) {{
+        drafts[rk] = {{ selected_price_col: selPcol, qty: qty }};
+      }}
+    }});
+    return drafts;
+  }}
+
+  function recomputeRowLive(tr) {{
+    if (!tr) return {{ selPcol: '', selPrice: 0, qty: 0, estCost: 0 }};
+    const activeChk = tr.querySelector('.agr-price-chk:checked');
     const qtyInp = tr.querySelector('.agr-qty-input');
     const estSpan = tr.querySelector('.agr-est-val');
 
@@ -1343,12 +1569,8 @@ def _build_agreement_resizable_table_html(
     const estCost = (selPcol && qty > 0) ? (qty * selPrice) : 0;
 
     if (estSpan) estSpan.textContent = formatMoney(estCost);
-    tr.classList.toggle('agr-row-selected', Boolean(selPcol));
-
-    pendingUpdates[rk] = {{ selected_price_col: selPcol, qty: qty }};
     updateEmptySelBtnState();
-    if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(flushSyncToStreamlit, delayMs);
+    return {{ selPcol, selPrice, qty, estCost }};
   }}
 
   function dispatchCartPayload(payload) {{
@@ -1375,19 +1597,25 @@ def _build_agreement_resizable_table_html(
     }}
   }}
 
-  function flushSyncToStreamlit() {{
-    const keys = Object.keys(pendingUpdates);
-    if (!keys.length) return;
-    const payload = {{ ts: Date.now(), updates: Object.assign({{}}, pendingUpdates) }};
-    for (const k of keys) delete pendingUpdates[k];
-
+  function flashSavedIndicator() {{
     const badge = document.getElementById('agr-save-indicator');
     if (badge) {{
       badge.style.display = 'inline-flex';
       setTimeout(() => {{ badge.style.display = 'none'; }}, 2000);
     }}
+  }}
 
-    dispatchCartPayload(payload);
+  function setAddBtnState(btn, tr, isAdded, pcol, qty) {{
+    if (!btn) return;
+    btn.setAttribute('data-added', isAdded ? '1' : '0');
+    btn.setAttribute('data-added-pcol', isAdded ? (pcol || '') : '');
+    btn.setAttribute('data-added-qty', isAdded ? (Number(qty) || 0).toFixed(2) : '0.00');
+    btn.classList.toggle('agr-add-btn-added', Boolean(isAdded));
+    btn.classList.toggle('agr-add-btn-pending', !isAdded);
+    btn.title = isAdded
+      ? 'Added to Work Order Items (change rate/quantity and click again to update)'
+      : 'Add item to Work Order Items (requires Rate Selection and Quantity > 0)';
+    if (tr) tr.classList.toggle('agr-row-selected', Boolean(isAdded));
   }}
 
   const emptySelBtn = document.getElementById('agr-empty-sel-btn');
@@ -1395,7 +1623,8 @@ def _build_agreement_resizable_table_html(
   function updateEmptySelBtnState() {{
     if (!emptySelBtn) return;
     const anyChecked = document.querySelectorAll('.agr-price-chk:checked').length > 0;
-    emptySelBtn.disabled = !(anyChecked || knownCartCount > 0);
+    const anyAdded = document.querySelectorAll('.agr-add-btn[data-added="1"]').length > 0;
+    emptySelBtn.disabled = !(anyChecked || anyAdded || knownCartCount > 0);
   }}
 
   function playEmptySelectionBeep() {{
@@ -1476,13 +1705,13 @@ def _build_agreement_resizable_table_html(
       btnConfirm.disabled = true;
       btnConfirm.textContent = '⏳ جارٍ الإفراغ...';
       closeModal();
-      if (syncTimer) {{ clearTimeout(syncTimer); syncTimer = null; }}
-      for (const k of Object.keys(pendingUpdates)) delete pendingUpdates[k];
       knownCartCount = 0;
       document.querySelectorAll('.agr-price-chk').forEach(c => {{ c.checked = false; }});
       document.querySelectorAll('.agr-qty-input').forEach(inp => {{ inp.value = '0'; }});
       document.querySelectorAll('.agr-est-val').forEach(sp => {{ sp.textContent = '0.00'; }});
-      document.querySelectorAll('#agr-tbody tr.agr-row').forEach(tr => {{ tr.classList.remove('agr-row-selected'); }});
+      document.querySelectorAll('.agr-add-btn').forEach(btn => {{
+        setAddBtnState(btn, btn.closest('tr'), false, '', 0);
+      }});
       updateEmptySelBtnState();
       dispatchCartPayload({{ ts: Date.now(), action: 'clear_all_selection' }});
     }});
@@ -1504,7 +1733,180 @@ def _build_agreement_resizable_table_html(
     }});
   }}
 
-  // Mutually exclusive Select checkboxes per row
+  function playValidationWarningBeep() {{
+    try {{
+      const pWin = window.parent || window;
+      const AudioCtx = pWin.AudioContext || pWin.webkitAudioContext || window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = pWin.__agrValidationBeepCtx || new AudioCtx();
+      pWin.__agrValidationBeepCtx = ctx;
+      if (ctx.state === 'suspended') ctx.resume().catch(function() {{}});
+      const now = ctx.currentTime;
+      [
+        {{ freq: 1480.0, start: 0.0, dur: 0.14 }},
+        {{ freq: 1046.5, start: 0.17, dur: 0.20 }}
+      ].forEach(function(tone) {{
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(tone.freq, now + tone.start);
+        gain.gain.setValueAtTime(0.0001, now + tone.start);
+        gain.gain.linearRampToValueAtTime(0.24, now + tone.start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + tone.start);
+        osc.stop(now + tone.start + tone.dur + 0.01);
+      }});
+    }} catch (e) {{}}
+  }}
+
+  function showCenteredValidationModal(enMsg, arMsg) {{
+    try {{
+      const targetDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+      const MODAL_ID = 'agr-rate-qty-validation-modal';
+      const existing = targetDoc.getElementById(MODAL_ID);
+      if (existing) existing.remove();
+      const oldToast = targetDoc.getElementById('agr-action-validation-toast');
+      if (oldToast) oldToast.remove();
+
+      const backdrop = targetDoc.createElement('div');
+      backdrop.id = MODAL_ID;
+      backdrop.style.cssText =
+        'position:fixed;inset:0;background:rgba(2,6,23,0.74);backdrop-filter:blur(4px);' +
+        'z-index:9999999;display:flex;align-items:center;justify-content:center;padding:18px;' +
+        'font-family:Segoe UI,Cairo,Tahoma,sans-serif;';
+
+      const card = targetDoc.createElement('div');
+      card.style.cssText =
+        'width:100%;max-width:500px;background:linear-gradient(145deg,#dc3545 0%,#991b1b 100%);' +
+        'border:2.5px solid #fca5a5;border-radius:16px;padding:24px 26px;' +
+        'box-shadow:0 24px 64px rgba(220,53,69,0.58),0 0 0 1px rgba(254,202,202,0.28);' +
+        'color:#ffffff;text-align:center;';
+
+      const iconEl = targetDoc.createElement('div');
+      iconEl.style.cssText = 'font-size:2.1rem;line-height:1;margin-bottom:10px;';
+      iconEl.textContent = '⚠️';
+
+      const titleEl = targetDoc.createElement('div');
+      titleEl.style.cssText = 'font-size:1.12rem;font-weight:900;color:#fef2f2;margin-bottom:12px;letter-spacing:0.01em;';
+      titleEl.textContent = 'Validation Required — تنبيه هام';
+
+      const msgBox = targetDoc.createElement('div');
+      msgBox.style.cssText =
+        'background:rgba(0,0,0,0.24);border:1.5px solid rgba(254,202,202,0.40);' +
+        'border-radius:10px;padding:14px 16px;margin-bottom:20px;';
+
+      const arEl = targetDoc.createElement('div');
+      arEl.setAttribute('dir', 'auto');
+      arEl.style.cssText = 'font-size:1.08rem;font-weight:800;color:#ffffff;line-height:1.7;margin-bottom:8px;';
+      arEl.textContent = arMsg;
+
+      const enEl = targetDoc.createElement('div');
+      enEl.setAttribute('dir', 'auto');
+      enEl.style.cssText = 'font-size:0.96rem;font-weight:700;color:#fee2e2;line-height:1.55;';
+      enEl.textContent = enMsg;
+
+      msgBox.appendChild(arEl);
+      msgBox.appendChild(enEl);
+
+      const okBtn = targetDoc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.textContent = 'OK / موافق';
+      okBtn.style.cssText =
+        'min-width:165px;padding:10px 26px;border-radius:10px;border:1.5px solid #ffffff;' +
+        'background:rgba(15,23,42,0.86);color:#ffffff;font-size:1rem;font-weight:900;' +
+        'cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.35);transition:transform 0.12s ease,background-color 0.15s ease;';
+
+      function onKeyDown(ev) {{
+        if (ev.key === 'Escape' || ev.key === 'Enter') closeModal();
+      }}
+      function closeModal() {{
+        try {{ targetDoc.removeEventListener('keydown', onKeyDown); }} catch (e) {{}}
+        try {{ backdrop.remove(); }} catch (e) {{}}
+      }}
+
+      targetDoc.addEventListener('keydown', onKeyDown);
+      okBtn.addEventListener('click', closeModal);
+      backdrop.addEventListener('click', function(ev) {{
+        if (ev.target === backdrop) closeModal();
+      }});
+
+      card.appendChild(iconEl);
+      card.appendChild(titleEl);
+      card.appendChild(msgBox);
+      card.appendChild(okBtn);
+      backdrop.appendChild(card);
+      targetDoc.body.appendChild(backdrop);
+      setTimeout(function() {{ try {{ okBtn.focus(); }} catch (e) {{}} }}, 30);
+    }} catch (e) {{}}
+  }}
+
+  // Stateful إضافة (✓) button click handler with strict Rate & Quantity validation
+  document.querySelectorAll('.agr-add-btn').forEach(btn => {{
+    btn.addEventListener('click', function() {{
+      const rk = btn.getAttribute('data-rk');
+      const tr = btn.closest('tr');
+      if (!tr || !rk) return;
+
+      const rowState = recomputeRowLive(tr);
+      const hasRate = Boolean(rowState.selPcol);
+      const hasQty = rowState.qty > 0;
+
+      if (!hasRate || !hasQty) {{
+        setAddBtnState(btn, tr, false, '', 0);
+        btn.classList.remove('agr-btn-shake');
+        void btn.offsetWidth;
+        btn.classList.add('agr-btn-shake');
+        playValidationWarningBeep();
+        if (!hasRate && !hasQty) {{
+          showCenteredValidationModal(
+            'Please select a rate type (Supply & Apply or Manpower) and enter a valid quantity (> 0) before adding this item.',
+            'يرجى اختيار نوع السعر وإدخال الكمية أولاً قبل إضافة هذا البند.'
+          );
+        }} else if (!hasRate) {{
+          showCenteredValidationModal(
+            'Please select a rate type (Supply & Apply or Manpower) before adding this item.',
+            'يرجى اختيار نوع السعر (Supply & Apply أو Manpower) أولاً.'
+          );
+        }} else {{
+          showCenteredValidationModal(
+            'Please enter a valid quantity greater than 0 before adding this item.',
+            'يرجى إدخال كمية صحيحة أكبر من الصفر أولاً.'
+          );
+        }}
+        return;
+      }}
+
+      const alreadyAdded = btn.getAttribute('data-added') === '1';
+      const prevPcol = btn.getAttribute('data-added-pcol') || '';
+      const prevQty = parseFloat(btn.getAttribute('data-added-qty') || '0') || 0;
+
+      if (alreadyAdded && prevPcol === rowState.selPcol && Math.abs(prevQty - rowState.qty) < 0.005) {{
+        showParentToast(
+          'ℹ️ This item is already added to Work Order Items with the same rate and quantity.',
+          'info'
+        );
+        return;
+      }}
+
+      // Valid -> immediately turn button green and sync to Work Order Items
+      setAddBtnState(btn, tr, true, rowState.selPcol, rowState.qty);
+      knownCartCount = Math.max(knownCartCount, document.querySelectorAll('.agr-add-btn[data-added="1"]').length);
+      updateEmptySelBtnState();
+      flashSavedIndicator();
+      dispatchCartPayload({{
+        ts: Date.now(),
+        action: 'add_item',
+        rk: rk,
+        selected_price_col: rowState.selPcol,
+        qty: rowState.qty,
+        drafts: collectAllDrafts(),
+      }});
+    }});
+  }});
+
+  // Mutually exclusive Select checkboxes per row (no premature auto-add; unchecking an added row reverts ✓ to red)
   document.querySelectorAll('.agr-price-chk').forEach(chk => {{
     chk.addEventListener('change', function() {{
       const rk = chk.getAttribute('data-rk');
@@ -1514,36 +1916,44 @@ def _build_agreement_resizable_table_html(
           if (other !== chk) other.checked = false;
         }});
       }}
-      recomputeRowAndQueue(tr, rk, 80);
+      const rowState = recomputeRowLive(tr);
+      const addBtn = tr ? tr.querySelector('.agr-add-btn') : null;
+      if (addBtn && addBtn.getAttribute('data-added') === '1' && !rowState.selPcol) {{
+        setAddBtnState(addBtn, tr, false, '', 0);
+        dispatchCartPayload({{
+          ts: Date.now(),
+          action: 'remove_item',
+          rk: rk,
+          reset_draft: false,
+          drafts: collectAllDrafts(),
+        }});
+      }}
     }});
   }});
 
-  // Req. Quantity live calculation & sync
+  // Req. Quantity live calculation (no auto-check of rate; resetting an added row's qty to 0 reverts ✓ to red)
   document.querySelectorAll('.agr-qty-input').forEach(inp => {{
     inp.addEventListener('input', function() {{
-      const rk = inp.getAttribute('data-rk');
       const tr = inp.closest('tr');
       if (!tr) return;
-      const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
-      const qty = Math.max(0, parseFloat(inp.value) || 0);
-      if (qty > 0 && chks.length > 0 && !chks.some(c => c.checked)) {{
-        chks[0].checked = true;
-      }}
-      const activeChk = chks.find(c => c.checked) || null;
-      const selPrice = activeChk ? (parseFloat(activeChk.getAttribute('data-price')) || 0) : 0;
-      const estSpan = tr.querySelector('.agr-est-val');
-      if (estSpan) estSpan.textContent = formatMoney(activeChk ? qty * selPrice : 0);
+      recomputeRowLive(tr);
     }});
     inp.addEventListener('change', function() {{
       const rk = inp.getAttribute('data-rk');
       const tr = inp.closest('tr');
       if (!tr) return;
-      const chks = Array.from(tr.querySelectorAll('.agr-price-chk'));
-      const qty = Math.max(0, parseFloat(inp.value) || 0);
-      if (qty > 0 && chks.length > 0 && !chks.some(c => c.checked)) {{
-        chks[0].checked = true;
+      const rowState = recomputeRowLive(tr);
+      const addBtn = tr.querySelector('.agr-add-btn');
+      if (addBtn && addBtn.getAttribute('data-added') === '1' && rowState.qty <= 0) {{
+        setAddBtnState(addBtn, tr, false, '', 0);
+        dispatchCartPayload({{
+          ts: Date.now(),
+          action: 'remove_item',
+          rk: rk,
+          reset_draft: false,
+          drafts: collectAllDrafts(),
+        }});
       }}
-      recomputeRowAndQueue(tr, rk, 120);
     }});
     inp.addEventListener('keydown', function(e) {{
       if (e.key === 'Enter') inp.blur();
@@ -1618,12 +2028,461 @@ def _build_agreement_resizable_table_html(
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+# Work Order Items Table Builder (Directly Below Agreement Items Table)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _build_work_order_items_table_html(cart: Dict[str, Dict[str, Any]]) -> str:
+    """
+    Build the styled 'Work Order Items' table rendered directly below Agreement Items Table.
+    Displays all validated items added via the 'إضافة' (✓) button with live totals and per-row Remove buttons.
+    """
+    rows_html: List[str] = []
+    grand_total = 0.0
+    valid_entries = [
+        (rk, it) for rk, it in cart.items()
+        if isinstance(it, dict) and round(clean_float(it.get("qty", 0.0), 0.0), 2) > 0
+    ]
+
+    if not valid_entries:
+        rows_html.append(
+            '<tr><td colspan="9" class="woi-empty-td">'
+            'No items added yet. Select a rate type (<strong>Supply &amp; Apply</strong> or <strong>Manpower</strong>), '
+            'enter a valid <strong>Quantity (&gt; 0)</strong>, and click the <strong>✓</strong> button in the <strong>إضافة</strong> column above.'
+            '</td></tr>'
+        )
+    else:
+        for idx, (rk, it) in enumerate(valid_entries, start=1):
+            rk_esc = html.escape(str(rk), quote=True)
+            code_val = html.escape(clean_cell_str(it.get("Item_Code", "")) or "—")
+            desc_val = html.escape(clean_cell_str(it.get("Description", "")))
+            unit_val = html.escape(clean_cell_str(it.get("Unit", "")) or "—")
+            rate_type_raw = clean_cell_str(it.get("selected_price_col", "")) or "—"
+            rate_type_esc = html.escape(rate_type_raw)
+            is_manpower = "manpower" in rate_type_raw.lower()
+            badge_cls = "woi-rate-badge woi-rate-manpower" if is_manpower else "woi-rate-badge woi-rate-supply"
+
+            u_price = round(clean_float(it.get("Unit_Price", 0.0), 0.0), 2)
+            qty = round(clean_float(it.get("qty", 0.0), 0.0), 2)
+            tot = round(qty * u_price, 2)
+            grand_total += tot
+
+            zebra_cls = "woi-even-row" if (idx % 2 == 1) else "woi-odd-row"
+            rows_html.append(
+                f'<tr class="woi-row {zebra_cls}" data-rk="{rk_esc}">'
+                f'<td class="woi-td woi-td-idx">{idx}</td>'
+                f'<td class="woi-td woi-td-code">{code_val}</td>'
+                f'<td class="woi-td woi-td-desc"><div class="woi-desc-wrap" dir="auto">{desc_val}</div></td>'
+                f'<td class="woi-td woi-td-unit">{unit_val}</td>'
+                f'<td class="woi-td woi-td-rate-type"><span class="{badge_cls}">{rate_type_esc}</span></td>'
+                f'<td class="woi-td woi-td-price">{u_price:,.2f}</td>'
+                f'<td class="woi-td woi-td-qty">{qty:,.2f}</td>'
+                f'<td class="woi-td woi-td-total">{tot:,.2f}</td>'
+                f'<td class="woi-td woi-td-rm">'
+                f'<button type="button" class="woi-rm-btn" data-rk="{rk_esc}" title="Remove item from Work Order Items (reverts إضافة button to red)">✕</button>'
+                f'</td>'
+                f'</tr>'
+            )
+
+    tfoot_html = ""
+    if valid_entries:
+        tfoot_html = (
+            '<tfoot><tr class="woi-total-row">'
+            '<td colspan="7" class="woi-total-lbl">Grand Total Amount (EGP)</td>'
+            f'<td class="woi-total-val">{grand_total:,.2f}</td>'
+            '<td class="woi-total-spacer"></td>'
+            '</tr></tfoot>'
+        )
+
+    tbody_joined = "".join(rows_html)
+    count_items = len(valid_entries)
+
+    return f"""<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    background: transparent;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    color: #f8fafc;
+    direction: ltr;
+    overflow: hidden;
+  }}
+  #woi-root-container {{
+    width: 100%;
+    direction: ltr;
+    padding: 4px 0 6px 0;
+  }}
+  .woi-top-banner {{
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(6, 78, 59, 0.45) 100%);
+    border: 1.5px solid rgba(40, 167, 69, 0.72);
+    border-radius: 10px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .woi-title-group {{
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }}
+  .woi-main-title {{
+    font-size: 0.90rem;
+    font-weight: 900;
+    color: #4ade80;
+    letter-spacing: 0.01em;
+  }}
+  .woi-sub-badge {{
+    font-size: 0.73rem;
+    font-weight: 700;
+    color: #cbd5e1;
+  }}
+  .woi-actions-group {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }}
+  .woi-pill {{
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.55);
+    color: #a7f3d0;
+    font-size: 0.76rem;
+    font-weight: 800;
+  }}
+  .woi-clear-btn {{
+    padding: 4px 11px;
+    border-radius: 7px;
+    border: 1.5px solid rgba(239, 68, 68, 0.72);
+    background: rgba(220, 38, 38, 0.22);
+    color: #fecaca;
+    font-size: 0.74rem;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-family: inherit;
+  }}
+  .woi-clear-btn:hover:not(:disabled) {{
+    background: rgba(220, 38, 38, 0.48);
+    border-color: #ef4444;
+    color: #ffffff;
+  }}
+  .woi-clear-btn:disabled {{
+    opacity: 0.40;
+    cursor: not-allowed;
+  }}
+  .woi-table-wrapper {{
+    width: 100%;
+    max-height: 360px;
+    border: 2px solid #28a745;
+    border-radius: 10px;
+    background: #0f172a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    overflow-x: auto;
+    overflow-y: auto;
+  }}
+  table#woi-items-table {{
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    background: #0f172a;
+    direction: ltr;
+  }}
+  thead.woi-thead {{
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: #0f172a;
+  }}
+  th.woi-th {{
+    padding: 7px 6px;
+    font-size: 0.73rem;
+    font-weight: 900;
+    text-align: center;
+    vertical-align: middle;
+    border-bottom: 2px solid #28a745;
+    border-right: 1px solid rgba(148, 163, 184, 0.28);
+  }}
+  th.woi-th:last-child {{ border-right: none; }}
+  th.woi-th-orange {{
+    background: linear-gradient(180deg, rgba(234, 88, 12, 0.40) 0%, rgba(194, 65, 12, 0.24) 100%);
+    color: #fb923c;
+  }}
+  th.woi-th-blue {{
+    background: linear-gradient(180deg, rgba(2, 132, 199, 0.46) 0%, rgba(14, 165, 233, 0.24) 100%);
+    color: #00f5ff;
+  }}
+  th.woi-th-green {{
+    background: linear-gradient(180deg, rgba(21, 128, 61, 0.50) 0%, rgba(22, 163, 74, 0.26) 100%);
+    color: #86efac;
+  }}
+  tr.woi-even-row {{ background: rgba(15, 23, 42, 0.92); }}
+  tr.woi-odd-row {{ background: rgba(30, 41, 59, 0.78); }}
+  tr.woi-row:hover {{ background: rgba(51, 65, 85, 0.65); }}
+  td.woi-td {{
+    padding: 6px 6px;
+    vertical-align: middle;
+    text-align: center;
+    font-size: 0.76rem;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.20);
+    border-right: 1px solid rgba(148, 163, 184, 0.18);
+    word-wrap: break-word;
+  }}
+  td.woi-td:last-child {{ border-right: none; }}
+  td.woi-td-idx {{ font-weight: 800; color: #94a3b8; }}
+  td.woi-td-code {{ font-weight: 900; color: #fbbf24; }}
+  td.woi-td-desc {{ text-align: left; background: rgba(2, 132, 199, 0.04); }}
+  .woi-desc-wrap {{
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #f8fafc;
+    line-height: 1.4;
+    white-space: normal;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }}
+  td.woi-td-unit {{ font-weight: 700; color: #e2e8f0; }}
+  .woi-rate-badge {{
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.71rem;
+    font-weight: 800;
+    white-space: nowrap;
+  }}
+  .woi-rate-supply {{
+    background: rgba(14, 165, 233, 0.20);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    color: #7dd3fc;
+  }}
+  .woi-rate-manpower {{
+    background: rgba(168, 85, 247, 0.22);
+    border: 1px solid rgba(192, 132, 252, 0.55);
+    color: #e9d5ff;
+  }}
+  td.woi-td-price {{ font-weight: 900; color: #38bdf8; }}
+  td.woi-td-qty {{ font-weight: 900; color: #ffffff; }}
+  td.woi-td-total {{
+    font-weight: 900;
+    color: #34d399;
+    background: rgba(16, 185, 129, 0.08);
+  }}
+  .woi-rm-btn {{
+    width: 28px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1.5px solid #f87171;
+    background: #dc3545;
+    color: #ffffff;
+    font-size: 0.82rem;
+    font-weight: 900;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.14s ease;
+  }}
+  .woi-rm-btn:hover {{
+    background: #b91c1c;
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(220, 53, 69, 0.55);
+  }}
+  .woi-empty-td {{
+    padding: 20px 14px;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.5;
+  }}
+  tr.woi-total-row td {{
+    padding: 8px 10px;
+    background: rgba(6, 78, 59, 0.65);
+    border-top: 2px solid #28a745;
+  }}
+  td.woi-total-lbl {{
+    text-align: right;
+    font-size: 0.82rem;
+    font-weight: 900;
+    color: #a7f3d0;
+    padding-right: 14px;
+  }}
+  td.woi-total-val {{
+    text-align: center;
+    font-size: 0.86rem;
+    font-weight: 900;
+    color: #4ade80;
+  }}
+</style>
+</head>
+<body>
+<div id="woi-root-container" dir="ltr">
+  <div class="woi-top-banner">
+    <div class="woi-title-group">
+      <span class="woi-main-title">📦 Work Order Items</span>
+      <span class="woi-sub-badge">Validated items added from Agreement Items Table • Removing an item reverts its إضافة (✓) button to red</span>
+    </div>
+    <div class="woi-actions-group">
+      <span class="woi-pill">Items: {count_items}</span>
+      <span class="woi-pill">Total: {grand_total:,.2f} EGP</span>
+      <button type="button" id="woi-clear-all-btn" class="woi-clear-btn" title="Remove all items from Work Order Items"{' disabled' if count_items == 0 else ''}>
+        🗑️ Clear All
+      </button>
+    </div>
+  </div>
+
+  <div class="woi-table-wrapper">
+    <table id="woi-items-table" dir="ltr">
+      <colgroup>
+        <col style="width: 4.5%;" />
+        <col style="width: 9%;" />
+        <col style="width: 34.5%;" />
+        <col style="width: 6.5%;" />
+        <col style="width: 12.5%;" />
+        <col style="width: 10%;" />
+        <col style="width: 8.5%;" />
+        <col style="width: 10%;" />
+        <col style="width: 4.5%;" />
+      </colgroup>
+      <thead class="woi-thead">
+        <tr>
+          <th class="woi-th woi-th-orange">#</th>
+          <th class="woi-th woi-th-orange">Item</th>
+          <th class="woi-th woi-th-blue">Description</th>
+          <th class="woi-th woi-th-orange">Unit</th>
+          <th class="woi-th woi-th-orange">Rate Type</th>
+          <th class="woi-th woi-th-orange">Unit Rate</th>
+          <th class="woi-th woi-th-orange">Quantity</th>
+          <th class="woi-th woi-th-green">Total Amount</th>
+          <th class="woi-th woi-th-orange">Remove</th>
+        </tr>
+      </thead>
+      <tbody>
+        {tbody_joined}
+      </tbody>
+      {tfoot_html}
+    </table>
+  </div>
+</div>
+
+<script>
+(function() {{
+  const rootContainer = document.getElementById('woi-root-container');
+
+  function updateIframeHeight() {{
+    try {{
+      if (!rootContainer) return;
+      const rect = rootContainer.getBoundingClientRect();
+      const contentH = Math.ceil(rect.height || rootContainer.scrollHeight || rootContainer.offsetHeight || 0);
+      if (contentH < 80) return;
+      const h = contentH + 8;
+      if (window.frameElement) {{
+        window.frameElement.style.height = h + 'px';
+        window.frameElement.style.minHeight = h + 'px';
+        window.frameElement.style.maxHeight = h + 'px';
+        window.frameElement.setAttribute('height', String(h));
+        let p = window.frameElement.parentElement;
+        let depth = 0;
+        while (p && depth < 5) {{
+          const testId = (p.getAttribute && p.getAttribute('data-testid')) || '';
+          const cls = (typeof p.className === 'string') ? p.className : '';
+          if (
+            testId === 'stVerticalBlock' || testId === 'stVerticalBlockBorderWrapper' ||
+            testId === 'stExpander' || testId === 'stExpanderDetails' ||
+            testId === 'stColumn' || testId === 'stMainBlockContainer' ||
+            cls.indexOf('stExpander') !== -1 ||
+            p.tagName === 'DETAILS' || p.tagName === 'SECTION' || p.tagName === 'MAIN' || p.tagName === 'BODY'
+          ) break;
+          p.style.height = h + 'px';
+          p.style.minHeight = h + 'px';
+          p.style.maxHeight = h + 'px';
+          p = p.parentElement;
+          depth++;
+        }}
+      }}
+    }} catch (e) {{}}
+  }}
+
+  if (typeof ResizeObserver !== 'undefined' && rootContainer) {{
+    const ro = new ResizeObserver(updateIframeHeight);
+    ro.observe(rootContainer);
+  }}
+
+  function dispatchCartPayload(payload) {{
+    const jsonStr = JSON.stringify(payload);
+    try {{
+      if (window.parent && window.parent.document) {{
+        const pDoc = window.parent.document;
+        const input = pDoc.querySelector('input[aria-label="agr_cart_sync_payload"]');
+        if (input) {{
+          const proto = (window.parent.HTMLInputElement || window.HTMLInputElement).prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && desc.set) desc.set.call(input, jsonStr);
+          else input.value = jsonStr;
+          if (input._valueTracker) input._valueTracker.setValue('');
+          input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          input.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }}));
+          input.dispatchEvent(new KeyboardEvent('keyup', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }}));
+          input.dispatchEvent(new Event('blur', {{ bubbles: true }}));
+        }}
+      }}
+    }} catch (err) {{
+      console.warn('Work Order Items sync error:', err);
+    }}
+  }}
+
+  document.querySelectorAll('.woi-rm-btn').forEach(btn => {{
+    btn.addEventListener('click', function() {{
+      const rk = btn.getAttribute('data-rk');
+      if (!rk) return;
+      btn.disabled = true;
+      dispatchCartPayload({{
+        ts: Date.now(),
+        action: 'remove_item',
+        rk: rk,
+        reset_draft: true,
+      }});
+    }});
+  }});
+
+  const clearBtn = document.getElementById('woi-clear-all-btn');
+  if (clearBtn) {{
+    clearBtn.addEventListener('click', function() {{
+      if (clearBtn.disabled) return;
+      clearBtn.disabled = true;
+      dispatchCartPayload({{
+        ts: Date.now(),
+        action: 'clear_all_selection',
+      }});
+    }});
+  }}
+
+  window.addEventListener('load', updateIframeHeight);
+  window.addEventListener('resize', updateIframeHeight);
+  setTimeout(updateIframeHeight, 60);
+  setTimeout(updateIframeHeight, 250);
+}})();
+</script>
+</body>
+</html>"""
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 # Main UI Renderer
 # ═════════════════════════════════════════════════════════════════════════════
 
 def render_agreement_wo_section() -> None:
     """
-    Render the standalone 'Agreement & W.O (Masonry & Plastering Works)' interface.
+    Render the standalone 'Petromaint Agreement and Work Orders {CSA}' interface.
     """
     # ── Session state initialization (strictly standalone keys) ──
     if "agr_excel_path" not in st.session_state:
@@ -1632,8 +2491,14 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_sheet_name"] = ""
     if "agr_cart" not in st.session_state:
         st.session_state["agr_cart"] = {}
+    if "agr_draft" not in st.session_state:
+        st.session_state["agr_draft"] = {}
     if "agr_cart_ver" not in st.session_state:
         st.session_state["agr_cart_ver"] = 0
+    if "agr_cost_plus_count" not in st.session_state:
+        st.session_state["agr_cost_plus_count"] = 0
+    if "agr_cost_plus_items" not in st.session_state:
+        st.session_state["agr_cost_plus_items"] = []
     if "agr_changelog" not in st.session_state:
         st.session_state["agr_changelog"] = pd.DataFrame()
     if "agr_sync_status" not in st.session_state:
@@ -1995,6 +2860,7 @@ def render_agreement_wo_section() -> None:
     )
 
     cart: Dict[str, Dict[str, Any]] = st.session_state["agr_cart"]
+    draft: Dict[str, Dict[str, Any]] = st.session_state["agr_draft"]
     for rk_c, c_item in cart.items():
         if rk_c in row_lookup:
             sel_pc = str(c_item.get("selected_price_col") or (price_cols[0] if price_cols else ""))
@@ -2006,7 +2872,7 @@ def render_agreement_wo_section() -> None:
             f"""<div dir="ltr" style="direction:ltr; margin-top:26px; padding:7px 10px; border-radius:8px;
                 background:rgba(16,185,129,0.16); border:1.5px solid #10b981; color:#a7f3d0;
                 font-weight:800; text-align:center;">
-                Selected W.O items: {len(cart)}
+                Work Order Items: {len(cart)}
             </div>""",
             unsafe_allow_html=True,
         )
@@ -2029,9 +2895,173 @@ def render_agreement_wo_section() -> None:
         numeric_cols=numeric_cols,
         cart=cart,
         sheet_sig=sheet_sig,
+        draft=draft,
     )
     est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
     render_html_iframe(table_html, height=est_height, scrolling=False)
+
+    # ── 4b. Dedicated Target Table: Work Order Items (Directly Below Agreement Items Table) ──
+    woi_html = _build_work_order_items_table_html(cart)
+    woi_est_height = min(460, 155 + max(1, len(cart)) * 44)
+    render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
+
+    # ── 4c. Vertical Spacing & Cost Plus Items Section ──
+    st.markdown(
+        """<div style="height: 28px;"></div>
+        <hr style="border: none; border-top: 1.5px solid rgba(251, 146, 60, 0.35); margin: 0 0 18px 0;" />
+        <style>
+        div[data-testid="stTextInput"]:has(input[aria-label^="CP_DESC_"]) input {
+            unicode-bidi: plaintext !important;
+            direction: auto !important;
+        }
+        </style>""",
+        unsafe_allow_html=True,
+    )
+
+    def _set_cost_plus_count(val: int) -> None:
+        st.session_state["agr_cost_plus_count"] = max(0, int(val))
+
+    st.markdown(
+        """<div dir="ltr" style="direction:ltr; text-align:left; font-size:1.05rem; font-weight:900; color:#fb923c; margin:0 0 8px 0;">
+            ➕ Cost Plus Items
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    with st.container(border=True):
+        cp_top_c1, cp_top_c2, cp_top_c3 = st.columns([1.4, 1.5, 1.5], vertical_alignment="bottom")
+        with cp_top_c1:
+            cost_plus_count = int(
+                st.number_input(
+                    "Cost Plus Items",
+                    min_value=0,
+                    max_value=50,
+                    step=1,
+                    key="agr_cost_plus_count",
+                    help="Enter the number of Cost Plus items (0, 1, 2, 3...) to dynamically generate input rows below.",
+                )
+            )
+        with cp_top_c2:
+            st.markdown(
+                """<div dir="ltr" style="font-size:0.78rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">
+                    Quick Select Count:
+                </div>""",
+                unsafe_allow_html=True,
+            )
+            qb_cols = st.columns(4, gap="small")
+            for q_idx, q_val in enumerate((0, 1, 2, 3)):
+                with qb_cols[q_idx]:
+                    st.button(
+                        str(q_val),
+                        key=f"agr_cp_quick_{q_val}",
+                        type="primary" if cost_plus_count == q_val else "secondary",
+                        on_click=_set_cost_plus_count,
+                        args=(q_val,),
+                        **_BTN_STRETCH_KWARGS,
+                    )
+
+        cp_items_live: List[Dict[str, Any]] = []
+        cp_grand_total = 0.0
+
+        if cost_plus_count > 0:
+            st.markdown(
+                """<div dir="ltr" style="margin:12px 0 8px 0; padding:7px 10px; border-radius:8px;
+                    background:linear-gradient(135deg, rgba(234,88,12,0.28) 0%, rgba(2,132,199,0.24) 100%);
+                    border:1px solid rgba(251,146,60,0.45); display:grid;
+                    grid-template-columns: 0.45fr 3.2fr 0.9fr 1.05fr 1.25fr 1.15fr;
+                    gap:8px; align-items:center; text-align:center; font-size:0.78rem; font-weight:900;">
+                    <span style="color:#fb923c;">#</span>
+                    <span style="color:#00f5ff; text-align:left; padding-left:4px;">Item Description</span>
+                    <span style="color:#fb923c;">Unit</span>
+                    <span style="color:#fb923c;">Quantity</span>
+                    <span style="color:#fb923c;">Unit Cost / Rate</span>
+                    <span style="color:#4ade80;">Total (EGP)</span>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+
+            for cp_i in range(1, cost_plus_count + 1):
+                r_c1, r_c2, r_c3, r_c4, r_c5, r_c6 = st.columns(
+                    [0.45, 3.2, 0.9, 1.05, 1.25, 1.15],
+                    gap="small",
+                    vertical_alignment="center",
+                )
+                with r_c1:
+                    st.markdown(
+                        f"""<div style="text-align:center; font-weight:900; color:#fbbf24; font-size:0.88rem; padding-top:4px;">
+                            {cp_i}
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                with r_c2:
+                    cp_desc = st.text_input(
+                        f"CP_DESC_{cp_i}",
+                        key=f"agr_cp_desc_{cp_i}",
+                        label_visibility="collapsed",
+                        placeholder=f"Cost Plus Item #{cp_i} description (Arabic / English)...",
+                    )
+                with r_c3:
+                    cp_unit = st.text_input(
+                        f"CP_UNIT_{cp_i}",
+                        key=f"agr_cp_unit_{cp_i}",
+                        label_visibility="collapsed",
+                        placeholder="e.g. LS, M2",
+                    )
+                with r_c4:
+                    cp_qty = float(
+                        st.number_input(
+                            f"CP_QTY_{cp_i}",
+                            min_value=0.0,
+                            step=1.0,
+                            format="%.2f",
+                            key=f"agr_cp_qty_{cp_i}",
+                            label_visibility="collapsed",
+                        )
+                    )
+                with r_c5:
+                    cp_rate = float(
+                        st.number_input(
+                            f"CP_RATE_{cp_i}",
+                            min_value=0.0,
+                            step=10.0,
+                            format="%.2f",
+                            key=f"agr_cp_rate_{cp_i}",
+                            label_visibility="collapsed",
+                        )
+                    )
+                cp_row_total = round(cp_qty * cp_rate, 2)
+                cp_grand_total += cp_row_total
+                with r_c6:
+                    st.markdown(
+                        f"""<div dir="ltr" style="text-align:center; padding:7px 6px; border-radius:7px;
+                            background:rgba(16,185,129,0.14); border:1px solid rgba(52,211,153,0.45);
+                            color:#34d399; font-weight:900; font-size:0.86rem;">
+                            {cp_row_total:,.2f}
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                cp_items_live.append(
+                    {
+                        "index": cp_i,
+                        "Description": str(cp_desc or "").strip(),
+                        "Unit": str(cp_unit or "").strip(),
+                        "Quantity": round(cp_qty, 2),
+                        "Unit_Cost": round(cp_rate, 2),
+                        "Total": cp_row_total,
+                    }
+                )
+
+        st.session_state["agr_cost_plus_items"] = cp_items_live
+
+        with cp_top_c3:
+            st.markdown(
+                f"""<div dir="ltr" style="direction:ltr; padding:8px 12px; border-radius:8px;
+                    background:rgba(16,185,129,0.14); border:1.5px solid rgba(52,211,153,0.55);
+                    color:#a7f3d0; font-weight:800; font-size:0.85rem; text-align:center;">
+                    Cost Plus Total ({cost_plus_count} item{'s' if cost_plus_count != 1 else ''}): {cp_grand_total:,.2f} EGP
+                </div>""",
+                unsafe_allow_html=True,
+            )
 
     # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
     history = load_wo_history()
@@ -2226,7 +3256,7 @@ def render_agreement_wo_section() -> None:
             if isinstance(h, dict) and str(h.get("wo_number", "")).strip()
         }
         if not selected_list:
-            st.error("⚠️ Please select at least one item and enter a 'Req. Quantity' greater than zero before generating the Work Order.")
+            st.error("⚠️ Please add at least one item to 'Work Order Items' (select a rate type, enter a Quantity > 0, and click ✓ in the إضافة column) before generating the Work Order.")
         elif not wo_no_clean:
             st.error("⚠️ Please enter a valid Work Order No. (W.O No.).")
         elif wo_no_clean.lower() in existing_wo_nos:
