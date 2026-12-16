@@ -559,6 +559,8 @@ def _render_github_toolbar() -> None:
             "commit_url": res.commit_url,
             "changed_files": res.changed_files,
         }
+        if res.ok and res.status == "success":
+            st.session_state["gh_show_push_balloons"] = True
         st.rerun()
 
     if pull_clicked:
@@ -566,6 +568,9 @@ def _render_github_toolbar() -> None:
         st.session_state["show_github_update_modal"] = False
         st.session_state["github_update_available"] = False
         st.rerun()
+
+    if st.session_state.pop("gh_show_push_balloons", False):
+        st.balloons()
 
     feedback = st.session_state.get("gh_sync_feedback")
     if isinstance(feedback, dict) and feedback.get("title"):
