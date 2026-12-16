@@ -2526,7 +2526,6 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
 @st.dialog(
     "⚠️ تأكيد حذف البند",
     width="small",
-    position="center",
     dismissible=True,
     on_dismiss=_dismiss_delete_cost_plus_modal,
 )

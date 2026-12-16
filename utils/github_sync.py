@@ -1,8 +1,8 @@
 """
 utils/github_sync.py
 GitHub synchronization helpers for the Petromaint Agreement and Work Orders {CSA} Streamlit app.
-Provides one-click Push ("Update Git Hub"), Browse URL resolution ("تصفح Explore Git Hub"),
-and safe Pull ("Pull from Git Hub") with conflict protection.
+Provides one-click Push ("رفع إلى منصة GitHub"), Browse URL resolution ("تصفح Explore Git Hub"),
+and safe Pull ("السحب من منصة GitHub") with conflict protection.
 """
 
 from __future__ import annotations
@@ -298,7 +298,7 @@ def push_to_github(repo_dir: str) -> GitResult:
                     title="توجد تعديلات أحدث على GitHub",
                     message=(
                         "تم حفظ التعديلات محلياً، ولكن GitHub يحتوي على تعديلات أحدث. "
-                        "اضغط على **Pull from Git Hub** أولاً لدمجها، ثم اضغط **Update Git Hub** مرة أخرى."
+                        "اضغط على **السحب من منصة GitHub** أولاً لدمجها، ثم اضغط **رفع إلى منصة GitHub** مرة أخرى."
                     ),
                     details=err_txt,
                     changed_files=committed_files,
@@ -477,7 +477,7 @@ def pull_from_github(repo_dir: str) -> GitResult:
                     title="توجد تعديلات محلية غير مرفوعة",
                     message=(
                         "تعذر سحب التعديلات لأن لديك تعديلات محلية غير محفوظة في نفس الملفات. "
-                        "اضغط **Update Git Hub** لحفظ تعديلاتك أولاً أو تراجع عنها ثم أعد المحاولة."
+                        "اضغط **رفع إلى منصة GitHub** لحفظ تعديلاتك أولاً أو تراجع عنها ثم أعد المحاولة."
                     ),
                     details=err_txt,
                 )

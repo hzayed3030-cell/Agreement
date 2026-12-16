@@ -108,6 +108,9 @@ def _inject_global_styles() -> None:
             font-weight: 700 !important;
             border-radius: 10px !important;
             min-height: 40px !important;
+            padding: 0.35rem 0.75rem !important;
+            direction: rtl !important;
+            white-space: nowrap !important;
             box-shadow: 0 4px 14px rgba(16, 185, 129, 0.28) !important;
             transition: transform 0.12s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
         }
@@ -138,6 +141,9 @@ def _inject_global_styles() -> None:
             font-weight: 700 !important;
             border-radius: 10px !important;
             min-height: 40px !important;
+            padding: 0.35rem 0.75rem !important;
+            direction: rtl !important;
+            white-space: nowrap !important;
             box-shadow: 0 4px 14px rgba(2, 132, 199, 0.30) !important;
             transition: transform 0.12s ease, box-shadow 0.15s ease, filter 0.15s ease !important;
         }
@@ -145,6 +151,12 @@ def _inject_global_styles() -> None:
             filter: brightness(1.08) !important;
             transform: translateY(-1px) !important;
             box-shadow: 0 6px 18px rgba(56, 189, 248, 0.42) !important;
+        }
+        .st-key-gh_btn_push button p,
+        .st-key-gh_btn_pull button p {
+            direction: rtl !important;
+            unicode-bidi: plaintext !important;
+            white-space: nowrap !important;
         }
         .gh-status-pill {
             display: flex;
@@ -321,7 +333,7 @@ def _inject_global_styles() -> None:
 
 
 def _execute_pull_from_github() -> GitResult:
-    """Shared Pull from GitHub workflow used by both the toolbar button and startup update modal."""
+    """Shared 'السحب من منصة GitHub' workflow used by both the toolbar button and startup update modal."""
     with st.spinner("جارٍ سحب التعديلات من GitHub..."):
         res = pull_from_github(APP_DIR)
     st.session_state["gh_sync_feedback"] = {
@@ -427,7 +439,6 @@ def _render_no_updates_banner() -> None:
 @st.dialog(
     "🔔 تنبيه تحديث من GitHub",
     width="small",
-    position="center",
     dismissible=True,
     on_dismiss=_dismiss_github_update_modal,
 )
@@ -475,14 +486,14 @@ def _render_github_toolbar() -> None:
     explore_url = repo_info.get("remote_url") or "https://github.com"
 
     col_push, col_explore, col_pull, col_status = st.columns(
-        [1.15, 1.3, 1.15, 1.4],
+        [1.25, 1.25, 1.25, 1.25],
         gap="small",
         vertical_alignment="center",
     )
 
     with col_push:
         push_clicked = st.button(
-            "Update Git Hub",
+            "رفع إلى منصة GitHub",
             key="gh_btn_push",
             icon="⬆️",
             help="رفع فوري لجميع التعديلات إلى منصة GitHub (git add / commit / push)",
@@ -501,7 +512,7 @@ def _render_github_toolbar() -> None:
 
     with col_pull:
         pull_clicked = st.button(
-            "Pull from Git Hub",
+            "السحب من منصة GitHub",
             key="gh_btn_pull",
             icon="⬇️",
             help="سحب أحدث التعديلات من منصة GitHub إلى النسخة المحلية (git pull)",
