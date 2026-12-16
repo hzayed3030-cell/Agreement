@@ -36,11 +36,24 @@ class GitResult:
     changed_files: List[str] = field(default_factory=list)
 
 
-def _run_git(args: List[str], repo_dir: str, timeout: int = 45) -> subprocess.CompletedProcess[str]:
-    """Execute a git command non-interactively in repo_dir."""
+def _run_git(
+    args: List[str],
+    repo_dir: str,
+    timeout: int = 45,
+    allow_gcm_interactive: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Execute a git command in repo_dir.
+
+    When allow_gcm_interactive is True (used for explicit user-triggered push/pull),
+    Git Credential Manager is permitted to authenticate or refresh credentials via
+    Windows Credential Manager / browser OAuth instead of failing immediately.
+    """
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GCM_INTERACTIVE"] = "never"
+    if allow_gcm_interactive:
+        env.pop("GCM_INTERACTIVE", None)
+    else:
+        env["GCM_INTERACTIVE"] = "never"
 
     kwargs: Dict[str, Any] = {
         "cwd": repo_dir,
@@ -287,7 +300,12 @@ def push_to_github(repo_dir: str) -> GitResult:
             )
 
         # 3. Push to origin/<branch>
-        push_res = _run_git(["push", "origin", branch], repo_dir, timeout=60)
+        push_res = _run_git(
+            ["push", "origin", branch],
+            repo_dir,
+            timeout=90,
+            allow_gcm_interactive=True,
+        )
         if push_res.returncode != 0:
             err_txt = _sanitize_output(push_res.stderr or push_res.stdout)
             low = err_txt.lower()
@@ -418,7 +436,12 @@ def pull_from_github(repo_dir: str) -> GitResult:
 
     try:
         # 1. Fetch remote changes first
-        fetch_res = _run_git(["fetch", "origin", branch], repo_dir, timeout=45)
+        fetch_res = _run_git(
+            ["fetch", "origin", branch],
+            repo_dir,
+            timeout=45,
+            allow_gcm_interactive=True,
+        )
         if fetch_res.returncode != 0:
             return GitResult(
                 ok=False,
@@ -451,7 +474,12 @@ def pull_from_github(repo_dir: str) -> GitResult:
         _restore_derived_cache_files(repo_dir, incoming_files)
 
         # 4. Perform safe pull
-        pull_res = _run_git(["pull", "--no-edit", "origin", branch], repo_dir, timeout=60)
+        pull_res = _run_git(
+            ["pull", "--no-edit", "origin", branch],
+            repo_dir,
+            timeout=90,
+            allow_gcm_interactive=True,
+        )
         if pull_res.returncode != 0:
             err_txt = _sanitize_output(pull_res.stderr or pull_res.stdout)
             # Protect live app from conflict markers if a merge conflict started
