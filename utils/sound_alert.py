@@ -47,10 +47,12 @@ def play_warning_sound(force: bool = False) -> None:
 
     try:
         force_js = "true" if force else "false"
+        nonce_ns = time.time_ns()
         js_code = f"""
         <html>
         <head><meta charset="utf-8"></head>
         <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+        <!-- whistle-nonce:{nonce_ns} -->
         <script>
         (function() {{
             try {{

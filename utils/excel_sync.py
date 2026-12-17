@@ -862,16 +862,60 @@ def save_wo_history(history: List[Dict[str, Any]]) -> None:
 
 
 def suggest_next_wo_number(history: List[Dict[str, Any]]) -> str:
-    max_num = 0
-    for rec in history:
-        wo_no = str(rec.get("wo_number", ""))
-        m = re.search(r"(\d+)\s*$", wo_no)
-        if m:
-            try:
-                max_num = max(max_num, int(m.group(1)))
-            except ValueError:
-                pass
-    return f"WO-MP-{max_num + 1:03d}"
+    """
+    Suggest the next sequential Work Order number based on the last saved Work Order,
+    preserving its prefix and zero-padding width while guaranteeing uniqueness.
+    """
+    existing_lower = {
+        str(rec.get("wo_number", "")).strip().lower()
+        for rec in history
+        if isinstance(rec, dict) and str(rec.get("wo_number", "")).strip()
+    }
+
+    last_wo_no = ""
+    for rec in reversed(history):
+        if isinstance(rec, dict):
+            cand = str(rec.get("wo_number", "")).strip()
+            if cand:
+                last_wo_no = cand
+                break
+
+    if not last_wo_no:
+        return "WO-MP-001"
+
+    m_last = re.search(r"^(.*?)(\d+)\s*$", last_wo_no)
+    if m_last:
+        prefix = m_last.group(1)
+        digits_str = m_last.group(2)
+        pad_width = len(digits_str)
+        max_num = int(digits_str)
+
+        prefix_lower = prefix.lower()
+        for rec in history:
+            if not isinstance(rec, dict):
+                continue
+            wo_no = str(rec.get("wo_number", "")).strip()
+            m_rec = re.search(r"^(.*?)(\d+)\s*$", wo_no)
+            if m_rec and m_rec.group(1).lower() == prefix_lower:
+                try:
+                    max_num = max(max_num, int(m_rec.group(2)))
+                except ValueError:
+                    pass
+
+        next_num = max_num + 1
+        while True:
+            candidate = f"{prefix}{next_num:0{pad_width}d}"
+            if candidate.lower() not in existing_lower:
+                return candidate
+            next_num += 1
+
+    # Fallback when the last Work Order name has no trailing digits
+    next_suffix = 2
+    while True:
+        candidate = f"{last_wo_no}-{next_suffix}"
+        if candidate.lower() not in existing_lower:
+            return candidate
+        next_suffix += 1
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -891,17 +935,53 @@ def export_wo_to_excel(
     items_df: pd.DataFrame,
 ) -> bytes:
     """
-    Generate a professionally formatted Arabic RTL .xlsx Work Order file using openpyxl.
+    Generate a professionally formatted LTR .xlsx Work Order file using openpyxl,
+    with English LTR alignment for Work Description and auto-fitted column widths
+    and row heights so no text is ever clipped or hidden.
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    def _visual_len(text: str) -> float:
+        s = str(text or "")
+        total = 0.0
+        for ch in s:
+            if "\u0600" <= ch <= "\u06FF" or "\u0750" <= ch <= "\u077F":
+                total += 1.15
+            elif ch.isupper():
+                total += 1.08
+            else:
+                total += 1.0
+        return total
+
+    def _max_line_visual_len(text: str) -> float:
+        s = str(text or "")
+        if not s:
+            return 0.0
+        return max((_visual_len(part) for part in s.splitlines()), default=0.0)
+
+    def _estimate_wrapped_lines(text: str, col_width: float) -> int:
+        s = str(text or "")
+        if not s:
+            return 1
+        eff_w = max(8.0, float(col_width) - 3.0)
+        lines = 0
+        for part in (s.splitlines() or [""]):
+            vlen = _visual_len(part)
+            lines += max(1, int((vlen + eff_w - 0.01) // eff_w))
+        return max(1, lines)
+
     wb = Workbook()
     wb.properties.title = "Petromaint Agreement and Work Orders {CSA}"
     ws = wb.active
     ws.title = "Work Order"
-    ws.views.sheetView[0].rightToLeft = True
+    # Left-to-Right (LTR) page layout
+    ws.views.sheetView[0].rightToLeft = False
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
 
     navy_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
     sub_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
@@ -932,10 +1012,10 @@ def export_wo_to_excel(
     ws["A1"] = "Petromaint Agreement and Work Orders {CSA}"
     ws["A1"].font = title_font
     ws["A1"].fill = navy_fill
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
     ws.row_dimensions[1].height = 34
 
-    # Metadata Block (Rows 3+)
+    # Prepare Metadata Block (Rows 3+)
     meta_pairs = [
         ("رقم أمر الشغل (W.O No.):", _sanitize_excel_text(metadata.get("wo_number", "")),
          "تاريخ الإصدار (Issue Date):", _sanitize_excel_text(metadata.get("issue_date", ""))),
@@ -947,45 +1027,7 @@ def export_wo_to_excel(
         ("ملاحظات (Notes):", _sanitize_excel_text(metadata.get("notes", "") or "—"), "", ""),
     ]
 
-    for offset, (l1, v1, l2, v2) in enumerate(meta_pairs, start=3):
-        if l2:
-            ws.row_dimensions[offset].height = 24
-        else:
-            est_lines = max(1, v1.count("\n") + 1 + len(v1) // 85)
-            ws.row_dimensions[offset].height = max(24, min(96, 18 * est_lines + 8))
-        ws.cell(row=offset, column=1, value=l1).font = meta_lbl_font
-        ws.cell(row=offset, column=1).fill = meta_lbl_fill
-        ws.cell(row=offset, column=1).alignment = Alignment(horizontal="right", vertical="center")
-        ws.cell(row=offset, column=1).border = cell_border
-
-        if l2:
-            ws.merge_cells(start_row=offset, start_column=2, end_row=offset, end_column=5)
-            ws.cell(row=offset, column=2, value=v1).font = meta_val_font
-            ws.cell(row=offset, column=2).fill = meta_val_fill
-            ws.cell(row=offset, column=2).alignment = Alignment(horizontal="right", vertical="center", wrap_text=True)
-            for c_i in range(2, 6):
-                ws.cell(row=offset, column=c_i).border = cell_border
-
-            ws.cell(row=offset, column=6, value=l2).font = meta_lbl_font
-            ws.cell(row=offset, column=6).fill = meta_lbl_fill
-            ws.cell(row=offset, column=6).alignment = Alignment(horizontal="right", vertical="center")
-            ws.cell(row=offset, column=6).border = cell_border
-
-            ws.merge_cells(start_row=offset, start_column=7, end_row=offset, end_column=8)
-            ws.cell(row=offset, column=7, value=v2).font = meta_val_font
-            ws.cell(row=offset, column=7).fill = meta_val_fill
-            ws.cell(row=offset, column=7).alignment = Alignment(horizontal="center", vertical="center")
-            for c_i in range(7, 9):
-                ws.cell(row=offset, column=c_i).border = cell_border
-        else:
-            ws.merge_cells(start_row=offset, start_column=2, end_row=offset, end_column=8)
-            ws.cell(row=offset, column=2, value=v1).font = meta_val_font
-            ws.cell(row=offset, column=2).fill = meta_val_fill
-            ws.cell(row=offset, column=2).alignment = Alignment(horizontal="right", vertical="center", wrap_text=True)
-            for c_i in range(2, 9):
-                ws.cell(row=offset, column=c_i).border = cell_border
-
-    # Table Header
+    # Table Header definition
     hdr_row = 3 + len(meta_pairs) + 1
     headers = [
         "م",
@@ -997,17 +1039,30 @@ def export_wo_to_excel(
         "سعر الوحدة\n(Unit Price)",
         "الإجمالي\n(Total Price)",
     ]
-    ws.row_dimensions[hdr_row].height = 32
-    for col_idx, text in enumerate(headers, start=1):
-        cell = ws.cell(row=hdr_row, column=col_idx, value=text)
-        cell.font = hdr_font
-        cell.fill = sub_fill
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell.border = hdr_border
 
-    # Table Body
+    # Pre-compute dynamic column widths so NO text is clipped or hidden in any column
+    col_widths: Dict[int, float] = {
+        1: 10.0,
+        2: 20.0,
+        3: 54.0,
+        4: 14.0,
+        5: 20.0,
+        6: 18.0,
+        7: 18.0,
+        8: 22.0,
+    }
+
+    # Ensure column widths cover table headers
+    for col_idx, text in enumerate(headers, start=1):
+        needed = _max_line_visual_len(text) + 5.0
+        if col_idx == 3:
+            col_widths[col_idx] = max(col_widths[col_idx], min(68.0, needed))
+        else:
+            col_widths[col_idx] = max(col_widths[col_idx], needed)
+
+    # Pre-parse table rows to size columns before computing wrapped row heights
+    parsed_rows = []
     grand_total = 0.0
-    cur_row = hdr_row + 1
     for seq_idx, (_, r) in enumerate(items_df.iterrows(), start=1):
         qty = round(clean_float(r.get("W.O Qty", 0.0)), 2)
         u_price = round(clean_float(r.get("Unit_Price", 0.0)), 2)
@@ -1025,7 +1080,117 @@ def export_wo_to_excel(
             u_price,
             tot,
         ]
+        parsed_rows.append(vals)
+
+        for col_idx, val in enumerate(vals, start=1):
+            if col_idx in (6, 7, 8):
+                disp_str = f"{float(val):,.2f}"
+            else:
+                disp_str = str(val)
+            needed = _max_line_visual_len(disp_str) + 5.0
+            if col_idx == 3:
+                # Description wraps cleanly across lines; widen up to 68 chars for readability
+                col_widths[col_idx] = max(col_widths[col_idx], min(68.0, needed))
+            else:
+                col_widths[col_idx] = max(col_widths[col_idx], needed)
+
+    # Ensure Column 8 covers Grand Total & metadata v2 values without clipping
+    col_widths[8] = max(col_widths[8], _visual_len(f"{grand_total:,.2f}") + 6.0)
+    for l1, v1, l2, v2 in meta_pairs:
+        if l2:
+            col_widths[8] = max(col_widths[8], _max_line_visual_len(v2) + 5.0)
+        # Ensure merged A..B (cols 1+2) comfortably fits l1 without clipping
+        needed_l1 = _max_line_visual_len(l1) + 5.0
+        if (col_widths[1] + col_widths[2]) < needed_l1:
+            col_widths[2] += needed_l1 - (col_widths[1] + col_widths[2])
+        # Ensure merged F..G (cols 6+7) comfortably fits l2 without clipping
+        if l2:
+            needed_l2 = _max_line_visual_len(l2) + 5.0
+            if (col_widths[6] + col_widths[7]) < needed_l2:
+                extra = (needed_l2 - (col_widths[6] + col_widths[7])) / 2.0
+                col_widths[6] += extra
+                col_widths[7] += extra
+
+    # Write Metadata Block (Rows 3+) with merged label/value spans and dynamic row heights
+    lbl1_width = col_widths[1] + col_widths[2]
+    val1_short_width = col_widths[3] + col_widths[4] + col_widths[5]
+    lbl2_width = col_widths[6] + col_widths[7]
+    val2_width = col_widths[8]
+    val1_full_width = sum(col_widths[c] for c in range(3, 9))
+
+    for offset, (l1, v1, l2, v2) in enumerate(meta_pairs, start=3):
+        ws.merge_cells(start_row=offset, start_column=1, end_row=offset, end_column=2)
+        c_l1 = ws.cell(row=offset, column=1, value=l1)
+        c_l1.font = meta_lbl_font
+        c_l1.fill = meta_lbl_fill
+        c_l1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+        for c_i in (1, 2):
+            ws.cell(row=offset, column=c_i).border = cell_border
+            ws.cell(row=offset, column=c_i).fill = meta_lbl_fill
+
+        if l2:
+            ws.merge_cells(start_row=offset, start_column=3, end_row=offset, end_column=5)
+            c_v1 = ws.cell(row=offset, column=3, value=v1)
+            c_v1.font = meta_val_font
+            c_v1.fill = meta_val_fill
+            c_v1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+            for c_i in range(3, 6):
+                ws.cell(row=offset, column=c_i).border = cell_border
+                ws.cell(row=offset, column=c_i).fill = meta_val_fill
+
+            ws.merge_cells(start_row=offset, start_column=6, end_row=offset, end_column=7)
+            c_l2 = ws.cell(row=offset, column=6, value=l2)
+            c_l2.font = meta_lbl_font
+            c_l2.fill = meta_lbl_fill
+            c_l2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+            for c_i in (6, 7):
+                ws.cell(row=offset, column=c_i).border = cell_border
+                ws.cell(row=offset, column=c_i).fill = meta_lbl_fill
+
+            c_v2 = ws.cell(row=offset, column=8, value=v2)
+            c_v2.font = meta_val_font
+            c_v2.fill = meta_val_fill
+            c_v2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+            c_v2.border = cell_border
+
+            row_lines = max(
+                _estimate_wrapped_lines(l1, lbl1_width),
+                _estimate_wrapped_lines(v1, val1_short_width),
+                _estimate_wrapped_lines(l2, lbl2_width),
+                _estimate_wrapped_lines(v2, val2_width),
+            )
+            ws.row_dimensions[offset].height = max(26, row_lines * 18 + 10)
+        else:
+            # Full-width rows (Work Description & Notes): English LTR left-to-right alignment
+            ws.merge_cells(start_row=offset, start_column=3, end_row=offset, end_column=8)
+            c_v1 = ws.cell(row=offset, column=3, value=v1)
+            c_v1.font = meta_val_font
+            c_v1.fill = meta_val_fill
+            c_v1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+            for c_i in range(3, 9):
+                ws.cell(row=offset, column=c_i).border = cell_border
+                ws.cell(row=offset, column=c_i).fill = meta_val_fill
+
+            row_lines = max(
+                _estimate_wrapped_lines(l1, lbl1_width),
+                _estimate_wrapped_lines(v1, val1_full_width),
+            )
+            ws.row_dimensions[offset].height = max(26, row_lines * 18 + 12)
+
+    # Write Table Header
+    ws.row_dimensions[hdr_row].height = 36
+    for col_idx, text in enumerate(headers, start=1):
+        cell = ws.cell(row=hdr_row, column=col_idx, value=text)
+        cell.font = hdr_font
+        cell.fill = sub_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+        cell.border = hdr_border
+
+    # Write Table Body
+    cur_row = hdr_row + 1
+    for seq_idx, vals in enumerate(parsed_rows, start=1):
         is_even = (seq_idx % 2 == 0)
+        max_row_lines = 1
         for col_idx, val in enumerate(vals, start=1):
             cell = ws.cell(row=cur_row, column=col_idx, value=val)
             cell.font = body_font
@@ -1033,21 +1198,24 @@ def export_wo_to_excel(
             if is_even:
                 cell.fill = zebra_fill
             if col_idx == 3:
-                cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True)
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
             else:
-                cell.alignment = Alignment(horizontal="center", vertical="center")
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
             if col_idx in (6, 7, 8):
                 cell.number_format = "#,##0.00"
+                disp_str = f"{float(val):,.2f}"
+            else:
+                disp_str = str(val)
+            max_row_lines = max(max_row_lines, _estimate_wrapped_lines(disp_str, col_widths[col_idx]))
 
-        desc_len = len(str(vals[2]))
-        ws.row_dimensions[cur_row].height = max(24, min(90, 18 + (desc_len // 55) * 16))
+        ws.row_dimensions[cur_row].height = max(24, max_row_lines * 17 + 10)
         cur_row += 1
 
     # Grand Total Row
     ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=7)
     tot_lbl = ws.cell(row=cur_row, column=1, value="الإجمالي العام لقيمة أمر الشغل (Grand Total Cost — EGP)")
     tot_lbl.font = bold_font
-    tot_lbl.alignment = Alignment(horizontal="center", vertical="center")
+    tot_lbl.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
     for c_i in range(1, 8):
         ws.cell(row=cur_row, column=c_i).fill = total_fill
         ws.cell(row=cur_row, column=c_i).border = total_border
@@ -1055,10 +1223,10 @@ def export_wo_to_excel(
     tot_val = ws.cell(row=cur_row, column=8, value=round(grand_total, 2))
     tot_val.font = bold_font
     tot_val.fill = total_fill
-    tot_val.alignment = Alignment(horizontal="center", vertical="center")
+    tot_val.alignment = Alignment(horizontal="center", vertical="center", readingOrder=1)
     tot_val.number_format = "#,##0.00"
     tot_val.border = total_border
-    ws.row_dimensions[cur_row].height = 28
+    ws.row_dimensions[cur_row].height = 30
 
     # Signature Blocks
     sig_row = cur_row + 3
@@ -1067,30 +1235,29 @@ def export_wo_to_excel(
         (3, 5, "مدير المشروع\n(Project Manager)"),
         (6, 8, "المقاول / الشركة المنفذة\n(Contractor Approval)"),
     ]
-    ws.row_dimensions[sig_row].height = 34
-    ws.row_dimensions[sig_row + 1].height = 30
+    ws.row_dimensions[sig_row].height = 36
+    ws.row_dimensions[sig_row + 1].height = 32
     for c_start, c_end, title in sigs:
         ws.merge_cells(start_row=sig_row, start_column=c_start, end_row=sig_row, end_column=c_end)
         c_hdr = ws.cell(row=sig_row, column=c_start, value=title)
         c_hdr.font = sig_font
         c_hdr.fill = meta_lbl_fill
-        c_hdr.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c_hdr.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
 
         ws.merge_cells(start_row=sig_row + 1, start_column=c_start, end_row=sig_row + 1, end_column=c_end)
         c_box = ws.cell(row=sig_row + 1, column=c_start, value="الاسم / التوقيع: ___________________")
         c_box.font = body_font
         c_box.fill = sig_fill
-        c_box.alignment = Alignment(horizontal="center", vertical="center")
+        c_box.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
 
         for r_i in (sig_row, sig_row + 1):
             for c_i in range(c_start, c_end + 1):
                 ws.cell(row=r_i, column=c_i).border = cell_border
 
-    # Auto-fit Column Widths
-    col_widths = {1: 8, 2: 16, 3: 52, 4: 12, 5: 18, 6: 16, 7: 16, 8: 18}
-    for col_idx, min_w in col_widths.items():
+    # Apply Auto-fitted Column Widths
+    for col_idx, final_w in col_widths.items():
         letter = get_column_letter(col_idx)
-        ws.column_dimensions[letter].width = min_w
+        ws.column_dimensions[letter].width = round(final_w, 1)
 
     buf = io.BytesIO()
     wb.save(buf)

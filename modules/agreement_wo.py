@@ -21,6 +21,7 @@ import inspect
 import json
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -79,97 +80,115 @@ _DF_STRETCH_KWARGS: Dict[str, Any] = (
 # ═════════════════════════════════════════════════════════════════════════════
 
 def _detect_text_dir(text: str) -> str:
-    """Return 'rtl' if the first strong directional letter in text is Arabic, else 'ltr'."""
-    for ch in str(text or ""):
-        if ("\u0600" <= ch <= "\u06FF") or ("\u0750" <= ch <= "\u077F") or ("\u08A0" <= ch <= "\u08FF") or ("\uFB50" <= ch <= "\uFDFF") or ("\uFE70" <= ch <= "\uFEFF"):
-            return "rtl"
-        if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
-            return "ltr"
+    """Return 'rtl' if text is predominantly Arabic, else 'ltr' (strict whole-paragraph direction)."""
+    s = str(text or "")
+    ar_cnt = len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", s))
+    en_cnt = len(re.findall(r"[A-Za-z]", s))
+    if ar_cnt > 0 and ar_cnt >= en_cnt:
+        return "rtl"
     return "ltr"
 
 
 def _bind_work_desc_auto_bidi(current_value: str) -> None:
     """
-    Dynamically switch Work Description textarea direction between RTL (Arabic)
-    and LTR (English) in real time on every keystroke and after programmatic updates.
+    Strictly enforce whole-paragraph LTR (left-aligned, left cursor) for English
+    and RTL (right-aligned, right cursor) for Arabic in real time on every keystroke
+    and immediately after programmatic updates (e.g., applying an AI proposal).
     """
     init_dir = _detect_text_dir(current_value)
     init_align = "right" if init_dir == "rtl" else "left"
+    just_applied = bool(st.session_state.pop("_agr_wo_desc_just_applied", False))
+    sync_token = f"{init_dir}_{len(str(current_value or ''))}_{'1' if just_applied else '0'}"
+
     st.markdown(
         f"""
         <style>
-        .st-key-agr_wo_work_desc textarea {{
-            direction: {init_dir};
-            text-align: {init_align};
-            unicode-bidi: plaintext;
+        .st-key-agr_wo_work_desc textarea,
+        div[class*="st-key-agr_wo_work_desc"] textarea {{
+            direction: {init_dir} !important;
+            text-align: {init_align} !important;
+            unicode-bidi: isolate !important;
         }}
         </style>
         """,
         unsafe_allow_html=True,
     )
-    js_code = """<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
     <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- sync:{sync_token} -->
     <script>
-    (function() {
-      try {
+    (function() {{
+      try {{
         var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
-        var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/;
-        var EN_RE = /[A-Za-z]/;
+        var INIT_DIR = "{init_dir}";
+        var JUST_APPLIED = {"true" if just_applied else "false"};
+        var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/g;
+        var EN_RE = /[A-Za-z]/g;
 
-        function detectDir(val) {
+        function detectDir(val) {{
           var s = String(val || '');
-          for (var i = 0; i < s.length; i++) {
-            var ch = s.charAt(i);
-            if (AR_RE.test(ch)) return 'rtl';
-            if (EN_RE.test(ch)) return 'ltr';
-          }
+          var arMatches = s.match(AR_RE);
+          var enMatches = s.match(EN_RE);
+          var arCnt = arMatches ? arMatches.length : 0;
+          var enCnt = enMatches ? enMatches.length : 0;
+          if (arCnt > 0 && arCnt >= enCnt) return 'rtl';
           return 'ltr';
-        }
+        }}
 
-        function applyDir(ta) {
+        function applyDir(ta, forcedDir) {{
           if (!ta) return;
-          var d = detectDir(ta.value);
+          var d = forcedDir || detectDir(ta.value);
+          var align = (d === 'rtl') ? 'right' : 'left';
           ta.setAttribute('dir', d);
-          ta.style.direction = d;
-          ta.style.textAlign = (d === 'rtl') ? 'right' : 'left';
-          ta.style.unicodeBidi = 'plaintext';
-        }
+          ta.style.setProperty('direction', d, 'important');
+          ta.style.setProperty('text-align', align, 'important');
+          ta.style.setProperty('unicode-bidi', 'isolate', 'important');
+        }}
 
-        function findTextarea() {
+        function findTextarea() {{
           var ta = pDoc.querySelector('.st-key-agr_wo_work_desc textarea');
           if (ta) return ta;
           var all = pDoc.querySelectorAll('textarea');
-          for (var i = 0; i < all.length; i++) {
+          for (var i = 0; i < all.length; i++) {{
             var lbl = (all[i].getAttribute('aria-label') || '');
             if (lbl.indexOf('Work Description / Scope of Work') !== -1) return all[i];
-          }
+          }}
           return null;
-        }
+        }}
 
-        function attach() {
+        function attach() {{
           var ta = findTextarea();
           if (!ta) return false;
-          applyDir(ta);
-          if (ta.dataset.agrAutoBidiBound !== '1') {
+          applyDir(ta, JUST_APPLIED ? INIT_DIR : null);
+          if (JUST_APPLIED) {{
+            try {{
+              ta.focus({{ preventScroll: true }});
+              ta.setSelectionRange(0, 0);
+            }} catch (e) {{}}
+            setTimeout(function() {{
+              applyDir(ta, INIT_DIR);
+            }}, 80);
+          }}
+          if (ta.dataset.agrAutoBidiBound !== '1') {{
             ta.dataset.agrAutoBidiBound = '1';
-            var handler = function() { applyDir(ta); };
+            var handler = function() {{ applyDir(ta, null); }};
             ta.addEventListener('input', handler, true);
             ta.addEventListener('keyup', handler, true);
-            ta.addEventListener('paste', function() { setTimeout(handler, 0); }, true);
+            ta.addEventListener('paste', function() {{ setTimeout(handler, 0); }}, true);
             ta.addEventListener('change', handler, true);
-          }
+          }}
           return true;
-        }
+        }}
 
-        if (!attach()) {
+        if (!attach()) {{
           var tries = 0;
-          var timer = setInterval(function() {
+          var timer = setInterval(function() {{
             tries++;
             if (attach() || tries > 25) clearInterval(timer);
-          }, 120);
-        }
-      } catch (e) {}
-    })();
+          }}, 120);
+        }}
+      }} catch (e) {{}}
+    }})();
     </script></body></html>"""
     render_html_iframe(js_code, height=1, width=1, hidden=True)
 
@@ -539,6 +558,261 @@ def _render_upload_success_toast(filename: str, rows_count: int, sheet_name: str
     render_html_iframe(toast_html, height=1, hidden=True)
 
 
+def _render_wo_validation_error_modal(
+    missing_fields: List[str],
+    duplicate_wo: str = "",
+) -> None:
+    """Render a centered red warning modal in the parent viewport listing missing Work Order fields."""
+    fields_json = json.dumps(list(missing_fields or []), ensure_ascii=False)
+    dup_json = json.dumps(str(duplicate_wo or ""), ensure_ascii=False)
+    nonce_ns = time.time_ns()
+
+    modal_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-val-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var MODAL_ID = 'agr-wo-validation-err-modal';
+        var old = pDoc.getElementById(MODAL_ID);
+        if (old) old.remove();
+
+        var missingFields = {fields_json};
+        var dupWo = {dup_json};
+
+        var backdrop = pDoc.createElement('div');
+        backdrop.id = MODAL_ID;
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.62);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;';
+
+        var card = pDoc.createElement('div');
+        card.style.cssText = 'background:linear-gradient(145deg,#b91c1c 0%,#7f1d1d 100%);border:2.5px solid #f87171;border-radius:14px;max-width:560px;width:94%;color:#ffffff;box-shadow:0 22px 60px rgba(220,38,38,0.52),0 0 0 1px rgba(254,202,202,0.28);overflow:hidden;text-align:right;';
+
+        var hdr = pDoc.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(127,29,29,0.85);border-bottom:1.5px solid rgba(254,202,202,0.35);';
+        var title = pDoc.createElement('div');
+        title.style.cssText = 'font-size:16.5px;font-weight:900;color:#ffffff;letter-spacing:0.01em;';
+        title.textContent = '⚠️ تنبيه — بيانات ناقصة في أمر العمل (Work Order)';
+        var closeX = pDoc.createElement('button');
+        closeX.type = 'button';
+        closeX.textContent = '✕';
+        closeX.style.cssText = 'background:rgba(255,255,255,0.16);border:1.5px solid #fecaca;color:#ffffff;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;';
+        hdr.appendChild(title);
+        hdr.appendChild(closeX);
+
+        var body = pDoc.createElement('div');
+        body.style.cssText = 'padding:18px 22px;font-size:15.5px;line-height:1.65;color:#ffffff;max-height:70vh;overflow-y:auto;';
+
+        if (missingFields.length > 0) {{
+          var intro = pDoc.createElement('div');
+          intro.style.cssText = 'margin-bottom:12px;font-size:15.5px;font-weight:800;color:#ffffff;';
+          intro.textContent = 'يرجى استكمال الحقول والبنود التالية قبل إنشاء الـ Work Order:';
+          body.appendChild(intro);
+
+          var listWrap = pDoc.createElement('div');
+          listWrap.style.cssText = 'padding:12px 16px;border-radius:10px;background:rgba(0,0,0,0.25);border:1px solid rgba(254,202,202,0.35);';
+          var ul = pDoc.createElement('ul');
+          ul.style.cssText = 'margin:0;padding-right:20px;padding-left:6px;font-size:15.5px;font-weight:800;color:#ffffff;list-style-type:disc;';
+          missingFields.forEach(function(item) {{
+            var li = pDoc.createElement('li');
+            li.style.cssText = 'margin-bottom:6px;color:#ffffff;';
+            li.textContent = item;
+            ul.appendChild(li);
+          }});
+          listWrap.appendChild(ul);
+          body.appendChild(listWrap);
+        }}
+
+        if (dupWo) {{
+          var dupBox = pDoc.createElement('div');
+          dupBox.style.cssText = 'margin-top:' + (missingFields.length > 0 ? '12px' : '0px') + ';padding:11px 14px;border-radius:10px;background:rgba(0,0,0,0.3);border:1px solid rgba(254,202,202,0.45);font-size:15px;font-weight:800;color:#ffffff;';
+          dupBox.textContent = 'يوجد Work Order بنفس هذا الاسم ("' + dupWo + '")، برجاء تغيير الاسم واختيار اسم آخر.';
+          body.appendChild(dupBox);
+        }}
+
+        var footer = pDoc.createElement('div');
+        footer.style.cssText = 'padding:12px 20px;background:rgba(0,0,0,0.22);border-top:1px solid rgba(254,202,202,0.28);display:flex;justify-content:center;';
+        var okBtn = pDoc.createElement('button');
+        okBtn.type = 'button';
+        okBtn.textContent = 'OK / إغلاق';
+        okBtn.style.cssText = 'padding:9px 30px;border-radius:8px;border:1.5px solid #fecaca;background:#dc2626;color:#ffffff;font-size:15.5px;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.28);';
+        footer.appendChild(okBtn);
+
+        function closeModal() {{
+          try {{ pDoc.removeEventListener('keydown', onKey); }} catch(e) {{}}
+          try {{ backdrop.remove(); }} catch(e) {{}}
+        }}
+        function onKey(ev) {{
+          if (ev.key === 'Escape' || ev.key === 'Enter') closeModal();
+        }}
+
+        closeX.addEventListener('click', closeModal);
+        okBtn.addEventListener('click', closeModal);
+        backdrop.addEventListener('click', function(ev) {{ if (ev.target === backdrop) closeModal(); }});
+        pDoc.addEventListener('keydown', onKey);
+
+        card.appendChild(hdr);
+        card.appendChild(body);
+        card.appendChild(footer);
+        backdrop.appendChild(card);
+        pDoc.body.appendChild(backdrop);
+        setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 30);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(modal_html, height=1, hidden=True)
+
+
+def _render_wo_duplicate_error_modal(duplicate_wo: str) -> None:
+    """Render a centered green-background, white-text warning modal when a Work Order name/number already exists."""
+    dup_json = json.dumps(str(duplicate_wo or ""), ensure_ascii=False)
+    nonce_ns = time.time_ns()
+
+    modal_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-dup-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var MODAL_ID = 'agr-wo-duplicate-err-modal';
+        var old = pDoc.getElementById(MODAL_ID);
+        if (old) old.remove();
+
+        var dupWo = {dup_json};
+
+        var backdrop = pDoc.createElement('div');
+        backdrop.id = MODAL_ID;
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.62);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;';
+
+        var card = pDoc.createElement('div');
+        card.style.cssText = 'background:linear-gradient(145deg,#065f46 0%,#064e3b 100%);border:2.5px solid #10b981;border-radius:14px;max-width:540px;width:94%;color:#ffffff;box-shadow:0 22px 60px rgba(16,185,129,0.48),0 0 0 1px rgba(167,243,208,0.28);overflow:hidden;text-align:center;';
+
+        var hdr = pDoc.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(4,120,87,0.75);border-bottom:1.5px solid rgba(167,243,208,0.35);';
+        var title = pDoc.createElement('div');
+        title.style.cssText = 'font-size:16.5px;font-weight:900;color:#ffffff;letter-spacing:0.01em;';
+        title.textContent = '⚠️ تنبيه — اسم الـ Work Order موجود بالفعل';
+        var closeX = pDoc.createElement('button');
+        closeX.type = 'button';
+        closeX.textContent = '✕';
+        closeX.style.cssText = 'background:rgba(255,255,255,0.16);border:1.5px solid #a7f3d0;color:#ffffff;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;';
+        hdr.appendChild(title);
+        hdr.appendChild(closeX);
+
+        var body = pDoc.createElement('div');
+        body.style.cssText = 'padding:22px 24px;font-size:16px;line-height:1.7;color:#ffffff;';
+
+        var mainMsg = pDoc.createElement('div');
+        mainMsg.style.cssText = 'font-size:17px;font-weight:900;color:#ffffff;margin-bottom:12px;';
+        mainMsg.textContent = 'يوجد Work Order بنفس هذا الاسم، برجاء تغيير الاسم';
+        body.appendChild(mainMsg);
+
+        var subBox = pDoc.createElement('div');
+        subBox.style.cssText = 'padding:12px 16px;border-radius:10px;background:rgba(0,0,0,0.25);border:1px solid rgba(167,243,208,0.38);font-size:15.5px;font-weight:800;color:#ffffff;';
+        subBox.textContent = 'الاسم "' + dupWo + '" موجود بالفعل في الـ Work Orders المحفوظة — برجاء اختيار اسم آخر.';
+        body.appendChild(subBox);
+
+        var footer = pDoc.createElement('div');
+        footer.style.cssText = 'padding:12px 20px;background:rgba(0,0,0,0.22);border-top:1px solid rgba(167,243,208,0.28);display:flex;justify-content:center;';
+        var okBtn = pDoc.createElement('button');
+        okBtn.type = 'button';
+        okBtn.textContent = 'OK / إغلاق';
+        okBtn.style.cssText = 'padding:9px 30px;border-radius:8px;border:1.5px solid #a7f3d0;background:#059669;color:#ffffff;font-size:15.5px;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.28);';
+        footer.appendChild(okBtn);
+
+        function closeModal() {{
+          try {{ pDoc.removeEventListener('keydown', onKey); }} catch(e) {{}}
+          try {{ backdrop.remove(); }} catch(e) {{}}
+        }}
+        function onKey(ev) {{
+          if (ev.key === 'Escape' || ev.key === 'Enter') closeModal();
+        }}
+
+        closeX.addEventListener('click', closeModal);
+        okBtn.addEventListener('click', closeModal);
+        backdrop.addEventListener('click', function(ev) {{ if (ev.target === backdrop) closeModal(); }});
+        pDoc.addEventListener('keydown', onKey);
+
+        card.appendChild(hdr);
+        card.appendChild(body);
+        card.appendChild(footer);
+        backdrop.appendChild(card);
+        pDoc.body.appendChild(backdrop);
+        setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 30);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(modal_html, height=1, hidden=True)
+
+
+def _render_wo_save_success_toast(
+    wo_number: str,
+    project_site: str = "",
+    contractor: str = "",
+    items_count: int = 0,
+    grand_total: float = 0.0,
+    is_update: bool = False,
+) -> None:
+    """Render a centered green success message for 3 seconds after saving a Work Order."""
+    wo_no_json = json.dumps(str(wo_number or ""), ensure_ascii=False)
+    site_json = json.dumps(str(project_site or ""), ensure_ascii=False)
+    contractor_json = json.dumps(str(contractor or ""), ensure_ascii=False)
+    total_str_json = json.dumps(f"{float(grand_total or 0.0):,.2f}", ensure_ascii=False)
+    title_prefix_json = json.dumps(
+        "✅ تم تحديث وحفظ الـ Work Order رقم " if is_update else "✅ تم حفظ الـ Work Order رقم ",
+        ensure_ascii=False,
+    )
+    nonce_ns = time.time_ns()
+
+    toast_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-ok-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var TOAST_ID = 'agr-wo-save-ok-toast';
+        var old = pDoc.getElementById(TOAST_ID);
+        if (old) old.remove();
+
+        var woNo = {wo_no_json};
+        var siteName = {site_json};
+        var contractorName = {contractor_json};
+        var totalStr = {total_str_json};
+        var titlePrefix = {title_prefix_json};
+
+        var box = pDoc.createElement('div');
+        box.id = TOAST_ID;
+        box.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:999999;background:linear-gradient(145deg,#065f46 0%,#064e3b 100%);border:2.5px solid #10b981;border-radius:14px;padding:22px 32px;min-width:360px;max-width:580px;width:90%;text-align:center;color:#ffffff;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;box-shadow:0 22px 60px rgba(16,185,129,0.52),0 0 0 1px rgba(167,243,208,0.28);transition:opacity 0.35s ease;';
+
+        var title = pDoc.createElement('div');
+        title.style.cssText = 'font-size:18px;font-weight:900;color:#ffffff;margin-bottom:10px;line-height:1.45;';
+        title.textContent = titlePrefix + woNo + ' بنجاح';
+
+        var details = [];
+        if (siteName) details.push('المشروع / الموقع: ' + siteName);
+        if (contractorName) details.push('المقاول / الشركة: ' + contractorName);
+
+        box.appendChild(title);
+
+        if (details.length > 0) {{
+          var sub1 = pDoc.createElement('div');
+          sub1.style.cssText = 'font-size:15px;font-weight:700;color:#ecfdf5;margin-bottom:6px;line-height:1.5;';
+          sub1.textContent = details.join('  |  ');
+          box.appendChild(sub1);
+        }}
+
+        var sub2 = pDoc.createElement('div');
+        sub2.style.cssText = 'font-size:14.5px;font-weight:800;color:#a7f3d0;';
+        sub2.textContent = 'عدد البنود: {int(items_count)}  |  الإجمالي: ' + totalStr + ' EGP';
+        box.appendChild(sub2);
+
+        pDoc.body.appendChild(box);
+
+        setTimeout(function() {{
+          try {{
+            box.style.opacity = '0';
+            setTimeout(function() {{ try {{ box.remove(); }} catch(e) {{}} }}, 360);
+          }} catch(e) {{}}
+        }}, 3000);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(toast_html, height=1, hidden=True)
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Resizable Interactive LTR Agreement Items Table Builder
 # ═════════════════════════════════════════════════════════════════════════════
@@ -554,6 +828,7 @@ def _build_agreement_resizable_table_html(
     cart: Dict[str, Dict[str, Any]],
     sheet_sig: str,
     draft: Optional[Dict[str, Dict[str, Any]]] = None,
+    cart_ver: int = 0,
 ) -> str:
     """
     Build an LTR, English-only, non-sortable HTML table inside iframe with:
@@ -816,7 +1091,7 @@ def _build_agreement_resizable_table_html(
     col_storage_key = f"agr_col_widths_v4_{sheet_sig}_{n_cols}"
     row_storage_key = f"agr_row_heights_v2_{sheet_sig}"
 
-    return f"""<!DOCTYPE html>
+    return f"""<!DOCTYPE html><!-- agr-cart-ver:{int(cart_ver)} -->
 <html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8" />
@@ -2816,93 +3091,123 @@ def _dismiss_cost_plus_ai_modal() -> None:
 def _show_cost_plus_ai_dialog() -> None:
     """Floating modal displaying 3 distinctly themed proposal panels for a Cost Plus item."""
     row_idx = int(st.session_state.get("cp_ai_modal_row_idx") or 0)
-    mode = str(st.session_state.get("cp_ai_modal_mode") or "translate")
     proposals = st.session_state.get("cp_ai_modal_proposals") or []
     err_msg = str(st.session_state.get("cp_ai_modal_error") or "").strip()
 
-    hdr_txt = (
-        f"🌐 AI Engineering English Translation — Cost Plus Item #{row_idx}"
-        if mode == "translate"
-        else f"✨ AI Proofreading & Refinement (Auto Arabic / English) — Cost Plus Item #{row_idx}"
-    )
     st.markdown(
-        f"""<style>
-        /* Vibrant Glowing Outer Frame for Cost Plus AI Assistant Dialog */
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker),
-        div[role="dialog"][aria-modal="true"]:has(.cp-ai-dialog-marker) {{
-            background: linear-gradient(145deg, #2e1065 0%, #4c1d95 45%, #1e3a8a 100%) !important;
-            border: 4px solid #38bdf8 !important;
-            outline: 3px solid #facc15 !important;
+        """<style>
+        /* Luminous Frosted Pearl-Silver Outer Panel for Cost Plus AI Assistant Dialog (Matching Work Order AI Assistant Theme) */
+        [data-testid="stDialog"]:has(.cp-ai-dialog-marker) [role="dialog"],
+        [role="dialog"]:has(.cp-ai-dialog-marker),
+        [data-testid="stDialog"]:has(.cp-ai-dialog-marker) > div:has([role="dialog"]) {
+            background: linear-gradient(150deg, #f8fafc 0%, #e2e8f0 48%, #dbeafe 100%) !important;
+            background-color: #f1f5f9 !important;
+            border: 3.5px solid #f59e0b !important;
+            outline: 2.5px solid #38bdf8 !important;
             outline-offset: 2px !important;
             border-radius: 20px !important;
-            box-shadow: 0 0 36px rgba(56, 189, 248, 0.72), 0 0 18px rgba(250, 204, 21, 0.55), 0 28px 72px rgba(0, 0, 0, 0.80) !important;
-            color: #ffffff !important;
-        }}
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker) > div:first-child,
-        div[role="dialog"][aria-modal="true"]:has(.cp-ai-dialog-marker) > div:first-child {{
-            background: linear-gradient(90deg, rgba(56, 189, 248, 0.25) 0%, rgba(168, 85, 247, 0.30) 50%, rgba(250, 204, 21, 0.22) 100%) !important;
-            border-bottom: 2px solid rgba(56, 189, 248, 0.65) !important;
-            border-radius: 16px 16px 0 0 !important;
-        }}
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker) [data-testid="stDialogHeader"],
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker) h1,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker) h2,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker) h3 {{
-            color: #f5f3ff !important;
+            box-shadow: 0 0 38px rgba(245, 158, 11, 0.50), 0 0 22px rgba(56, 189, 248, 0.45), 0 28px 72px rgba(0, 0, 0, 0.80) !important;
+            color: #0f172a !important;
+        }
+        [data-testid="stDialog"]:has(.cp-ai-dialog-marker) [role="dialog"] > div {
+            background: transparent !important;
+        }
+        /* Collapse the hidden marker/style container so there is no extra blank gap under the title */
+        [role="dialog"]:has(.cp-ai-dialog-marker) [data-testid="stElementContainer"]:has(.cp-ai-dialog-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        /* Centered Vibrant Gold Title Bar inside Cost Plus AI Assistant Dialog */
+        [data-testid="stDialog"]:has(.cp-ai-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.cp-ai-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.cp-ai-dialog-marker) [data-testid="stDialogHeader"],
+        [role="dialog"]:has(.cp-ai-dialog-marker) header {
+            width: 100% !important;
+            display: flex !important;
+            justify-content: center !important;
+            align-items: center !important;
+            text-align: center !important;
+            background: linear-gradient(90deg, #0f172a 0%, #1e3a8a 50%, #0f172a 100%) !important;
+            border: 1.5px solid #f59e0b !important;
+            border-radius: 14px !important;
+            padding: 10px 44px 10px 18px !important;
+            margin-bottom: 14px !important;
+            color: #fde047 !important;
+            font-size: 1.32rem !important;
             font-weight: 900 !important;
-        }}
-        div[data-testid="stDialog"] div[role="dialog"]:has(.cp-ai-dialog-marker) button[aria-label="Close"] {{
-            color: #ede9fe !important;
-        }}
+            text-shadow: 0 2px 10px rgba(250, 204, 21, 0.45), 0 1px 3px rgba(0, 0, 0, 0.55) !important;
+        }
+        [role="dialog"]:has(.cp-ai-dialog-marker) [slot="title"] *,
+        [role="dialog"]:has(.cp-ai-dialog-marker) h1,
+        [role="dialog"]:has(.cp-ai-dialog-marker) h2,
+        [role="dialog"]:has(.cp-ai-dialog-marker) h3 {
+            color: #fde047 !important;
+            font-weight: 900 !important;
+            text-align: center !important;
+            justify-content: center !important;
+        }
+        [role="dialog"]:has(.cp-ai-dialog-marker) button[aria-label="Close"] {
+            color: #fde047 !important;
+            background: #0f172a !important;
+            border: 1.5px solid #f59e0b !important;
+            border-radius: 50% !important;
+        }
+        [role="dialog"]:has(.cp-ai-dialog-marker) button[aria-label="Close"]:hover {
+            background: #1e3a8a !important;
+            color: #ffffff !important;
+        }
         /* Proposal 1 Panel — Sapphire Cyan */
-        .st-key-cp_ai_prop_card_1 {{
+        .st-key-cp_ai_prop_card_1 {
             background: linear-gradient(150deg, rgba(12, 74, 110, 0.92) 0%, rgba(7, 89, 133, 0.86) 100%) !important;
             border: 2px solid #38bdf8 !important;
             border-radius: 14px !important;
             padding: 12px 14px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 12px !important;
             box-shadow: 0 8px 22px rgba(2, 132, 199, 0.32) !important;
-        }}
-        .st-key-cp_ai_prop_card_1 button {{
+        }
+        .st-key-cp_ai_prop_card_1 button {
             background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #bae6fd !important;
             font-weight: 900 !important;
             border-radius: 9px !important;
-        }}
+        }
         /* Proposal 2 Panel — Emerald Teal */
-        .st-key-cp_ai_prop_card_2 {{
+        .st-key-cp_ai_prop_card_2 {
             background: linear-gradient(150deg, rgba(6, 78, 59, 0.92) 0%, rgba(17, 94, 89, 0.86) 100%) !important;
             border: 2px solid #34d399 !important;
             border-radius: 14px !important;
             padding: 12px 14px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 12px !important;
             box-shadow: 0 8px 22px rgba(16, 185, 129, 0.30) !important;
-        }}
-        .st-key-cp_ai_prop_card_2 button {{
+        }
+        .st-key-cp_ai_prop_card_2 button {
             background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #a7f3d0 !important;
             font-weight: 900 !important;
             border-radius: 9px !important;
-        }}
+        }
         /* Proposal 3 Panel — Warm Plum / Copper Rose */
-        .st-key-cp_ai_prop_card_3 {{
+        .st-key-cp_ai_prop_card_3 {
             background: linear-gradient(150deg, rgba(112, 26, 117, 0.90) 0%, rgba(154, 52, 18, 0.84) 100%) !important;
             border: 2px solid #f472b6 !important;
             border-radius: 14px !important;
             padding: 12px 14px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 12px !important;
             box-shadow: 0 8px 22px rgba(219, 39, 119, 0.30) !important;
-        }}
-        .st-key-cp_ai_prop_card_3 button {{
+        }
+        .st-key-cp_ai_prop_card_3 button {
             background: linear-gradient(135deg, #db2777 0%, #ea580c 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #fbcfe8 !important;
             font-weight: 900 !important;
             border-radius: 9px !important;
-        }}
-        .cp-ai-prop-text {{
+        }
+        .cp-ai-prop-text {
             margin-top: 8px;
             padding: 10px 13px;
             border-radius: 9px;
@@ -2914,20 +3219,19 @@ def _show_cost_plus_ai_dialog() -> None:
             line-height: 1.6;
             white-space: pre-wrap;
             word-break: break-word;
-            unicode-bidi: plaintext;
-        }}
+            unicode-bidi: isolate;
+        }
         .st-key-cp_ai_close_btn button,
-        .st-key-cp_ai_close_empty_btn button {{
+        .st-key-cp_ai_close_empty_btn button {
             background: #0f172a !important;
             color: #f8fafc !important;
             border: 1.5px solid rgba(196, 181, 253, 0.65) !important;
             font-weight: 800 !important;
             border-radius: 10px !important;
             min-height: 40px !important;
-        }}
+        }
 </style>
-<div class="cp-ai-dialog-marker" style="display:none;"></div>
-<div dir="ltr" style="direction:ltr; text-align:center; font-size:1.02rem; font-weight:900; color:#ddd6fe; padding:6px 12px; margin-bottom:12px; border-radius:10px; background:rgba(15, 23, 42, 0.38); border:1px solid rgba(196, 181, 253, 0.35);">{html.escape(hdr_txt)}</div>""",
+<div class="cp-ai-dialog-marker" style="display:none;"></div>""",
         unsafe_allow_html=True,
     )
 
@@ -2997,21 +3301,15 @@ def _dismiss_wo_ai_modal() -> None:
 )
 def _show_wo_ai_dialog() -> None:
     """Floating modal displaying 3 distinctly themed proposal panels for Work Description / Scope of Work."""
-    mode = str(st.session_state.get("agr_wo_ai_mode") or "refine")
     proposals = st.session_state.get("agr_wo_ai_proposals") or []
     err_msg = str(st.session_state.get("agr_wo_ai_error") or "").strip()
 
-    hdr_txt = (
-        "🌐 AI Engineering English Translation — Work Description / Scope of Work"
-        if mode == "translate"
-        else "✨ AI Proofreading & Refinement (Auto Arabic / English) — Work Description / Scope of Work"
-    )
     st.markdown(
-        f"""<style>
+        """<style>
         /* Luminous Frosted Pearl-Silver Outer Panel for Work Order AI Assistant Dialog (High-Contrast Executive Theme) */
         [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [role="dialog"],
         [role="dialog"]:has(.wo-ai-dialog-marker),
-        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) > div:has([role="dialog"]) {{
+        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) > div:has([role="dialog"]) {
             background: linear-gradient(150deg, #f8fafc 0%, #e2e8f0 48%, #dbeafe 100%) !important;
             background-color: #f1f5f9 !important;
             border: 3.5px solid #f59e0b !important;
@@ -3020,15 +3318,23 @@ def _show_wo_ai_dialog() -> None:
             border-radius: 20px !important;
             box-shadow: 0 0 38px rgba(245, 158, 11, 0.50), 0 0 22px rgba(56, 189, 248, 0.45), 0 28px 72px rgba(0, 0, 0, 0.80) !important;
             color: #0f172a !important;
-        }}
-        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [role="dialog"] > div {{
+        }
+        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [role="dialog"] > div {
             background: transparent !important;
-        }}
+        }
+        /* Collapse the hidden marker/style container so there is no extra blank gap under the title */
+        [role="dialog"]:has(.wo-ai-dialog-marker) [data-testid="stElementContainer"]:has(.wo-ai-dialog-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
         /* Centered Vibrant Gold Title Bar inside Work Order AI Assistant Dialog */
         [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [slot="title"],
         [role="dialog"]:has(.wo-ai-dialog-marker) [slot="title"],
         [role="dialog"]:has(.wo-ai-dialog-marker) [data-testid="stDialogHeader"],
-        [role="dialog"]:has(.wo-ai-dialog-marker) header {{
+        [role="dialog"]:has(.wo-ai-dialog-marker) header {
             width: 100% !important;
             display: flex !important;
             justify-content: center !important;
@@ -3038,80 +3344,80 @@ def _show_wo_ai_dialog() -> None:
             border: 1.5px solid #f59e0b !important;
             border-radius: 14px !important;
             padding: 10px 44px 10px 18px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 14px !important;
             color: #fde047 !important;
             font-size: 1.32rem !important;
             font-weight: 900 !important;
             text-shadow: 0 2px 10px rgba(250, 204, 21, 0.45), 0 1px 3px rgba(0, 0, 0, 0.55) !important;
-        }}
+        }
         [role="dialog"]:has(.wo-ai-dialog-marker) [slot="title"] *,
         [role="dialog"]:has(.wo-ai-dialog-marker) h1,
         [role="dialog"]:has(.wo-ai-dialog-marker) h2,
-        [role="dialog"]:has(.wo-ai-dialog-marker) h3 {{
+        [role="dialog"]:has(.wo-ai-dialog-marker) h3 {
             color: #fde047 !important;
             font-weight: 900 !important;
             text-align: center !important;
             justify-content: center !important;
-        }}
-        [role="dialog"]:has(.wo-ai-dialog-marker) button[aria-label="Close"] {{
+        }
+        [role="dialog"]:has(.wo-ai-dialog-marker) button[aria-label="Close"] {
             color: #fde047 !important;
             background: #0f172a !important;
             border: 1.5px solid #f59e0b !important;
             border-radius: 50% !important;
-        }}
-        [role="dialog"]:has(.wo-ai-dialog-marker) button[aria-label="Close"]:hover {{
+        }
+        [role="dialog"]:has(.wo-ai-dialog-marker) button[aria-label="Close"]:hover {
             background: #1e3a8a !important;
             color: #ffffff !important;
-        }}
+        }
         /* Proposal 1 Panel — Sapphire Cyan */
-        .st-key-wo_ai_prop_card_1 {{
+        .st-key-wo_ai_prop_card_1 {
             background: linear-gradient(150deg, rgba(12, 74, 110, 0.92) 0%, rgba(7, 89, 133, 0.86) 100%) !important;
             border: 2px solid #38bdf8 !important;
             border-radius: 14px !important;
             padding: 12px 14px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 12px !important;
             box-shadow: 0 8px 22px rgba(2, 132, 199, 0.32) !important;
-        }}
-        .st-key-wo_ai_prop_card_1 button {{
+        }
+        .st-key-wo_ai_prop_card_1 button {
             background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #bae6fd !important;
             font-weight: 900 !important;
             border-radius: 9px !important;
-        }}
+        }
         /* Proposal 2 Panel — Emerald Teal */
-        .st-key-wo_ai_prop_card_2 {{
+        .st-key-wo_ai_prop_card_2 {
             background: linear-gradient(150deg, rgba(6, 78, 59, 0.92) 0%, rgba(17, 94, 89, 0.86) 100%) !important;
             border: 2px solid #34d399 !important;
             border-radius: 14px !important;
             padding: 12px 14px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 12px !important;
             box-shadow: 0 8px 22px rgba(16, 185, 129, 0.30) !important;
-        }}
-        .st-key-wo_ai_prop_card_2 button {{
+        }
+        .st-key-wo_ai_prop_card_2 button {
             background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #a7f3d0 !important;
             font-weight: 900 !important;
             border-radius: 9px !important;
-        }}
+        }
         /* Proposal 3 Panel — Warm Plum / Copper Rose */
-        .st-key-wo_ai_prop_card_3 {{
+        .st-key-wo_ai_prop_card_3 {
             background: linear-gradient(150deg, rgba(112, 26, 117, 0.90) 0%, rgba(154, 52, 18, 0.84) 100%) !important;
             border: 2px solid #f472b6 !important;
             border-radius: 14px !important;
             padding: 12px 14px !important;
-            margin-bottom: 10px !important;
+            margin-bottom: 12px !important;
             box-shadow: 0 8px 22px rgba(219, 39, 119, 0.30) !important;
-        }}
-        .st-key-wo_ai_prop_card_3 button {{
+        }
+        .st-key-wo_ai_prop_card_3 button {
             background: linear-gradient(135deg, #db2777 0%, #ea580c 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #fbcfe8 !important;
             font-weight: 900 !important;
             border-radius: 9px !important;
-        }}
-        .wo-ai-prop-text {{
+        }
+        .wo-ai-prop-text {
             margin-top: 8px;
             padding: 10px 13px;
             border-radius: 9px;
@@ -3123,20 +3429,19 @@ def _show_wo_ai_dialog() -> None:
             line-height: 1.6;
             white-space: pre-wrap;
             word-break: break-word;
-            unicode-bidi: plaintext;
-        }}
+            unicode-bidi: isolate;
+        }
         .st-key-wo_ai_close_btn button,
-        .st-key-wo_ai_close_empty_btn button {{
+        .st-key-wo_ai_close_empty_btn button {
             background: #0f172a !important;
             color: #f8fafc !important;
             border: 1.5px solid rgba(196, 181, 253, 0.65) !important;
             font-weight: 800 !important;
             border-radius: 10px !important;
             min-height: 40px !important;
-        }}
+        }
 </style>
-<div class="wo-ai-dialog-marker" style="display:none;"></div>
-<div dir="ltr" style="direction:ltr; text-align:center; font-size:1.02rem; font-weight:900; color:#fef08a; padding:8px 14px; margin-bottom:12px; border-radius:10px; background:linear-gradient(90deg, #1e1b4b 0%, #312e81 55%, #1e3a8a 100%); border:1.5px solid #818cf8; box-shadow:0 4px 12px rgba(30, 27, 75, 0.25);">{html.escape(hdr_txt)}</div>""",
+<div class="wo-ai-dialog-marker" style="display:none;"></div>""",
         unsafe_allow_html=True,
     )
 
@@ -3238,6 +3543,7 @@ def render_agreement_wo_section() -> None:
     _pending_wo_desc_upd = st.session_state.pop("_agr_pending_wo_desc_update", None)
     if _pending_wo_desc_upd is not None:
         st.session_state["agr_wo_work_desc"] = str(_pending_wo_desc_upd)
+        st.session_state["_agr_wo_desc_just_applied"] = True
 
     # Mount browser localStorage bridge (hydrate once on fresh session, write on mutations)
     mount_wo_local_storage_bridge()
@@ -3331,6 +3637,28 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_editing_number"] = ""
         st.session_state["agr_wo_number_input"] = suggest_next_wo_number(get_wo_history())
         st.session_state["agr_wo_success_msg"] = "🆕 Switched back to New Work Order mode."
+
+    if st.session_state.pop("_agr_pending_wo_reset_after_save", False):
+        # Clear Agreement Cart, Draft, Search, Filter & Pagination so Agreement Items returns to initial fresh state
+        st.session_state["agr_cart"] = {}
+        st.session_state["agr_draft"] = {}
+        st.session_state["agr_cart_sync_payload"] = ""
+        st.session_state["agr_search_query"] = ""
+        st.session_state["agr_section_filter"] = "Show all"
+        st.session_state["agr_page"] = 1
+        st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+        # Clear all Cost Plus rows & inputs
+        _execute_clear_all_cost_plus()
+        # Reset Work Order Generation Form inputs for a new Work Order
+        st.session_state["agr_wo_editing_id"] = ""
+        st.session_state["agr_wo_editing_number"] = ""
+        st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
+        st.session_state["agr_wo_project_site_input"] = ""
+        st.session_state["agr_wo_contractor_input"] = ""
+        st.session_state["agr_wo_duration_input"] = ""
+        st.session_state["agr_wo_work_desc"] = ""
+        st.session_state["agr_wo_ai_applied_notice"] = ""
+        _clear_wo_ai_proposals()
 
     if "agr_changelog" not in st.session_state:
         st.session_state["agr_changelog"] = pd.DataFrame()
@@ -3925,9 +4253,9 @@ def render_agreement_wo_section() -> None:
         c_srch, c_flt, c_cart_info = st.columns([2.4, 1.6, 1.0], gap="small")
 
         with c_srch:
+            st.session_state.setdefault("agr_search_query", "")
             st.text_input(
                 "🔎 Search (Item, Description, Unit...) and create W.O",
-                value="",
                 key="agr_search_query",
                 placeholder="e.g. C.009, plastering, brick, M2...",
             )
@@ -3964,6 +4292,7 @@ def render_agreement_wo_section() -> None:
             cart=cart,
             sheet_sig=sheet_sig,
             draft=draft,
+            cart_ver=int(st.session_state.get("agr_cart_ver", 0)),
         )
         est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
         render_html_iframe(table_html, height=est_height, scrolling=False)
@@ -4533,9 +4862,9 @@ def render_agreement_wo_section() -> None:
                     key="agr_wo_number_input",
                 )
             with f_r1_c2:
+                st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
                 issue_date = st.date_input(
                     "📅 Issue Date:",
-                    value=datetime.date.today(),
                     key="agr_wo_issue_date_input",
                 )
             with f_r1_c3:
@@ -4647,6 +4976,16 @@ def render_agreement_wo_section() -> None:
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
     if wo_success_msg:
         st.success(wo_success_msg)
+    _wo_ok_toast = st.session_state.pop("agr_wo_success_toast", None)
+    if isinstance(_wo_ok_toast, dict):
+        _render_wo_save_success_toast(
+            wo_number=str(_wo_ok_toast.get("wo_number", "")),
+            project_site=str(_wo_ok_toast.get("project_site", "")),
+            contractor=str(_wo_ok_toast.get("contractor", "")),
+            items_count=int(_wo_ok_toast.get("items_count", 0)),
+            grand_total=float(_wo_ok_toast.get("grand_total", 0.0)),
+            is_update=bool(_wo_ok_toast.get("is_update", False)),
+        )
 
     if submitted_wo_new or submitted_wo_update:
         selected_agr_pairs = [
@@ -4656,6 +4995,10 @@ def render_agreement_wo_section() -> None:
         ]
         selected_cp_list = _get_active_cost_plus_items(st.session_state.get("agr_cost_plus_items"))
         wo_no_clean = str(wo_number or "").strip()
+        issue_date_clean = str(issue_date).strip() if issue_date is not None else ""
+        project_site_clean = str(project_site or "").strip()
+        contractor_clean = str(contractor_name or "").strip()
+        work_desc_clean = str(work_description or "").strip()
         is_updating = bool(submitted_wo_update and _editing_wo_id)
 
         existing_wo_nos = {
@@ -4665,12 +5008,32 @@ def render_agreement_wo_section() -> None:
             and str(h.get("wo_number", "")).strip()
             and (not is_updating or str(h.get("id", "")).strip() != _editing_wo_id)
         }
+
+        missing_fields: List[str] = []
+        if not wo_no_clean:
+            missing_fields.append("Work Order Number (رقم أمر العمل)")
+        if not issue_date_clean:
+            missing_fields.append("Issue Date (تاريخ الإصدار)")
+        if not project_site_clean:
+            missing_fields.append("Project / Site (المشروع / الموقع)")
+        if not contractor_clean:
+            missing_fields.append("Contractor / Company Name (اسم المقاول / الشركة)")
+        if not work_desc_clean:
+            missing_fields.append("Work Description / Scope of Work (وصف الأعمال / نطاق العمل)")
         if not selected_agr_pairs and not selected_cp_list:
-            st.error("⚠️ Please add at least one item to 'Work Order Items' (from Agreement Items Table or Cost Plus Items) before generating the Work Order.")
-        elif not wo_no_clean:
-            st.error("⚠️ Please enter a valid Work Order No. (W.O No.).")
-        elif wo_no_clean.lower() in existing_wo_nos:
-            st.error(f"⚠️ Work Order No. '{wo_no_clean}' already exists in your saved Work Orders. Please use a unique W.O No.")
+            missing_fields.append("Work Order Items (بنود أمر العمل — يجب إضافة بند واحد على الأقل)")
+
+        duplicate_wo_no = wo_no_clean if (wo_no_clean and wo_no_clean.lower() in existing_wo_nos) else ""
+
+        if missing_fields:
+            play_warning_sound(force=True)
+            _render_wo_validation_error_modal(
+                missing_fields=missing_fields,
+                duplicate_wo=duplicate_wo_no,
+            )
+        elif duplicate_wo_no:
+            play_warning_sound(force=True)
+            _render_wo_duplicate_error_modal(duplicate_wo=duplicate_wo_no)
         else:
             summary_rows = []
             agr_total_sum = 0.0
@@ -4748,21 +5111,27 @@ def render_agreement_wo_section() -> None:
                         break
                 if not replaced:
                     history.append(wo_meta)
-                st.session_state["agr_wo_editing_number"] = wo_meta["wo_number"]
                 msg_done = f"✅ Work Order '{wo_meta['wo_number']}' updated and saved locally on your device!"
             else:
                 history.append(wo_meta)
-                st.session_state["agr_wo_editing_id"] = ""
-                st.session_state["agr_wo_editing_number"] = ""
-                st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
                 msg_done = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved locally on your device!"
 
             history = persist_wo_history(history)
             st.session_state["agr_last_wo"] = wo_meta
+            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
+            st.session_state["_agr_pending_wo_reset_after_save"] = True
 
             _clear_wo_ai_proposals()
             st.session_state["agr_wo_just_generated"] = True
             st.session_state["agr_wo_success_msg"] = msg_done
+            st.session_state["agr_wo_success_toast"] = {
+                "wo_number": wo_meta["wo_number"],
+                "project_site": wo_meta["project_site"],
+                "contractor": wo_meta["contractor"],
+                "items_count": wo_meta["items_count"],
+                "grand_total": wo_meta["grand_total"],
+                "is_update": is_updating,
+            }
             st.rerun()
 
     # ── 6. Output & Export Section ──
@@ -4793,11 +5162,11 @@ def render_agreement_wo_section() -> None:
                 _wd_dir = _detect_text_dir(_wd_raw)
                 _wd_align = "right" if _wd_dir == "rtl" else "left"
                 st.markdown(
-                    f"""<div dir="{_wd_dir}" style="direction:{_wd_dir}; text-align:{_wd_align}; unicode-bidi:plaintext; padding:8px 12px; margin:6px 0 10px 0;
+                    f"""<div style="padding:8px 12px; margin:6px 0 10px 0;
                         border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
                         color:#e2e8f0; font-size:0.9rem;">
                         <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📋 Work Description / Scope of Work:</strong></div>
-                        {html.escape(_wd_raw).replace(chr(10), "<br/>")}
+                        <div dir="{_wd_dir}" style="direction:{_wd_dir}; text-align:{_wd_align}; unicode-bidi:isolate;">{html.escape(_wd_raw).replace(chr(10), "<br/>")}</div>
                     </div>""",
                     unsafe_allow_html=True,
                 )
