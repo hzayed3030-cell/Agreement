@@ -286,10 +286,7 @@ def _build_three_engineering_proposals(base_en: str, mode: str) -> List[Dict[str
     has_plaster = any(k in low for k in ("plaster", "render", "spatter", "screed", "undercoat", "skim", "float"))
     has_concrete = any(k in low for k in ("concrete", "pouring", "casting", "slab", "column", "beam", "foundation", "footing", "rebar", "formwork"))
 
-    if re.match(r"^(supply|execute|carry out|perform|provide|install)\b", core_no_dot, flags=re.IGNORECASE):
-        p1 = f"{core_no_dot}, strictly in accordance with the project BOQ and approved specifications."
-    else:
-        p1 = f"Supply and execute {core_lower_start}, complete as per project BOQ and approved specifications."
+    p1 = core
 
     p2 = (
         f"The Contractor shall execute {core_lower_start} at the designated site area(s), "
@@ -328,13 +325,18 @@ def _build_three_engineering_proposals(base_en: str, mode: str) -> List[Dict[str
         f"to the satisfaction and approval of the Resident/Site Engineer."
     )
 
+    lbl1 = (
+        "Direct Proofread (Exact Match — No Additions)"
+        if mode == "refine"
+        else "Direct Translation (Exact Match — No Additions)"
+    )
     lbl3 = (
         "Detailed Technical (Surface Prep & Execution Specs)"
         if mode == "refine"
         else "Detailed Technical (Specs & Execution)"
     )
     return [
-        {"label": "Concise (BOQ / Contract Style)", "text": p1},
+        {"label": lbl1, "text": p1},
         {"label": "Standard Professional (Site Work Order)", "text": p2},
         {"label": lbl3, "text": p3},
     ]
@@ -524,6 +526,91 @@ def _keyless_translate_ar_to_en(src_text: str) -> Tuple[str, Optional[str]]:
     return translated, warning
 
 
+def _is_arabic_dominant(text: str) -> bool:
+    """Return True if the text is predominantly Arabic (more Arabic letters than Latin letters)."""
+    s = str(text or "")
+    ar_cnt = len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", s))
+    en_cnt = len(re.findall(r"[A-Za-z]", s))
+    return ar_cnt > 0 and ar_cnt >= en_cnt
+
+
+_AR_REFINEMENT_TYPOS: List[Tuple[str, str]] = _AR_TYPO_NORMALIZATION + [
+    (r"(?<!\w)(و?)اعمال\b", r"\1أعمال"),
+    (r"(?<!\w)(و?)اسمنتي\b", r"\1أسمنتي"),
+    (r"(?<!\w)(و?)(?:اسمنتيه|أسمنتيه)\b", r"\1أسمنتية"),
+    (r"(?<!\w)(و?)احمر\b", r"\1أحمر"),
+    (r"(?<!\w)(و?)مسلحه\b", r"\1مسلحة"),
+    (r"(?<!\w)(و?)عاديه\b", r"\1عادية"),
+    (r"(?<!\w)(و?)داخليه\b", r"\1داخلية"),
+    (r"(?<!\w)(و?)خارجيه\b", r"\1خارجية"),
+    (r"(?<!\w)(و?)اعتاب\b", r"\1أعتاب"),
+    (r"(?<!\w)(و?)اوتار\b", r"\1أوتار"),
+    (r"(?<!\w)(و?)طرطشه\b", r"\1طرطشة"),
+    (r"(?<!\w)(و?)محاره\b", r"\1محارة"),
+    (r"(?<!\w)(و?)(?:ضهاره|ظهاره)\b", r"\1ضهارة"),
+    (r"(?<!\w)(و?)بطانه\b", r"\1بطانة"),
+    (r"(?<!\w)(و?)معالجه\b", r"\1معالجة"),
+    (r"(?<!\w)(و?)مونه\b", r"\1مونة"),
+    (r"(?<!\w)(و?)توريد و تركيب\b", r"\1توريد وتركيب"),
+    (r"(?<!\w)(و?)تجهيز و تركيب\b", r"\1تجهيز وتركيب"),
+    (r"(?<!\w)(و?)فك و تركيب\b", r"\1فك وتركيب"),
+    (r"(?<!\w)(و?)(?:تكسير و ازاله|تكسير وازاله)\b", r"\1تكسير وإزالة"),
+    (r"(?<!\w)(و?)(?:ازاله|إزاله)\b", r"\1إزالة"),
+    (r"(?<!\w)(و?)مقاومه\b", r"\1مقاومة"),
+    (r"(?<!\w)(و?)طبقه\b", r"\1طبقة"),
+    (r"(?<!\w)(و?)خرسانيه\b", r"\1خرسانية"),
+    (r"(?<!\w)(و?)معدنيه\b", r"\1معدنية"),
+    (r"(?<!\w)(و?)كهربائيه\b", r"\1كهربائية"),
+    (r"(?<!\w)(و?)صحيه\b", r"\1صحية"),
+    (r"(?<!\w)(و?)صيانه\b", r"\1صيانة"),
+]
+
+
+def _keyless_proofread_ar(src_text: str) -> str:
+    """Zero-config Arabic civil engineering text cleaner and spelling normalizer."""
+    cleaned = re.sub(r"\s+", " ", str(src_text or "").strip())
+    for pat, repl in _AR_REFINEMENT_TYPOS:
+        cleaned = re.sub(pat, repl, cleaned)
+    cleaned = re.sub(r"\s+([،؛:.!؟])", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _build_three_arabic_engineering_proposals(base_ar: str) -> List[Dict[str, str]]:
+    """
+    Build 3 Arabic proposals:
+    - Proposal 1: Direct proofread matching ONLY the user's original text with zero added boilerplate.
+    - Proposals 2 & 3: Expanded professional site / technical Arabic proposals.
+    """
+    exact_ar = str(base_ar or "").strip()
+    core = exact_ar.rstrip(".،؛")
+    if not core:
+        return []
+
+    p1 = exact_ar
+
+    has_action_prefix = bool(
+        re.match(r"^(توريد|تنفيذ|أعمال|تركيب|فك|تكسير|إزالة|صب|بناء|دهان|صيانة|تجهيز|ترميم|عزل)\b", core)
+    )
+    std_body = core if has_action_prefix else f"تنفيذ أعمال {core}"
+    p2 = (
+        f"{std_body} بالموقع المحدد، شاملة كافة المهمات والعمالة اللازمة "
+        f"ووفقاً للمواصفات الفنية وتعليمات مهندس الإشراف."
+    )
+
+    p3 = (
+        f"{std_body} بالكامل طبقاً للمواصفات القياسية وأصول الصناعة، "
+        f"شاملة تجهيز ونظافة السطح وضبط الاستقامة والوزنات ومعالجة الأعمال "
+        f"ونهو البند على أكمل وجه للاستلام الفني من جهة الإشراف."
+    )
+
+    return [
+        {"label": "تصحيح مباشر (مطابق للنص بدون زيادة)", "text": p1},
+        {"label": "قياسي احترافي (أمر شغل موقع)", "text": p2},
+        {"label": "فني تفصيلي (المواصفات وأصول الصناعة)", "text": p3},
+    ]
+
+
 def _keyless_proofread_en(src_text: str) -> str:
     """
     Zero-config English proofreader:
@@ -576,6 +663,10 @@ def call_wo_ai_assistant(
     if not src_text:
         return [], "Please enter text in the Work Description / Scope of Work field first."
 
+    if mode == "translate" and not _ARABIC_CHAR_RE.search(src_text):
+        return [], None
+
+    is_ar_input = _is_arabic_dominant(src_text)
     resolved_key = str(api_key or "").strip() or get_gemini_api_key()
     fallback_warning: Optional[str] = None
     if resolved_key:
@@ -599,18 +690,32 @@ def call_wo_ai_assistant(
                 "Preserve all dimensions, floor/zone references, quantities, and technical intent without inventing numbers.\n"
                 "CRITICAL: Every single Arabic word MUST be translated into English; output 100% English with ZERO Arabic characters remaining.\n"
                 "Return ONLY valid JSON matching the schema with 3 proposals labeled:\n"
-                "1. 'Concise (BOQ / Contract Style)'\n"
-                "2. 'Standard Professional (Site Work Order)'\n"
-                "3. 'Detailed Technical (Specs & Execution)'"
+                "1. 'Direct Translation (Exact Match — No Additions)' — STRICT, faithful English translation of ONLY what the user wrote. Do NOT add extra boilerplate, specs, or words not present in the original text.\n"
+                "2. 'Standard Professional (Site Work Order)' — polished site work order wording.\n"
+                "3. 'Detailed Technical (Specs & Execution)' — expanded technical engineering scope."
             )
             user_prompt = f"Translate this Arabic Masonry & Plastering Work Description into 3 professional English proposals:\n\n{src_text}"
+        elif is_ar_input:
+            system_prompt = (
+                "You are a senior Civil & Structural Site Engineer and Arabic technical editor specializing in "
+                "Construction, Masonry, Plastering, BOQ, Contracts, and Site Work Orders. "
+                "Proofread and refine the user's Arabic text for spelling, grammar, and professional engineering Arabic wording, "
+                "and produce EXACTLY 3 improved professional engineering proposals strictly in Arabic:\n"
+                "1. 'تصحيح مباشر (مطابق للنص بدون زيادة)' — تصحيح إملائي ونحوي مباشر لما كتبه المستخدم فقط دون إضافة أي عبارات أو تفاصيل جديدة من خارج النص.\n"
+                "2. 'قياسي احترافي (أمر شغل موقع)' — صياغة واضحة وعملية لأوامر الشغل بالموقع.\n"
+                "3. 'فني تفصيلي (المواصفات وأصول الصناعة)' — صياغة فنية متكاملة تراعي أصول الصناعة وجودة التنفيذ والاستلام.\n"
+                "CRITICAL: Output 100% professional Arabic matching the input language. "
+                "Preserve all original quantities, dimensions, locations, and technical facts without fabricating new measurements.\n"
+                "Return ONLY valid JSON matching the schema."
+            )
+            user_prompt = f"صحّح وأعد صياغة هذا الوصف الهندسي باللغة العربية في 3 مقترحات احترافية:\n\n{src_text}"
         else:
             system_prompt = (
                 "You are a senior Civil & Structural Site Engineer and technical editor specializing in "
                 "Masonry & Plastering Works (BOQ, Contracts, and Site Work Orders). "
                 "Proofread the user's English work description for spelling, grammar, technical terminology, "
                 "and paragraph clarity, and produce EXACTLY 3 improved professional engineering proposals:\n"
-                "1. 'Concise (BOQ / Contract Style)' — sharp, contract-ready BOQ wording.\n"
+                "1. 'Direct Proofread (Exact Match — No Additions)' — STRICT spelling, grammar, and clarity correction of ONLY what the user wrote without adding extra phrases or boilerplate.\n"
                 "2. 'Standard Professional (Site Work Order)' — clear, practical site instruction wording.\n"
                 "3. 'Detailed Technical (Surface Prep & Execution Specs)' — comprehensive engineering scope "
                 "incorporating appropriate surface preparation, alignment/plumbness, and execution quality specs "
@@ -695,7 +800,11 @@ def call_wo_ai_assistant(
         base_en, trans_warn = _keyless_translate_ar_to_en(src_text)
         if trans_warn and not fallback_warning:
             fallback_warning = trans_warn
-    else:
-        base_en = _keyless_proofread_en(src_text)
+        return _build_three_engineering_proposals(base_en, mode=mode), fallback_warning
 
+    if is_ar_input:
+        base_ar = _keyless_proofread_ar(src_text)
+        return _build_three_arabic_engineering_proposals(base_ar), fallback_warning
+
+    base_en = _keyless_proofread_en(src_text)
     return _build_three_engineering_proposals(base_en, mode=mode), fallback_warning

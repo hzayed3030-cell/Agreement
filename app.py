@@ -62,7 +62,7 @@ def _inject_global_styles() -> None:
             padding-bottom: 2rem;
             max-width: 1500px;
         }
-        /* Keep Streamlit Native Header, Developer Toolbar & Rerun / Always Rerun Controls Visible & Elevated */
+        /* Keep Streamlit Header & Toolbar Clean, Hide Native Top-Right Rerun Corner Flash (Use Centered Overlay Only) */
         header[data-testid="stHeader"] {
             visibility: visible !important;
             opacity: 1 !important;
@@ -72,14 +72,18 @@ def _inject_global_styles() -> None:
             border-bottom: 1px solid rgba(148, 163, 184, 0.22) !important;
             overflow: visible !important;
         }
-        [data-testid="stToolbar"],
-        [data-testid="stStatusWidget"] {
+        [data-testid="stToolbar"] {
             visibility: visible !important;
             opacity: 1 !important;
             z-index: 1000000 !important;
             overflow: visible !important;
         }
-        [data-testid="stStatusWidget"] button,
+        [data-testid="stStatusWidget"] {
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
         [data-testid="stToolbar"] button[kind="header"],
         [data-testid="stToolbar"] button[kind="headerNoPadding"] {
             visibility: visible !important;
@@ -87,18 +91,6 @@ def _inject_global_styles() -> None:
             font-weight: 800 !important;
             border-radius: 8px !important;
             transition: transform 0.12s ease, filter 0.15s ease, box-shadow 0.15s ease !important;
-        }
-        [data-testid="stStatusWidget"] button {
-            background: linear-gradient(135deg, #ea580c 0%, #f97316 100%) !important;
-            color: #ffffff !important;
-            border: 1.5px solid #fdba74 !important;
-            padding: 4px 12px !important;
-            box-shadow: 0 3px 10px rgba(234, 88, 12, 0.45) !important;
-        }
-        [data-testid="stStatusWidget"] button:hover {
-            filter: brightness(1.12) !important;
-            transform: translateY(-1px) !important;
-            box-shadow: 0 5px 14px rgba(249, 115, 22, 0.60) !important;
         }
         /* Top GitHub Action Bar Buttons */
         .st-key-gh_btn_push button {
@@ -195,25 +187,27 @@ def _inject_global_styles() -> None:
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(234, 88, 12, 0.22) 100%);
             border: 1.5px solid rgba(251, 146, 60, 0.55);
             border-radius: 12px;
-            padding: 14px 20px;
+            padding: 16px 20px;
             margin-top: 0;
             margin-bottom: 12px;
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
             direction: ltr;
-            text-align: left;
+            text-align: center;
         }
         .agr-app-header h1 {
             margin: 0;
-            font-size: 1.45rem;
+            font-size: 1.85rem;
             font-weight: 900;
             color: #fb923c;
-            letter-spacing: 0.01em;
+            letter-spacing: 0.015em;
+            text-align: center;
         }
         .agr-app-header p {
-            margin: 4px 0 0 0;
-            font-size: 0.88rem;
+            margin: 6px 0 0 0;
+            font-size: 0.92rem;
             font-weight: 600;
             color: #cbd5e1;
+            text-align: center;
         }
         /* Centered Red GitHub Startup Update Modal */
         div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) {
@@ -260,70 +254,113 @@ def _inject_global_styles() -> None:
             background: rgba(15, 23, 42, 0.96) !important;
             border-color: #ffffff !important;
         }
-        /* In-App Live Code-Change Watcher Bar (Rerun & Auto Rerun) */
+        /* Floating Temporary Live Code-Change Overlay (Centered on Screen — Rerun & Always Rerun) */
+        .st-key-live_code_watcher_bar {
+            position: fixed !important;
+            top: 50% !important;
+            left: 50% !important;
+            transform: translate(-50%, -50%) !important;
+            z-index: 2147483647 !important;
+            width: min(560px, calc(100vw - 32px)) !important;
+            background: linear-gradient(145deg, rgba(15, 23, 42, 0.98) 0%, rgba(124, 45, 18, 0.97) 55%, rgba(153, 27, 27, 0.97) 100%) !important;
+            border: 2.5px solid #fb923c !important;
+            border-radius: 18px !important;
+            padding: 20px 24px 18px 24px !important;
+            margin: 0 !important;
+            box-shadow: 0 24px 68px rgba(0, 0, 0, 0.78), 0 0 0 4px rgba(251, 146, 60, 0.25) !important;
+            backdrop-filter: blur(14px) !important;
+        }
         .code-watch-banner {
-            background: linear-gradient(135deg, rgba(234, 88, 12, 0.24) 0%, rgba(185, 28, 28, 0.28) 100%);
-            border: 2px solid #fb923c;
-            border-radius: 12px;
-            padding: 10px 16px;
-            margin-bottom: 6px;
-            color: #fff7ed;
-            font-size: 0.96rem;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            gap: 8px;
+            margin-bottom: 14px;
+            color: #ffffff;
+            font-size: 1.15rem;
+            font-weight: 900;
+            line-height: 1.5;
+            text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+        }
+        .code-watch-file-tag {
+            display: inline-block;
+            padding: 3px 12px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.85);
+            border: 1.5px solid rgba(253, 186, 116, 0.65);
+            color: #fed7aa;
+            font-family: Consolas, monospace;
+            font-size: 0.86rem;
             font-weight: 800;
-            box-shadow: 0 8px 24px rgba(234, 88, 12, 0.30);
         }
         .st-key-live_code_rerun_btn button {
             background: linear-gradient(135deg, #ea580c 0%, #f97316 100%) !important;
             color: #ffffff !important;
-            border: 1.5px solid #fdba74 !important;
+            border: 2px solid #fdba74 !important;
             font-weight: 900 !important;
-            font-size: 0.94rem !important;
-            border-radius: 9px !important;
-            min-height: 40px !important;
-            box-shadow: 0 4px 14px rgba(234, 88, 12, 0.42) !important;
+            font-size: 1.08rem !important;
+            letter-spacing: 0.01em !important;
+            border-radius: 11px !important;
+            min-height: 48px !important;
+            box-shadow: 0 6px 18px rgba(234, 88, 12, 0.50) !important;
         }
         .st-key-live_code_rerun_btn button:hover {
-            filter: brightness(1.10) !important;
+            filter: brightness(1.12) !important;
             transform: translateY(-1px) !important;
         }
         .st-key-live_code_auto_btn button {
             background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
             color: #ffffff !important;
-            border: 1.5px solid #86efac !important;
+            border: 2px solid #86efac !important;
             font-weight: 900 !important;
-            font-size: 0.94rem !important;
-            border-radius: 9px !important;
-            min-height: 40px !important;
-            box-shadow: 0 4px 14px rgba(22, 163, 74, 0.42) !important;
+            font-size: 1.08rem !important;
+            letter-spacing: 0.01em !important;
+            border-radius: 11px !important;
+            min-height: 48px !important;
+            box-shadow: 0 6px 18px rgba(22, 163, 74, 0.50) !important;
         }
         .st-key-live_code_auto_btn button:hover {
-            filter: brightness(1.10) !important;
+            filter: brightness(1.12) !important;
             transform: translateY(-1px) !important;
+        }
+        .st-key-live_code_auto_pill {
+            position: fixed !important;
+            bottom: 14px !important;
+            right: 18px !important;
+            z-index: 2147483640 !important;
+            width: 215px !important;
+            background: rgba(15, 23, 42, 0.92) !important;
+            border: 1.5px solid rgba(74, 222, 128, 0.65) !important;
+            border-radius: 999px !important;
+            padding: 4px 10px !important;
+            margin: 0 !important;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+            backdrop-filter: blur(8px) !important;
         }
         .auto-rerun-status-badge {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            padding: 5px 12px;
-            border-radius: 999px;
-            background: rgba(22, 163, 74, 0.18);
-            border: 1.5px solid rgba(74, 222, 128, 0.65);
+            gap: 6px;
             color: #86efac;
-            font-size: 0.80rem;
+            font-size: 0.78rem;
             font-weight: 800;
+            white-space: nowrap;
+            padding-top: 3px;
         }
         .st-key-live_code_auto_off_btn button {
             background: rgba(30, 41, 59, 0.85) !important;
             color: #fca5a5 !important;
             border: 1px solid rgba(248, 113, 113, 0.55) !important;
             font-weight: 800 !important;
-            font-size: 0.78rem !important;
+            font-size: 0.74rem !important;
             border-radius: 999px !important;
-            min-height: 30px !important;
-            padding: 0 10px !important;
+            min-height: 26px !important;
+            padding: 0 8px !important;
         }
         .st-key-live_code_auto_off_btn button:hover {
-            background: rgba(220, 38, 38, 0.35) !important;
+            background: rgba(220, 38, 38, 0.40) !important;
             color: #ffffff !important;
         }
         </style>
@@ -356,6 +393,8 @@ def _execute_pull_from_github() -> GitResult:
             "agr_wo_number_input",
         ):
             st.session_state.pop(_k, None)
+        st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+        _evict_local_project_modules()
     return res
 
 
@@ -612,9 +651,10 @@ _WATCH_IGNORE_DIRS = {"venv", ".venv", "__pycache__", ".git", "data", "node_modu
 _WATCH_EXTENSIONS = {".py", ".css", ".toml", ".html", ".js", ".json"}
 
 
-def _get_project_code_mtime(base_dir: str) -> float:
-    """Return the latest modification timestamp across project source/config files."""
+def _get_project_code_snapshot(base_dir: str) -> tuple[float, str]:
+    """Return (latest_mtime, relative_filepath) across project source/config files."""
     latest = 0.0
+    latest_rel = ""
     try:
         for root, dirs, files in os.walk(base_dir):
             dirs[:] = [d for d in dirs if d not in _WATCH_IGNORE_DIRS]
@@ -627,55 +667,105 @@ def _get_project_code_mtime(base_dir: str) -> float:
                     mt = os.path.getmtime(fpath)
                     if mt > latest:
                         latest = mt
+                        latest_rel = os.path.relpath(fpath, base_dir).replace("\\", "/")
                 except OSError:
                     continue
     except Exception:
         pass
+    return latest, latest_rel
+
+
+def _get_project_code_mtime(base_dir: str) -> float:
+    """Return the latest modification timestamp across project source/config files."""
+    latest, _ = _get_project_code_snapshot(base_dir)
     return latest
+
+
+def _evict_local_project_modules() -> None:
+    """
+    Evict imported local project submodules (under APP_DIR) from sys.modules so that
+    an immediate st.rerun(scope='app') always loads freshly saved code without racing
+    Streamlit's background file watcher. Never touches st.session_state.
+    """
+    app_root = os.path.normcase(os.path.realpath(APP_DIR))
+    app_entry = os.path.normcase(os.path.realpath(os.path.abspath(__file__)))
+    venv_prefixes = (
+        os.path.normcase(os.path.join(app_root, "venv")) + os.sep,
+        os.path.normcase(os.path.join(app_root, ".venv")) + os.sep,
+    )
+    to_evict = []
+    for mod_name, mod in list(sys.modules.items()):
+        if mod_name in ("__main__", "app") or mod is None:
+            continue
+        mod_file = getattr(mod, "__file__", None)
+        if not mod_file:
+            continue
+        try:
+            norm_file = os.path.normcase(os.path.realpath(mod_file))
+        except OSError:
+            continue
+        if norm_file == app_entry:
+            continue
+        if norm_file.startswith(app_root + os.sep) and not norm_file.startswith(venv_prefixes):
+            to_evict.append(mod_name)
+    for mod_name in to_evict:
+        sys.modules.pop(mod_name, None)
 
 
 @st.fragment(run_every="2s")
 def _render_live_code_watcher() -> None:
     """
-    Periodic non-blocking watcher that detects disk modifications to project files
-    and surfaces prominent on-screen 'Rerun' and 'Auto Rerun' buttons (or reloads automatically).
+    Periodic non-blocking disk watcher that pops up a temporary floating overlay
+    ('Rerun' & 'Auto Rerun') ONLY when project files change on disk (zero permanent UI footprint).
     """
     loaded_mtime = float(st.session_state.get("loaded_code_mtime", 0.0))
-    current_mtime = _get_project_code_mtime(APP_DIR)
+    current_mtime, latest_file = _get_project_code_snapshot(APP_DIR)
     auto_enabled = bool(st.session_state.get("auto_rerun_enabled", False))
 
     if loaded_mtime > 0.0 and current_mtime > loaded_mtime + 1e-6:
         if auto_enabled:
             st.session_state["loaded_code_mtime"] = current_mtime
+            _evict_local_project_modules()
             st.rerun(scope="app")
             return
 
-        with st.container():
+        file_pill = (
+            f'<span class="code-watch-file-tag" dir="ltr">📄 {latest_file}</span>'
+            if latest_file
+            else ""
+        )
+        with st.container(key="live_code_watcher_bar"):
             st.markdown(
-                """<div class="code-watch-banner" dir="auto">🔄 تم تحديث الكود — اضغط لتفعيل التعديلات على الشاشة &nbsp;|&nbsp; Code updated — click to apply changes</div>""",
+                f"""<div class="code-watch-banner" dir="auto">
+                    <span>🔄 تم تعديل الكود &nbsp;|&nbsp; Source file changed</span>
+                    {file_pill}
+                </div>""",
                 unsafe_allow_html=True,
             )
-            wc1, wc2, _ = st.columns([1.15, 1.35, 3.5], gap="small", vertical_alignment="center")
+            wc1, wc2 = st.columns(2, gap="medium", vertical_alignment="center")
             with wc1:
                 if st.button("🔄 Rerun", key="live_code_rerun_btn", **_BTN_STRETCH_KWARGS):
                     st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+                    _evict_local_project_modules()
                     st.rerun(scope="app")
             with wc2:
-                if st.button("⚡ Auto Rerun", key="live_code_auto_btn", **_BTN_STRETCH_KWARGS):
+                if st.button("⚡ Always Rerun", key="live_code_auto_btn", **_BTN_STRETCH_KWARGS):
                     st.session_state["auto_rerun_enabled"] = True
                     st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+                    _evict_local_project_modules()
                     st.rerun(scope="app")
     elif auto_enabled:
-        bc1, bc2, _ = st.columns([1.3, 0.7, 4.0], gap="small", vertical_alignment="center")
-        with bc1:
-            st.markdown(
-                """<div class="auto-rerun-status-badge" dir="ltr">⚡ Auto Rerun: ON</div>""",
-                unsafe_allow_html=True,
-            )
-        with bc2:
-            if st.button("إيقاف", key="live_code_auto_off_btn", help="Turn off Auto Rerun", **_BTN_STRETCH_KWARGS):
-                st.session_state["auto_rerun_enabled"] = False
-                st.rerun(scope="fragment")
+        with st.container(key="live_code_auto_pill"):
+            bc1, bc2 = st.columns([2.2, 1.0], gap="small", vertical_alignment="center")
+            with bc1:
+                st.markdown(
+                    """<div class="auto-rerun-status-badge" dir="ltr">⚡ Always Rerun: ON</div>""",
+                    unsafe_allow_html=True,
+                )
+            with bc2:
+                if st.button("✕", key="live_code_auto_off_btn", help="Turn off Always Rerun", **_BTN_STRETCH_KWARGS):
+                    st.session_state["auto_rerun_enabled"] = False
+                    st.rerun(scope="fragment")
 
 
 def main() -> None:
@@ -706,11 +796,11 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    _render_live_code_watcher()
     _render_github_toolbar()
     st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
 
     render_agreement_wo_section()
+    _render_live_code_watcher()
 
 
 if __name__ == "__main__":
