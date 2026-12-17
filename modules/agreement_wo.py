@@ -186,6 +186,7 @@ def _clear_wo_ai_proposals() -> None:
     st.session_state["agr_wo_ai_mode"] = ""
     st.session_state["agr_wo_ai_error"] = ""
     st.session_state["agr_wo_ai_applied_notice"] = ""
+    st.session_state["wo_ai_modal_open"] = False
 
 
 def _get_active_cost_plus_items(cp_items: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
@@ -2983,6 +2984,216 @@ def _show_cost_plus_ai_dialog() -> None:
         st.rerun()
 
 
+def _dismiss_wo_ai_modal() -> None:
+    """Close the Work Order Description AI translation / proofreading floating modal."""
+    st.session_state["wo_ai_modal_open"] = False
+
+
+@st.dialog(
+    "🌐 مقترحات الترجمة والتصحيح (Work Order AI Assistant)",
+    width="large",
+    dismissible=True,
+    on_dismiss=_dismiss_wo_ai_modal,
+)
+def _show_wo_ai_dialog() -> None:
+    """Floating modal displaying 3 distinctly themed proposal panels for Work Description / Scope of Work."""
+    mode = str(st.session_state.get("agr_wo_ai_mode") or "refine")
+    proposals = st.session_state.get("agr_wo_ai_proposals") or []
+    err_msg = str(st.session_state.get("agr_wo_ai_error") or "").strip()
+
+    hdr_txt = (
+        "🌐 AI Engineering English Translation — Work Description / Scope of Work"
+        if mode == "translate"
+        else "✨ AI Proofreading & Refinement (Auto Arabic / English) — Work Description / Scope of Work"
+    )
+    st.markdown(
+        f"""<style>
+        /* Luminous Frosted Pearl-Silver Outer Panel for Work Order AI Assistant Dialog (High-Contrast Executive Theme) */
+        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [role="dialog"],
+        [role="dialog"]:has(.wo-ai-dialog-marker),
+        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) > div:has([role="dialog"]) {{
+            background: linear-gradient(150deg, #f8fafc 0%, #e2e8f0 48%, #dbeafe 100%) !important;
+            background-color: #f1f5f9 !important;
+            border: 3.5px solid #f59e0b !important;
+            outline: 2.5px solid #38bdf8 !important;
+            outline-offset: 2px !important;
+            border-radius: 20px !important;
+            box-shadow: 0 0 38px rgba(245, 158, 11, 0.50), 0 0 22px rgba(56, 189, 248, 0.45), 0 28px 72px rgba(0, 0, 0, 0.80) !important;
+            color: #0f172a !important;
+        }}
+        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [role="dialog"] > div {{
+            background: transparent !important;
+        }}
+        /* Centered Vibrant Gold Title Bar inside Work Order AI Assistant Dialog */
+        [data-testid="stDialog"]:has(.wo-ai-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.wo-ai-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.wo-ai-dialog-marker) [data-testid="stDialogHeader"],
+        [role="dialog"]:has(.wo-ai-dialog-marker) header {{
+            width: 100% !important;
+            display: flex !important;
+            justify-content: center !important;
+            align-items: center !important;
+            text-align: center !important;
+            background: linear-gradient(90deg, #0f172a 0%, #1e3a8a 50%, #0f172a 100%) !important;
+            border: 1.5px solid #f59e0b !important;
+            border-radius: 14px !important;
+            padding: 10px 44px 10px 18px !important;
+            margin-bottom: 10px !important;
+            color: #fde047 !important;
+            font-size: 1.32rem !important;
+            font-weight: 900 !important;
+            text-shadow: 0 2px 10px rgba(250, 204, 21, 0.45), 0 1px 3px rgba(0, 0, 0, 0.55) !important;
+        }}
+        [role="dialog"]:has(.wo-ai-dialog-marker) [slot="title"] *,
+        [role="dialog"]:has(.wo-ai-dialog-marker) h1,
+        [role="dialog"]:has(.wo-ai-dialog-marker) h2,
+        [role="dialog"]:has(.wo-ai-dialog-marker) h3 {{
+            color: #fde047 !important;
+            font-weight: 900 !important;
+            text-align: center !important;
+            justify-content: center !important;
+        }}
+        [role="dialog"]:has(.wo-ai-dialog-marker) button[aria-label="Close"] {{
+            color: #fde047 !important;
+            background: #0f172a !important;
+            border: 1.5px solid #f59e0b !important;
+            border-radius: 50% !important;
+        }}
+        [role="dialog"]:has(.wo-ai-dialog-marker) button[aria-label="Close"]:hover {{
+            background: #1e3a8a !important;
+            color: #ffffff !important;
+        }}
+        /* Proposal 1 Panel — Sapphire Cyan */
+        .st-key-wo_ai_prop_card_1 {{
+            background: linear-gradient(150deg, rgba(12, 74, 110, 0.92) 0%, rgba(7, 89, 133, 0.86) 100%) !important;
+            border: 2px solid #38bdf8 !important;
+            border-radius: 14px !important;
+            padding: 12px 14px !important;
+            margin-bottom: 10px !important;
+            box-shadow: 0 8px 22px rgba(2, 132, 199, 0.32) !important;
+        }}
+        .st-key-wo_ai_prop_card_1 button {{
+            background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #bae6fd !important;
+            font-weight: 900 !important;
+            border-radius: 9px !important;
+        }}
+        /* Proposal 2 Panel — Emerald Teal */
+        .st-key-wo_ai_prop_card_2 {{
+            background: linear-gradient(150deg, rgba(6, 78, 59, 0.92) 0%, rgba(17, 94, 89, 0.86) 100%) !important;
+            border: 2px solid #34d399 !important;
+            border-radius: 14px !important;
+            padding: 12px 14px !important;
+            margin-bottom: 10px !important;
+            box-shadow: 0 8px 22px rgba(16, 185, 129, 0.30) !important;
+        }}
+        .st-key-wo_ai_prop_card_2 button {{
+            background: linear-gradient(135deg, #059669 0%, #10b981 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #a7f3d0 !important;
+            font-weight: 900 !important;
+            border-radius: 9px !important;
+        }}
+        /* Proposal 3 Panel — Warm Plum / Copper Rose */
+        .st-key-wo_ai_prop_card_3 {{
+            background: linear-gradient(150deg, rgba(112, 26, 117, 0.90) 0%, rgba(154, 52, 18, 0.84) 100%) !important;
+            border: 2px solid #f472b6 !important;
+            border-radius: 14px !important;
+            padding: 12px 14px !important;
+            margin-bottom: 10px !important;
+            box-shadow: 0 8px 22px rgba(219, 39, 119, 0.30) !important;
+        }}
+        .st-key-wo_ai_prop_card_3 button {{
+            background: linear-gradient(135deg, #db2777 0%, #ea580c 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fbcfe8 !important;
+            font-weight: 900 !important;
+            border-radius: 9px !important;
+        }}
+        .wo-ai-prop-text {{
+            margin-top: 8px;
+            padding: 10px 13px;
+            border-radius: 9px;
+            background: rgba(15, 23, 42, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: #ffffff;
+            font-size: 0.95rem;
+            font-weight: 600;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            word-break: break-word;
+            unicode-bidi: plaintext;
+        }}
+        .st-key-wo_ai_close_btn button,
+        .st-key-wo_ai_close_empty_btn button {{
+            background: #0f172a !important;
+            color: #f8fafc !important;
+            border: 1.5px solid rgba(196, 181, 253, 0.65) !important;
+            font-weight: 800 !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+        }}
+</style>
+<div class="wo-ai-dialog-marker" style="display:none;"></div>
+<div dir="ltr" style="direction:ltr; text-align:center; font-size:1.02rem; font-weight:900; color:#fef08a; padding:8px 14px; margin-bottom:12px; border-radius:10px; background:linear-gradient(90deg, #1e1b4b 0%, #312e81 55%, #1e3a8a 100%); border:1.5px solid #818cf8; box-shadow:0 4px 12px rgba(30, 27, 75, 0.25);">{html.escape(hdr_txt)}</div>""",
+        unsafe_allow_html=True,
+    )
+
+    if err_msg:
+        st.warning(f"⚠️ {err_msg}")
+
+    if not proposals:
+        if not err_msg:
+            st.info("ℹ️ Please enter text in Work Description / Scope of Work first, then click Translate or Correct & Refine.")
+        if st.button("إغلاق", key="wo_ai_close_empty_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["wo_ai_modal_open"] = False
+            st.rerun()
+        return
+
+    _badge_colors = [
+        ("#7dd3fc", "rgba(14, 165, 233, 0.28)"),
+        ("#6ee7b7", "rgba(16, 185, 129, 0.28)"),
+        ("#fbcfe8", "rgba(236, 72, 153, 0.28)"),
+    ]
+    for p_idx, prop in enumerate(proposals, start=1):
+        p_label = str(prop.get("label") or f"Proposal {p_idx}")
+        p_text = str(prop.get("text") or "")
+        b_col, b_bg = _badge_colors[(p_idx - 1) % len(_badge_colors)]
+        card_key = f"wo_ai_prop_card_{p_idx}" if p_idx <= 3 else f"wo_ai_prop_card_{((p_idx - 1) % 3) + 1}"
+        p_dir = _detect_text_dir(p_text)
+        p_align = "right" if p_dir == "rtl" else "left"
+        with st.container(key=card_key):
+            pc1, pc2 = st.columns([3.3, 1.1], vertical_alignment="center")
+            with pc1:
+                st.markdown(
+                    f"""<div dir="auto" style="display:inline-block;
+                        padding:4px 12px; border-radius:999px; background:{b_bg};
+                        border:1.5px solid {b_col}; color:#ffffff; font-size:0.86rem; font-weight:900;">
+                        Proposal {p_idx}: {html.escape(p_label)}
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+            with pc2:
+                if st.button(
+                    "📥 Use This",
+                    key=f"wo_ai_apply_btn_{p_idx}",
+                    **_BTN_STRETCH_KWARGS,
+                ):
+                    st.session_state["_agr_pending_wo_desc_update"] = p_text
+                    st.session_state["agr_wo_ai_applied_notice"] = "✅ Proposal applied to Work Description / Scope of Work."
+                    st.session_state["wo_ai_modal_open"] = False
+                    st.rerun()
+            st.markdown(
+                f"""<div class="wo-ai-prop-text" dir="{p_dir}" style="direction:{p_dir}; text-align:{p_align};">{html.escape(p_text)}</div>""",
+                unsafe_allow_html=True,
+            )
+
+    if st.button("إغلاق (Close)", key="wo_ai_close_btn", **_BTN_STRETCH_KWARGS):
+        st.session_state["wo_ai_modal_open"] = False
+        st.rerun()
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Main UI Renderer
 # ═════════════════════════════════════════════════════════════════════════════
@@ -3022,6 +3233,11 @@ def render_agreement_wo_section() -> None:
         _upd_idx, _upd_txt = _pending_cp_desc_upd
         if int(_upd_idx or 0) >= 1:
             st.session_state[f"agr_cp_desc_{int(_upd_idx)}"] = str(_upd_txt or "")
+
+    # Apply selected Work Description AI proposal BEFORE instantiating Work Description widget
+    _pending_wo_desc_upd = st.session_state.pop("_agr_pending_wo_desc_update", None)
+    if _pending_wo_desc_upd is not None:
+        st.session_state["agr_wo_work_desc"] = str(_pending_wo_desc_upd)
 
     # Mount browser localStorage bridge (hydrate once on fresh session, write on mutations)
     mount_wo_local_storage_bridge()
@@ -3601,6 +3817,39 @@ def render_agreement_wo_section() -> None:
             transform: translateY(-1px) !important;
             box-shadow: 0 10px 28px rgba(249, 115, 22, 0.60) !important;
         }
+        /* Work Order Form AI Buttons — Unified Vibrant Magenta-Violet Pill Gradient */
+        .st-key-agr_wo_ai_translate_btn button,
+        div[class*="st-key-agr_wo_ai_translate_btn"] button,
+        .st-key-agr_wo_ai_refine_btn button,
+        div[class*="st-key-agr_wo_ai_refine_btn"] button {
+            background: linear-gradient(135deg, #9333ea 0%, #c026d3 52%, #ec4899 100%) !important;
+            background-image: linear-gradient(135deg, #9333ea 0%, #c026d3 52%, #ec4899 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #f5d0fe !important;
+            font-weight: 900 !important;
+            font-size: 0.98rem !important;
+            border-radius: 999px !important;
+            min-height: 46px !important;
+            box-shadow: 0 6px 18px rgba(192, 38, 211, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+            transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease !important;
+        }
+        .st-key-agr_wo_ai_translate_btn button p,
+        div[class*="st-key-agr_wo_ai_translate_btn"] button p,
+        .st-key-agr_wo_ai_refine_btn button p,
+        div[class*="st-key-agr_wo_ai_refine_btn"] button p {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+            font-size: 0.98rem !important;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.32) !important;
+        }
+        .st-key-agr_wo_ai_translate_btn button:hover,
+        div[class*="st-key-agr_wo_ai_translate_btn"] button:hover,
+        .st-key-agr_wo_ai_refine_btn button:hover,
+        div[class*="st-key-agr_wo_ai_refine_btn"] button:hover {
+            filter: brightness(1.14) !important;
+            transform: translateY(-2px) !important;
+            box-shadow: 0 8px 24px rgba(236, 72, 153, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.42) !important;
+        }
         /* Panel 3: Unified Work Order Items — Deep Emerald Green */
         .st-key-wo_items_unified_panel {
             background: linear-gradient(160deg, rgba(6, 46, 36, 0.94) 0%, rgba(10, 62, 46, 0.86) 52%, rgba(12, 26, 26, 0.96) 100%) !important;
@@ -4169,9 +4418,11 @@ def render_agreement_wo_section() -> None:
             st.session_state["cp_ai_modal_mode"] = _ai_mode
             st.session_state["cp_ai_modal_proposals"] = _cp_props or []
             st.session_state["cp_ai_modal_error"] = str(_cp_err or "")
+            st.session_state["wo_ai_modal_open"] = False
             st.session_state["cp_ai_modal_open"] = True
 
     # Trigger audio beep once & open centered red confirmation modal when any row delete is pending
+    _dialog_opened_this_run = False
     if (
         st.session_state.get("pending_delete_cost_plus_idx") is not None
         or st.session_state.get("pending_delete_agr_rk")
@@ -4180,8 +4431,10 @@ def render_agreement_wo_section() -> None:
             st.session_state["play_delete_cost_plus_beep"] = False
             play_warning_sound(force=True)
         _show_delete_cost_plus_dialog()
+        _dialog_opened_this_run = True
     elif st.session_state.get("cp_ai_modal_open", False):
         _show_cost_plus_ai_dialog()
+        _dialog_opened_this_run = True
 
     # Update top live count pill with combined Agreement + active Cost Plus count
     active_cp_live = _get_active_cost_plus_items(cp_items_live)
@@ -4309,7 +4562,7 @@ def render_agreement_wo_section() -> None:
             work_description = st.text_area(
                 "📋 Work Description / Scope of Work:",
                 height=110,
-                placeholder="Write scope of work in Arabic (for engineering English translation) or English (for proofreading & refinement)... e.g., أعمال مباني طوب أسمنتي وطرطشة وبؤج وأوتار وبياض محارة...",
+                placeholder="Write scope of work in Arabic or English... (T: Translate Arabic → English | C: Correct & Refine in same language: Arabic or English)",
                 key="agr_wo_work_desc",
             )
             _bind_work_desc_auto_bidi(work_description)
@@ -4317,104 +4570,53 @@ def render_agreement_wo_section() -> None:
             ai_btn_c1, ai_btn_c2 = st.columns(2)
             with ai_btn_c1:
                 btn_translate_en = st.button(
-                    "🌐 Translate to English",
+                    "🌐 Translate to English (T)",
                     key="agr_wo_ai_translate_btn",
-                    help="Translate Arabic work description into 3 professional civil/masonry/plastering English proposals.",
+                    help="Translate Arabic description to English (3 proposals) — Arabic → English only.",
                     **_BTN_STRETCH_KWARGS,
                 )
             with ai_btn_c2:
                 btn_correct_refine = st.button(
-                    "✨ Correct & Refine",
+                    "✨ Correct & Refine (C)",
                     key="agr_wo_ai_refine_btn",
-                    help="Proofread & refine English work description into 3 engineering proposals (Concise, Standard, Detailed).",
+                    help="Correct & refine description (3 proposals in the same language: Arabic or English).",
                     **_BTN_STRETCH_KWARGS,
                 )
 
             if btn_translate_en or btn_correct_refine:
                 ai_mode = "translate" if btn_translate_en else "refine"
-                _wd_has_arabic = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", str(work_description or "")))
+                _wd_src_text = str(work_description or "").strip()
+                _wd_has_arabic = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", _wd_src_text))
                 if ai_mode == "translate" and not _wd_has_arabic:
-                    # Translate only works on Arabic -> English; ignore English/non-Arabic input
+                    # Translate (T) only translates Arabic -> English; do nothing for English/non-Arabic text
                     pass
                 else:
                     st.session_state["agr_wo_ai_applied_notice"] = ""
                     st.session_state["agr_wo_ai_error"] = ""
+                    st.session_state["agr_wo_ai_proposals"] = []
+                    st.session_state["cp_ai_modal_open"] = False
                     spinner_msg = (
-                        "🌐 Translating Arabic scope into 3 engineering English proposals..."
+                        "🌐 Translating Work Description into 3 English engineering proposals..."
                         if ai_mode == "translate"
-                        else "✨ Proofreading & refining scope into 3 engineering proposals..."
+                        else "✨ Proofreading & refining Work Description into 3 proposals..."
                     )
                     with st.spinner(spinner_msg):
                         proposals_res, err_res = call_wo_ai_assistant(
-                            text=work_description,
+                            text=_wd_src_text,
                             mode=ai_mode,
                             model_name=st.session_state.get("agr_wo_gemini_model", GEMINI_WO_MODELS[0]),
                         )
-                    if proposals_res:
-                        st.session_state["agr_wo_ai_proposals"] = proposals_res
-                        st.session_state["agr_wo_ai_mode"] = ai_mode
-                    if err_res:
-                        st.session_state["agr_wo_ai_error"] = err_res
-
-            if st.session_state.get("agr_wo_ai_error"):
-                st.warning(f"⚠️ {st.session_state['agr_wo_ai_error']}")
+                    st.session_state["agr_wo_ai_proposals"] = proposals_res or []
+                    st.session_state["agr_wo_ai_mode"] = ai_mode
+                    st.session_state["agr_wo_ai_error"] = str(err_res or "")
+                    st.session_state["wo_ai_modal_open"] = True
 
             if st.session_state.get("agr_wo_ai_applied_notice"):
                 st.success(st.session_state["agr_wo_ai_applied_notice"])
 
-            ai_proposals = st.session_state.get("agr_wo_ai_proposals") or []
-            if ai_proposals:
-                p_mode = st.session_state.get("agr_wo_ai_mode", "")
-                p_title = (
-                    "🌐 AI Engineering English Translation Proposals"
-                    if p_mode == "translate"
-                    else "✨ AI Proofread & Refined Engineering Proposals"
-                )
-                hdr_left, hdr_right = st.columns([3.8, 1.0])
-                with hdr_left:
-                    st.markdown(
-                        f"""<div dir="ltr" style="direction:ltr; text-align:left; font-size:0.95rem; font-weight:800; color:#38bdf8; margin:6px 0 4px 0;">
-                            {p_title}
-                        </div>""",
-                        unsafe_allow_html=True,
-                    )
-                with hdr_right:
-                    st.button(
-                        "🗑️ Clear",
-                        key="agr_wo_ai_clear_btn",
-                        on_click=_clear_wo_ai_proposals,
-                        **_BTN_STRETCH_KWARGS,
-                    )
-
-                _badge_colors = [
-                    ("#0ea5e9", "rgba(14,165,233,0.14)"),
-                    ("#10b981", "rgba(16,185,129,0.14)"),
-                    ("#a855f7", "rgba(168,85,247,0.14)"),
-                ]
-                for p_idx, prop in enumerate(ai_proposals, start=1):
-                    p_label = str(prop.get("label") or f"Proposal {p_idx}")
-                    p_text = str(prop.get("text") or "")
-                    b_col, b_bg = _badge_colors[(p_idx - 1) % len(_badge_colors)]
-                    with st.container(border=True):
-                        pc1, pc2 = st.columns([3.4, 1.0])
-                        with pc1:
-                            st.markdown(
-                                f"""<div dir="ltr" style="direction:ltr; text-align:left; display:inline-block;
-                                    padding:3px 10px; border-radius:6px; background:{b_bg};
-                                    border:1px solid {b_col}; color:#f8fafc; font-size:0.84rem; font-weight:700;">
-                                    Proposal {p_idx}: {html.escape(p_label)}
-                                </div>""",
-                                unsafe_allow_html=True,
-                            )
-                        with pc2:
-                            st.button(
-                                "📥 Use This",
-                                key=f"agr_wo_ai_use_btn_{p_idx}",
-                                on_click=_apply_wo_ai_proposal,
-                                args=(p_text,),
-                                **_BTN_STRETCH_KWARGS,
-                            )
-                        st.code(p_text, language=None, wrap_lines=True)
+            if st.session_state.get("wo_ai_modal_open", False) and not _dialog_opened_this_run:
+                _show_wo_ai_dialog()
+                _dialog_opened_this_run = True
 
             submitted_wo_new = False
             submitted_wo_update = False
