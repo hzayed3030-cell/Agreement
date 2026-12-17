@@ -768,39 +768,102 @@ def _render_live_code_watcher() -> None:
                     st.rerun(scope="fragment")
 
 
+def _is_local_dev_environment() -> bool:
+    """
+    Detect whether the app is running strictly on the developer's local machine
+    (localhost / 127.0.0.1 with a local .git checkout) vs. any deployed web link
+    (Streamlit Community Cloud, Render, Railway, HuggingFace, Docker, tunnel, or server).
+    When accessed via any deploy link, ALL GitHub toolbar buttons (Push / Explore / Pull /
+    Status), startup GitHub update checks, and the live code watcher are completely hidden.
+    """
+    override = str(os.environ.get("PETROMAINT_DEV_MODE", "") or "").strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+
+    # 1. Check request Host header: hide GitHub bar for any non-localhost deploy URL
+    try:
+        ctx_headers = getattr(getattr(st, "context", None), "headers", None)
+        if ctx_headers:
+            host_raw = str(
+                ctx_headers.get("Host")
+                or ctx_headers.get("host")
+                or ctx_headers.get("X-Forwarded-Host")
+                or ctx_headers.get("x-forwarded-host")
+                or ""
+            ).strip().lower()
+            if host_raw:
+                host_only = host_raw.split(",")[0].strip().split(":")[0].strip("[]")
+                if host_only not in ("localhost", "127.0.0.1", "::1"):
+                    return False
+    except Exception:
+        pass
+
+    # 2. Common Streamlit Community Cloud & hosted PaaS/container indicators
+    if os.path.exists("/mount/src"):
+        return False
+    for _cloud_env in (
+        "STREAMLIT_SHARING_MODE",
+        "IS_STREAMLIT_CLOUD",
+        "STREAMLIT_CLOUD",
+        "RENDER",
+        "RAILWAY_ENVIRONMENT",
+        "SPACE_ID",
+        "FLY_APP_NAME",
+        "DYNO",
+        "K_SERVICE",
+    ):
+        if os.environ.get(_cloud_env):
+            return False
+    if str(os.environ.get("HOME", "")).strip() == "/home/appuser":
+        return False
+
+    # 3. Local dev checkout must have a .git directory
+    return os.path.isdir(os.path.join(APP_DIR, ".git"))
+
+
 def main() -> None:
-    if "loaded_code_mtime" not in st.session_state:
-        st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
-    if "auto_rerun_enabled" not in st.session_state:
-        st.session_state["auto_rerun_enabled"] = False
+    is_local_dev = _is_local_dev_environment()
+
+    if is_local_dev:
+        if "loaded_code_mtime" not in st.session_state:
+            st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
+        if "auto_rerun_enabled" not in st.session_state:
+            st.session_state["auto_rerun_enabled"] = False
 
     _inject_global_styles()
-    _run_startup_github_check()
 
-    if st.session_state.get("show_github_update_modal", False):
-        if not st.session_state.get("github_update_beep_played", False):
-            st.session_state["github_update_beep_played"] = True
-            play_github_update_beep()
-        _show_github_update_dialog()
-    elif st.session_state.get("show_no_updates_banner", False):
-        st.session_state["show_no_updates_banner"] = False
-        _render_no_updates_banner()
+    if is_local_dev:
+        _run_startup_github_check()
+
+        if st.session_state.get("show_github_update_modal", False):
+            if not st.session_state.get("github_update_beep_played", False):
+                st.session_state["github_update_beep_played"] = True
+                play_github_update_beep()
+            _show_github_update_dialog()
+        elif st.session_state.get("show_no_updates_banner", False):
+            st.session_state["show_no_updates_banner"] = False
+            _render_no_updates_banner()
 
     st.markdown(
         """
         <div class="agr-app-header">
             <h1>📋 Petromaint Agreement and Work Orders {CSA}</h1>
-            <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; W.O History</p>
+            <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; Local W.O Manager</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    _render_github_toolbar()
-    st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
+    if is_local_dev:
+        _render_github_toolbar()
+        st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
 
     render_agreement_wo_section()
-    _render_live_code_watcher()
+
+    if is_local_dev:
+        _render_live_code_watcher()
 
 
 if __name__ == "__main__":

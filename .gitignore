@@ -24,9 +24,8 @@ data/*
 *.tmp
 *.hash
 
-# Synced Project Data (W.O History & Agreement Table across devices)
+# Synced Project Data (Agreement Table across devices; W.O History is stored per-user in browser localStorage)
 !data/.gitkeep
-!data/wo_history.json
 !data/agreement.xlsx
 !data/agreement_cache.json
 !data/agreement_upload_meta.json

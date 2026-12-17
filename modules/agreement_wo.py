@@ -41,16 +41,24 @@ from utils.excel_sync import (
     export_wo_to_excel,
     is_uploaded_file_synced,
     load_upload_meta,
-    load_wo_history,
     resolve_column_roles,
     save_upload_meta,
-    save_wo_history,
     suggest_next_wo_number,
     sync_agreement_excel,
     validate_uploaded_excel_headers,
 )
 from utils.iframe_helper import render_html_iframe
 from utils.sound_alert import play_warning_sound
+from utils.wo_storage import (
+    WO_SCHEMA_VERSION,
+    build_wo_backup_json,
+    get_wo_history,
+    merge_wo_histories,
+    migrate_wo_record,
+    mount_wo_local_storage_bridge,
+    parse_wo_backup_json,
+    persist_wo_history,
+)
 
 
 _EXPANDER_SUPPORTS_ON_CHANGE = "on_change" in inspect.signature(st.expander).parameters
@@ -3014,6 +3022,100 @@ def render_agreement_wo_section() -> None:
         _upd_idx, _upd_txt = _pending_cp_desc_upd
         if int(_upd_idx or 0) >= 1:
             st.session_state[f"agr_cp_desc_{int(_upd_idx)}"] = str(_upd_txt or "")
+
+    # Mount browser localStorage bridge (hydrate once on fresh session, write on mutations)
+    mount_wo_local_storage_bridge()
+
+    # Apply pending Work Order load / cancel-edit BEFORE instantiating Cart, Cost Plus, or Form widgets
+    _pending_wo_load = st.session_state.pop("_agr_pending_wo_load", None)
+    if isinstance(_pending_wo_load, dict):
+        _rec = migrate_wo_record(_pending_wo_load)
+        if _rec is not None:
+            st.session_state["agr_wo_editing_id"] = _rec["id"]
+            st.session_state["agr_wo_editing_number"] = _rec["wo_number"]
+            st.session_state["agr_wo_number_input"] = _rec["wo_number"]
+            try:
+                st.session_state["agr_wo_issue_date_input"] = datetime.date.fromisoformat(
+                    str(_rec.get("issue_date") or "")[:10]
+                )
+            except Exception:
+                st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
+            st.session_state["agr_wo_project_site_input"] = _rec.get("project_site", "")
+            st.session_state["agr_wo_contractor_input"] = _rec.get("contractor", "")
+            st.session_state["agr_wo_duration_input"] = _rec.get("duration", "")
+            st.session_state["agr_wo_work_desc"] = _rec.get("work_description", "")
+
+            # Restore Agreement items into Cart & Draft
+            _lookup_now: Dict[str, Dict[str, Any]] = st.session_state.get("agr_row_lookup", {})
+            _code_desc_to_rk: Dict[tuple, str] = {}
+            _code_to_rk: Dict[str, str] = {}
+            for _lk_rk, _lk_v in _lookup_now.items():
+                if not isinstance(_lk_v, dict):
+                    continue
+                _ic = clean_cell_str(_lk_v.get("Item_Code", ""))
+                _ds = clean_cell_str(_lk_v.get("Description", ""))
+                if _ic:
+                    _code_desc_to_rk[(_ic, _ds)] = _lk_rk
+                    _code_to_rk.setdefault(_ic, _lk_rk)
+
+            _new_cart: Dict[str, Dict[str, Any]] = {}
+            _new_draft: Dict[str, Dict[str, Any]] = {}
+            _cp_rows_to_load: List[Dict[str, Any]] = []
+
+            for _i_idx, _it in enumerate(_rec.get("items", []), start=1):
+                if str(_it.get("Source", "")).strip() == "Cost Plus":
+                    _cp_rows_to_load.append(_it)
+                    continue
+                _ic = clean_cell_str(_it.get("Item_Code", ""))
+                _ds = clean_cell_str(_it.get("Description", ""))
+                _rk = clean_cell_str(_it.get("row_key", ""))
+                if not _rk or _rk not in _lookup_now:
+                    _rk = _code_desc_to_rk.get((_ic, _ds)) or _code_to_rk.get(_ic) or f"loaded_{_i_idx}_{_ic or 'item'}"
+                _q = round(clean_float(_it.get("W.O Qty", 0.0), 0.0), 2)
+                _p = round(clean_float(_it.get("Unit_Price", 0.0), 0.0), 2)
+                _t = round(_q * _p, 2)
+                _rt = clean_cell_str(_it.get("Rate_Type", "")) or "—"
+                _new_cart[_rk] = {
+                    "Item_Code": _ic,
+                    "Description": _ds,
+                    "Unit": clean_cell_str(_it.get("Unit", "")),
+                    "Unit_Price": _p,
+                    "selected_price_col": _rt,
+                    "qty": _q,
+                    "Total_Price": _t,
+                }
+                _new_draft[_rk] = {
+                    "selected_price_col": _rt,
+                    "qty": _q,
+                }
+
+            st.session_state["agr_cart"] = _new_cart
+            st.session_state["agr_draft"] = _new_draft
+            st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+
+            # Restore Cost Plus items safely
+            _execute_clear_all_cost_plus()
+            st.session_state["agr_cost_plus_count"] = len(_cp_rows_to_load)
+            for _cp_i, _cp_it in enumerate(_cp_rows_to_load, start=1):
+                st.session_state[f"agr_cp_desc_{_cp_i}"] = clean_cell_str(_cp_it.get("Description", ""))
+                _u_val = clean_cell_str(_cp_it.get("Unit", ""))
+                if _u_val and _u_val != "—":
+                    st.session_state[f"cost_plus_unit_{_cp_i}"] = _u_val
+                st.session_state[f"agr_cp_qty_{_cp_i}"] = round(clean_float(_cp_it.get("W.O Qty", 0.0), 0.0), 2)
+                st.session_state[f"agr_cp_rate_{_cp_i}"] = round(clean_float(_cp_it.get("Unit_Price", 0.0), 0.0), 2)
+
+            st.session_state["agr_last_wo"] = _rec
+            _clear_wo_ai_proposals()
+            st.session_state["agr_wo_success_msg"] = (
+                f"📂 Loaded saved Work Order '{_rec['wo_number']}' into the workspace for review & editing."
+            )
+
+    if st.session_state.pop("_agr_pending_wo_cancel_edit", False):
+        st.session_state["agr_wo_editing_id"] = ""
+        st.session_state["agr_wo_editing_number"] = ""
+        st.session_state["agr_wo_number_input"] = suggest_next_wo_number(get_wo_history())
+        st.session_state["agr_wo_success_msg"] = "🆕 Switched back to New Work Order mode."
+
     if "agr_changelog" not in st.session_state:
         st.session_state["agr_changelog"] = pd.DataFrame()
     if "agr_sync_status" not in st.session_state:
@@ -3906,9 +4008,16 @@ def render_agreement_wo_section() -> None:
                         _u_key = f"cost_plus_unit_{cp_i}"
                         if _u_key in st.session_state and st.session_state[_u_key] in _LEGACY_UNIT_MAP:
                             st.session_state[_u_key] = _LEGACY_UNIT_MAP[st.session_state[_u_key]]
+                        _cp_unit_opts = list(COST_PLUS_UNIT_OPTIONS)
+                        if _u_key in st.session_state and st.session_state[_u_key] not in _cp_unit_opts:
+                            _cur_u_val = clean_cell_str(st.session_state[_u_key])
+                            if _cur_u_val and _cur_u_val != "—":
+                                _cp_unit_opts.insert(0, _cur_u_val)
+                            else:
+                                st.session_state[_u_key] = _cp_unit_opts[0]
                         cp_unit = st.selectbox(
                             f"CP_UNIT_{cp_i}",
-                            options=COST_PLUS_UNIT_OPTIONS,
+                            options=_cp_unit_opts,
                             key=_u_key,
                             label_visibility="collapsed",
                         )
@@ -4091,13 +4200,17 @@ def render_agreement_wo_section() -> None:
     )
 
     # ── 4c & 5. Combined Gray Outer Frame Wrapping Both Work Order Items & Work Order Generation Form ──
-    history = load_wo_history()
+    history = get_wo_history()
     suggested_wo_no = suggest_next_wo_number(history)
 
     if "_agr_pending_wo_number" in st.session_state:
         st.session_state["agr_wo_number_input"] = str(st.session_state.pop("_agr_pending_wo_number") or suggested_wo_no)
     elif "agr_wo_number_input" not in st.session_state:
         st.session_state["agr_wo_number_input"] = suggested_wo_no
+    if "agr_wo_editing_id" not in st.session_state:
+        st.session_state["agr_wo_editing_id"] = ""
+    if "agr_wo_editing_number" not in st.session_state:
+        st.session_state["agr_wo_editing_number"] = ""
     if "agr_wo_project_site_input" not in st.session_state:
         st.session_state["agr_wo_project_site_input"] = ""
     if "agr_wo_work_desc" not in st.session_state:
@@ -4141,6 +4254,25 @@ def render_agreement_wo_section() -> None:
         )
 
         with st.container(border=True):
+            _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
+            _editing_wo_no = str(st.session_state.get("agr_wo_editing_number") or "").strip()
+            if _editing_wo_id:
+                eb_c1, eb_c2 = st.columns([3.4, 1.2], vertical_alignment="center")
+                with eb_c1:
+                    st.markdown(
+                        f"""<div dir="ltr" style="padding:8px 12px; border-radius:8px;
+                            background:rgba(245,158,11,0.16); border:1.5px solid rgba(251,191,36,0.65);
+                            color:#fef3c7; font-size:0.9rem; font-weight:800;">
+                            ✏️ Editing Saved Work Order: <span style="color:#fbbf24;">{html.escape(_editing_wo_no or _editing_wo_id)}</span>
+                            — Modify items/details below, then click <em>Update Saved Work Order</em> or <em>Save as New</em>.
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                with eb_c2:
+                    if st.button("✖️ Cancel Edit (New W.O)", key="agr_wo_cancel_edit_btn", **_BTN_STRETCH_KWARGS):
+                        st.session_state["_agr_pending_wo_cancel_edit"] = True
+                        st.rerun()
+
             f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([1.2, 1.0, 1.4])
             with f_r1_c1:
                 wo_number = st.text_input(
@@ -4284,41 +4416,64 @@ def render_agreement_wo_section() -> None:
                             )
                         st.code(p_text, language=None, wrap_lines=True)
 
-            submitted_wo = st.button(
-                "Generate & Review Work Order",
-                type="primary",
-                key="agr_wo_generate_submit_btn",
-                **_BTN_STRETCH_KWARGS,
-            )
+            submitted_wo_new = False
+            submitted_wo_update = False
+            if _editing_wo_id:
+                sub_c1, sub_c2 = st.columns(2)
+                with sub_c1:
+                    submitted_wo_update = st.button(
+                        "💾 Update Saved Work Order",
+                        type="primary",
+                        key="agr_wo_update_submit_btn",
+                        **_BTN_STRETCH_KWARGS,
+                    )
+                with sub_c2:
+                    submitted_wo_new = st.button(
+                        "➕ Save as New Work Order",
+                        key="agr_wo_save_as_new_btn",
+                        **_BTN_STRETCH_KWARGS,
+                    )
+            else:
+                submitted_wo_new = st.button(
+                    "Generate & Review Work Order",
+                    type="primary",
+                    key="agr_wo_generate_submit_btn",
+                    **_BTN_STRETCH_KWARGS,
+                )
 
     auto_expand_output = bool(st.session_state.pop("agr_wo_just_generated", False))
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
     if wo_success_msg:
         st.success(wo_success_msg)
 
-    if submitted_wo:
-        selected_agr_list = [
-            v for v in st.session_state["agr_cart"].values()
+    if submitted_wo_new or submitted_wo_update:
+        selected_agr_pairs = [
+            (rk_k, v)
+            for rk_k, v in st.session_state["agr_cart"].items()
             if isinstance(v, dict) and round(clean_float(v.get("qty", 0.0)), 2) > 0.0
         ]
         selected_cp_list = _get_active_cost_plus_items(st.session_state.get("agr_cost_plus_items"))
         wo_no_clean = str(wo_number or "").strip()
+        is_updating = bool(submitted_wo_update and _editing_wo_id)
+
         existing_wo_nos = {
             str(h.get("wo_number", "")).strip().lower()
             for h in history
-            if isinstance(h, dict) and str(h.get("wo_number", "")).strip()
+            if isinstance(h, dict)
+            and str(h.get("wo_number", "")).strip()
+            and (not is_updating or str(h.get("id", "")).strip() != _editing_wo_id)
         }
-        if not selected_agr_list and not selected_cp_list:
+        if not selected_agr_pairs and not selected_cp_list:
             st.error("⚠️ Please add at least one item to 'Work Order Items' (from Agreement Items Table or Cost Plus Items) before generating the Work Order.")
         elif not wo_no_clean:
             st.error("⚠️ Please enter a valid Work Order No. (W.O No.).")
         elif wo_no_clean.lower() in existing_wo_nos:
-            st.error(f"⚠️ Work Order No. '{wo_no_clean}' already exists in the W.O History Log. Please use a unique W.O No.")
+            st.error(f"⚠️ Work Order No. '{wo_no_clean}' already exists in your saved Work Orders. Please use a unique W.O No.")
         else:
             summary_rows = []
             agr_total_sum = 0.0
             cp_total_sum = 0.0
-            for it in selected_agr_list:
+            for rk_k, it in selected_agr_pairs:
                 q_v = round(clean_float(it["qty"]), 2)
                 p_v = round(clean_float(it["Unit_Price"]), 2)
                 t_v = round(q_v * p_v, 2)
@@ -4332,6 +4487,7 @@ def render_agreement_wo_section() -> None:
                     "W.O Qty": q_v,
                     "Unit_Price": p_v,
                     "Total_Price": t_v,
+                    "row_key": str(rk_k),
                 })
 
             for cp in selected_cp_list:
@@ -4352,8 +4508,18 @@ def render_agreement_wo_section() -> None:
                 })
 
             grand_total = round(agr_total_sum + cp_total_sum, 2)
+            now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-            wo_meta = {
+            prev_created = now_ts
+            if is_updating:
+                for _h in history:
+                    if str(_h.get("id", "")) == _editing_wo_id:
+                        prev_created = str(_h.get("created_at") or now_ts)
+                        break
+
+            wo_meta_raw = {
+                "schema_version": WO_SCHEMA_VERSION,
+                "id": _editing_wo_id if is_updating else "",
                 "wo_number": wo_no_clean,
                 "issue_date": str(issue_date),
                 "project_site": str(project_site or "").strip(),
@@ -4365,30 +4531,53 @@ def render_agreement_wo_section() -> None:
                 "agreement_total": round(agr_total_sum, 2),
                 "cost_plus_total": round(cp_total_sum, 2),
                 "grand_total": grand_total,
-                "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "created_at": prev_created,
+                "updated_at": now_ts,
                 "items": summary_rows,
             }
+            wo_meta = migrate_wo_record(wo_meta_raw) or wo_meta_raw
 
-            history.append(wo_meta)
-            save_wo_history(history)
+            if is_updating:
+                replaced = False
+                for idx_h, rec_h in enumerate(history):
+                    if str(rec_h.get("id", "")) == _editing_wo_id:
+                        history[idx_h] = wo_meta
+                        replaced = True
+                        break
+                if not replaced:
+                    history.append(wo_meta)
+                st.session_state["agr_wo_editing_number"] = wo_meta["wo_number"]
+                msg_done = f"✅ Work Order '{wo_meta['wo_number']}' updated and saved locally on your device!"
+            else:
+                history.append(wo_meta)
+                st.session_state["agr_wo_editing_id"] = ""
+                st.session_state["agr_wo_editing_number"] = ""
+                st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
+                msg_done = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved locally on your device!"
+
+            history = persist_wo_history(history)
             st.session_state["agr_last_wo"] = wo_meta
 
             _clear_wo_ai_proposals()
-            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
             st.session_state["agr_wo_just_generated"] = True
-            st.session_state["agr_wo_success_msg"] = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved to W.O History Log!"
+            st.session_state["agr_wo_success_msg"] = msg_done
             st.rerun()
 
     # ── 6. Output & Export Section ──
+    _WO_DISPLAY_COLS = [
+        "Source", "Item_Code", "Description", "Unit",
+        "Rate_Type", "W.O Qty", "Unit_Price", "Total_Price",
+    ]
     last_wo = st.session_state.get("agr_last_wo")
     with st.expander(
         "📦 Work Order Output & Export",
         expanded=auto_expand_output,
     ):
         if not last_wo or not last_wo.get("items"):
-            st.info("ℹ️ No Work Order generated in this session yet — select items and click 'Generate & Review Work Order'.")
+            st.info("ℹ️ No Work Order generated in this session yet — select items and click 'Generate & Review Work Order', or open a saved Work Order below.")
         else:
             out_df = pd.DataFrame(last_wo["items"])
+            out_df = out_df[[c for c in _WO_DISPLAY_COLS if c in out_df.columns]]
             m_c1, m_c2, m_c3 = st.columns(3)
             with m_c1:
                 st.metric("🔢 Work Order No.", last_wo["wo_number"])
@@ -4439,57 +4628,252 @@ def render_agreement_wo_section() -> None:
                 **_BTN_STRETCH_KWARGS,
             )
 
-    # ── 7. Secondary Collapsed Expander: Work Order History & Cumulative Quantities ──
+    # ── 7. Saved Work Orders Manager (Local Device Storage) & Cumulative Quantities ──
     hist_exp_kwargs: Dict[str, Any] = {"expanded": False}
     if _EXPANDER_SUPPORTS_ON_CHANGE:
         hist_exp_kwargs["key"] = "agr_hist_exp"
         hist_exp_kwargs["on_change"] = "rerun"
     with st.expander(
-        f"📚 Work Order History Log & Cumulative Quantities ({len(history)})",
+        f"📚 Saved Work Orders Manager & Cumulative Quantities ({len(history)})",
         **hist_exp_kwargs,
     ):
         if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
-            st.caption("💡 Click to expand the Work Order History Log and cumulative consumed quantities.")
-        elif not history:
-            st.info("ℹ️ No previous Work Orders recorded in `data/wo_history.json`.")
+            st.caption("💡 Click to manage your locally saved Work Orders (Open/Edit, Download Excel, Delete, Backup/Restore JSON) and view cumulative quantities.")
         else:
-            hist_summary = []
-            cum_map: Dict[tuple, Dict[str, Any]] = {}
-            for h_rec in reversed(history):
-                hist_summary.append({
-                    "W.O No.": h_rec.get("wo_number", ""),
-                    "Issue Date": h_rec.get("issue_date", ""),
-                    "Project / Site": h_rec.get("project_site", ""),
-                    "Contractor": h_rec.get("contractor", ""),
-                    "Items Count": h_rec.get("items_count", len(h_rec.get("items", []))),
-                    "Grand Total (EGP)": round(clean_float(h_rec.get("grand_total", 0.0)), 2),
-                })
-                for it in h_rec.get("items", []):
-                    ic = clean_cell_str(it.get("Item_Code", "")) or clean_cell_str(it.get("Description", ""))[:30]
-                    rt = clean_cell_str(it.get("Rate_Type", "")) or "—"
-                    cum_key = (ic, rt)
-                    if cum_key not in cum_map:
-                        cum_map[cum_key] = {
-                            "Item": it.get("Item_Code", ""),
-                            "Description": it.get("Description", ""),
-                            "Unit": it.get("Unit", ""),
-                            "Rate Type": rt,
-                            "Cumulative Qty": 0.0,
-                            "Cumulative Cost (EGP)": 0.0,
-                        }
-                    cum_map[cum_key]["Cumulative Qty"] = round(
-                        cum_map[cum_key]["Cumulative Qty"] + clean_float(it.get("W.O Qty", 0.0)), 2
+            # Local Storage Status Pill
+            ls_ok = bool(st.session_state.get("agr_wo_ls_available", True))
+            ls_color = "#34d399" if ls_ok else "#fbbf24"
+            ls_label = (
+                f"💾 Saved locally on this device (Browser Storage) • Schema v{WO_SCHEMA_VERSION} • {len(history)} Work Order(s)"
+                if ls_ok
+                else "⚠️ Browser localStorage is restricted — please use Backup (.json) below to save your Work Orders."
+            )
+            st.markdown(
+                f"""<div dir="ltr" style="padding:7px 12px; margin-bottom:10px; border-radius:8px;
+                    background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.35);
+                    color:{ls_color}; font-size:0.84rem; font-weight:700;">
+                    {ls_label}
+                </div>""",
+                unsafe_allow_html=True,
+            )
+
+            mgr_notice = st.session_state.pop("agr_wo_mgr_notice", "")
+            if mgr_notice:
+                st.success(mgr_notice)
+            mgr_error = st.session_state.pop("agr_wo_mgr_error", "")
+            if mgr_error:
+                st.error(mgr_error)
+
+            if not history:
+                st.info("ℹ️ No Work Orders saved on this device yet. Generate a Work Order above or restore a `.json` backup below.")
+            else:
+                # ── 7a. Interactive Work Order Actions (Open/Edit, Preview, Download Excel, Delete) ──
+                rev_history = list(reversed(history))
+                wo_labels: List[str] = []
+                wo_by_label: Dict[str, Dict[str, Any]] = {}
+                for _idx_r, _rec_r in enumerate(rev_history):
+                    _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}")
+                    _site = str(_rec_r.get("project_site") or "—").strip() or "—"
+                    _dt = str(_rec_r.get("issue_date") or "—")
+                    _gt = round(clean_float(_rec_r.get("grand_total", 0.0)), 2)
+                    _cnt = int(_rec_r.get("items_count") or len(_rec_r.get("items", [])))
+                    _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP  ({_cnt} items)"
+                    if _lbl in wo_by_label:
+                        _lbl = f"{_lbl}  [{_rec_r.get('id', _idx_r)[-4:]}]"
+                    wo_labels.append(_lbl)
+                    wo_by_label[_lbl] = _rec_r
+
+                selected_lbl = st.selectbox(
+                    "📌 Select a Saved Work Order:",
+                    options=wo_labels,
+                    key="agr_wo_mgr_select",
+                )
+                sel_rec = wo_by_label.get(selected_lbl)
+
+                if sel_rec is not None:
+                    sel_id = str(sel_rec.get("id") or "")
+                    sel_no = str(sel_rec.get("wo_number") or "WorkOrder")
+                    sel_df = pd.DataFrame(sel_rec.get("items", []))
+                    sel_df = sel_df[[c for c in _WO_DISPLAY_COLS if c in sel_df.columns]] if not sel_df.empty else pd.DataFrame(columns=_WO_DISPLAY_COLS)
+                    sel_xlsx = export_wo_to_excel(sel_rec, sel_df)
+                    sel_safe_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", sel_no)
+
+                    act_c1, act_c2, act_c3, act_c4 = st.columns(4)
+                    with act_c1:
+                        if st.button(
+                            "📂 Open / Edit",
+                            key=f"agr_wo_mgr_open_{sel_id}",
+                            help="Load this Work Order into the Cart, Cost Plus, and Form to review or edit.",
+                            type="primary",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["_agr_pending_wo_load"] = sel_rec
+                            st.session_state["agr_wo_mgr_pending_del_id"] = ""
+                            st.rerun()
+                    with act_c2:
+                        if st.button(
+                            "👁️ Preview",
+                            key=f"agr_wo_mgr_preview_{sel_id}",
+                            help="Show this Work Order in the Output & Export panel without changing your current Cart.",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["agr_last_wo"] = sel_rec
+                            st.session_state["agr_wo_just_generated"] = True
+                            st.session_state["agr_wo_mgr_pending_del_id"] = ""
+                            st.rerun()
+                    with act_c3:
+                        st.download_button(
+                            label="📥 Download Excel",
+                            data=sel_xlsx,
+                            file_name=f"{sel_safe_fn}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key=f"agr_wo_mgr_dl_{sel_id}",
+                            **_BTN_STRETCH_KWARGS,
+                        )
+                    with act_c4:
+                        if st.button(
+                            "🗑️ Delete",
+                            key=f"agr_wo_mgr_del_{sel_id}",
+                            help="Delete this saved Work Order from your device.",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["agr_wo_mgr_pending_del_id"] = sel_id
+                            st.rerun()
+
+                    # Two-step delete confirmation
+                    if str(st.session_state.get("agr_wo_mgr_pending_del_id") or "") == sel_id:
+                        st.warning(f"⚠️ Are you sure you want to permanently delete Work Order **'{sel_no}'** from this device?")
+                        dc1, dc2 = st.columns(2)
+                        with dc1:
+                            if st.button(
+                                "✅ Yes, Delete Permanently",
+                                key=f"agr_wo_mgr_del_yes_{sel_id}",
+                                type="primary",
+                                **_BTN_STRETCH_KWARGS,
+                            ):
+                                new_hist = [h for h in history if str(h.get("id", "")) != sel_id]
+                                persist_wo_history(new_hist)
+                                if str(st.session_state.get("agr_wo_editing_id") or "") == sel_id:
+                                    st.session_state["agr_wo_editing_id"] = ""
+                                    st.session_state["agr_wo_editing_number"] = ""
+                                if isinstance(st.session_state.get("agr_last_wo"), dict) and str(st.session_state["agr_last_wo"].get("id", "")) == sel_id:
+                                    st.session_state["agr_last_wo"] = None
+                                st.session_state["agr_wo_mgr_pending_del_id"] = ""
+                                st.session_state["agr_wo_mgr_notice"] = f"🗑️ Deleted Work Order '{sel_no}' from local storage."
+                                st.rerun()
+                        with dc2:
+                            if st.button(
+                                "✖️ Cancel",
+                                key=f"agr_wo_mgr_del_no_{sel_id}",
+                                **_BTN_STRETCH_KWARGS,
+                            ):
+                                st.session_state["agr_wo_mgr_pending_del_id"] = ""
+                                st.rerun()
+
+                # ── 7b. Issued Work Orders Summary & Cumulative Consumed Quantities ──
+                hist_summary = []
+                cum_map: Dict[tuple, Dict[str, Any]] = {}
+                for h_rec in rev_history:
+                    hist_summary.append({
+                        "W.O No.": h_rec.get("wo_number", ""),
+                        "Issue Date": h_rec.get("issue_date", ""),
+                        "Project / Site": h_rec.get("project_site", ""),
+                        "Contractor": h_rec.get("contractor", ""),
+                        "Items Count": h_rec.get("items_count", len(h_rec.get("items", []))),
+                        "Grand Total (EGP)": round(clean_float(h_rec.get("grand_total", 0.0)), 2),
+                        "Updated At": h_rec.get("updated_at", h_rec.get("created_at", "")),
+                    })
+                    for it in h_rec.get("items", []):
+                        ic = clean_cell_str(it.get("Item_Code", "")) or clean_cell_str(it.get("Description", ""))[:30]
+                        rt = clean_cell_str(it.get("Rate_Type", "")) or "—"
+                        cum_key = (ic, rt)
+                        if cum_key not in cum_map:
+                            cum_map[cum_key] = {
+                                "Item": it.get("Item_Code", ""),
+                                "Description": it.get("Description", ""),
+                                "Unit": it.get("Unit", ""),
+                                "Rate Type": rt,
+                                "Cumulative Qty": 0.0,
+                                "Cumulative Cost (EGP)": 0.0,
+                            }
+                        cum_map[cum_key]["Cumulative Qty"] = round(
+                            cum_map[cum_key]["Cumulative Qty"] + clean_float(it.get("W.O Qty", 0.0)), 2
+                        )
+                        cum_map[cum_key]["Cumulative Cost (EGP)"] = round(
+                            cum_map[cum_key]["Cumulative Cost (EGP)"] + clean_float(it.get("Total_Price", 0.0)), 2
+                        )
+
+                st.markdown("**📋 Saved Work Orders:**")
+                st.dataframe(pd.DataFrame(hist_summary), hide_index=True, **_DF_STRETCH_KWARGS)
+
+                if cum_map:
+                    st.markdown("**📊 Cumulative Consumed Quantities per Item:**")
+                    st.dataframe(pd.DataFrame(list(cum_map.values())), hide_index=True, **_DF_STRETCH_KWARGS)
+
+            # ── 7c. Backup & Restore JSON (Transfer / Archive Across Browsers or Devices) ──
+            st.markdown("---")
+            st.markdown("**💼 Backup & Restore Work Orders (`.json`)**")
+            bk_c1, bk_c2 = st.columns([1.2, 2.0])
+            with bk_c1:
+                bk_bytes = build_wo_backup_json(history)
+                bk_date = datetime.date.today().strftime("%Y-%m-%d")
+                st.download_button(
+                    label=f"💾 Download Backup ({len(history)} W.O)",
+                    data=bk_bytes,
+                    file_name=f"Petromaint_WO_Backup_{bk_date}.json",
+                    mime="application/json",
+                    key="agr_wo_mgr_backup_dl_btn",
+                    disabled=(len(history) == 0),
+                    **_BTN_STRETCH_KWARGS,
+                )
+            with bk_c2:
+                restored_file = st.file_uploader(
+                    "📂 Restore / Import Backup (.json):",
+                    type=["json"],
+                    key="agr_wo_mgr_restore_uploader",
+                    label_visibility="collapsed",
+                )
+                has_backup_file = restored_file is not None
+                rc1, rc2 = st.columns(2, vertical_alignment="center")
+                with rc1:
+                    btn_merge_backup = st.button(
+                        "🔀 Merge Backup",
+                        key="agr_wo_mgr_restore_merge_btn",
+                        type="primary",
+                        disabled=(not has_backup_file),
+                        help="Keep existing Work Orders. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
+                        **_BTN_STRETCH_KWARGS,
                     )
-                    cum_map[cum_key]["Cumulative Cost (EGP)"] = round(
-                        cum_map[cum_key]["Cumulative Cost (EGP)"] + clean_float(it.get("Total_Price", 0.0)), 2
+                with rc2:
+                    btn_replace_backup = st.button(
+                        "♻️ Replace All",
+                        key="agr_wo_mgr_restore_replace_btn",
+                        disabled=(not has_backup_file),
+                        help="Overwrite all currently saved Work Orders on this device with the uploaded JSON backup.",
+                        **_BTN_STRETCH_KWARGS,
                     )
 
-            st.markdown("**📋 Issued Work Orders:**")
-            st.dataframe(pd.DataFrame(hist_summary), hide_index=True, **_DF_STRETCH_KWARGS)
-
-            if cum_map:
-                st.markdown("**📊 Cumulative Consumed Quantities per Item:**")
-                st.dataframe(pd.DataFrame(list(cum_map.values())), hide_index=True, **_DF_STRETCH_KWARGS)
+                if has_backup_file and (btn_merge_backup or btn_replace_backup):
+                    parsed_recs, parse_err = parse_wo_backup_json(restored_file.getvalue())
+                    if parse_err:
+                        st.session_state["agr_wo_mgr_error"] = f"⚠️ {parse_err}"
+                        st.rerun()
+                    else:
+                        mode_key = "replace" if btn_replace_backup else "merge"
+                        merged_hist, added_n, archived_n = merge_wo_histories(
+                            history, parsed_recs, mode=mode_key
+                        )
+                        persist_wo_history(merged_hist)
+                        st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(merged_hist)
+                        if mode_key == "replace":
+                            st.session_state["agr_wo_mgr_notice"] = (
+                                f"✅ Restored {len(merged_hist)} Work Order(s) (replaced previous list)."
+                            )
+                        else:
+                            st.session_state["agr_wo_mgr_notice"] = (
+                                f"✅ Merged backup: {added_n} added, {archived_n} existing archived as '- Old N' (Total: {len(merged_hist)})."
+                            )
+                        st.rerun()
 
 
 # Backward-compatible alias
