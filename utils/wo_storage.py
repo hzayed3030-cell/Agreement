@@ -209,20 +209,192 @@ def migrate_wo_history(records: Any) -> List[Dict[str, Any]]:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+# Projects / Sites List Helpers
+# ═════════════════════════════════════════════════════════════════════════════
+
+def normalize_project_names(projects: Any) -> List[str]:
+    """Clean, strip, and deduplicate (case-insensitive) a list of project names."""
+    if not isinstance(projects, list):
+        return []
+    out: List[str] = []
+    seen_lower: set[str] = set()
+    for raw in projects:
+        name = " ".join(str(raw or "").split()).strip()
+        if not name:
+            continue
+        low = name.lower()
+        if low in seen_lower:
+            continue
+        seen_lower.add(low)
+        out.append(name)
+    return out
+
+
+def extract_projects_from_history(history: List[Dict[str, Any]]) -> List[str]:
+    """Extract unique non-empty project_site names from saved Work Orders."""
+    if not isinstance(history, list):
+        return []
+    raw_names = [
+        str(rec.get("project_site") or "").strip()
+        for rec in history
+        if isinstance(rec, dict)
+    ]
+    return normalize_project_names(raw_names)
+
+
+def get_projects_list() -> List[str]:
+    """Return the current user's saved Projects / Sites list from session state."""
+    if "agr_projects_list" not in st.session_state:
+        st.session_state["agr_projects_list"] = []
+    return list(st.session_state["agr_projects_list"])
+
+
+def persist_projects_list(projects: List[str]) -> List[str]:
+    """Update Projects / Sites list in session state and schedule browser localStorage write."""
+    cleaned = normalize_project_names(projects)
+    st.session_state["agr_projects_list"] = cleaned
+    st.session_state["agr_wo_ls_hydrated"] = True
+    st.session_state["agr_wo_ls_write_seq"] = int(st.session_state.get("agr_wo_ls_write_seq", 0)) + 1
+    st.session_state["agr_wo_ls_needs_write"] = True
+    return cleaned
+
+
+def add_project_name(name: str) -> Tuple[bool, str, List[str]]:
+    """Add a new project name if non-empty and not a duplicate (case-insensitive)."""
+    cleaned_name = " ".join(str(name or "").split()).strip()
+    if not cleaned_name:
+        return False, "يرجى إدخال اسم المشروع أولاً.", get_projects_list()
+    cur = get_projects_list()
+    if any(p.lower() == cleaned_name.lower() for p in cur):
+        return False, f"المشروع '{cleaned_name}' موجود بالفعل في القائمة.", cur
+    cur.append(cleaned_name)
+    saved = persist_projects_list(cur)
+    return True, f"تمت إضافة المشروع '{cleaned_name}' بنجاح.", saved
+
+
+def rename_project_name(
+    old_name: str,
+    new_name: str,
+    update_existing_wos: bool = True,
+) -> Tuple[bool, str, int]:
+    """
+    Rename an existing project in `agr_projects_list`, and optionally cascade the
+    rename to all saved Work Orders whose `project_site` matches `old_name`.
+    """
+    old_clean = " ".join(str(old_name or "").split()).strip()
+    new_clean = " ".join(str(new_name or "").split()).strip()
+    if not old_clean or not new_clean:
+        return False, "يرجى إدخال الاسم الجديد للمشروع.", 0
+    if old_clean == new_clean:
+        return False, "الاسم الجديد مطابق للاسم الحالي.", 0
+
+    cur = get_projects_list()
+    old_low = old_clean.lower()
+    new_low = new_clean.lower()
+
+    # Prevent collision with a different existing project
+    if new_low != old_low and any(p.lower() == new_low for p in cur):
+        return False, f"يوجد مشروع آخر بنفس الاسم '{new_clean}'.", 0
+
+    replaced = False
+    new_list: List[str] = []
+    for p in cur:
+        if p.lower() == old_low and not replaced:
+            new_list.append(new_clean)
+            replaced = True
+        else:
+            new_list.append(p)
+    if not replaced:
+        new_list.append(new_clean)
+
+    updated_wos = 0
+    if update_existing_wos:
+        hist = get_wo_history()
+        for rec in hist:
+            if isinstance(rec, dict) and str(rec.get("project_site") or "").strip().lower() == old_low:
+                rec["project_site"] = new_clean
+                updated_wos += 1
+        if updated_wos > 0:
+            st.session_state["agr_wo_history"] = migrate_wo_history(hist)
+
+    persist_projects_list(new_list)
+    if updated_wos > 0:
+        msg = f"تم تعديل اسم المشروع إلى '{new_clean}' وتحديث {updated_wos} أمر عمل مرتبط به."
+    else:
+        msg = f"تم تعديل اسم المشروع إلى '{new_clean}' بنجاح."
+    return True, msg, updated_wos
+
+
+def delete_project_name(name: str) -> Tuple[bool, str]:
+    """Remove a project name from the Projects list without deleting any saved Work Orders."""
+    target = " ".join(str(name or "").split()).strip()
+    if not target:
+        return False, "لم يتم تحديد مشروع للحذف."
+    cur = get_projects_list()
+    target_low = target.lower()
+    new_list = [p for p in cur if p.lower() != target_low]
+    if len(new_list) == len(cur):
+        return False, f"المشروع '{target}' غير موجود في القائمة."
+    persist_projects_list(new_list)
+    return True, f"تم حذف المشروع '{target}' من قائمة المشاريع (أوامر العمل السابقة محفوظة كما هي)."
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 # Backup & Restore JSON Helpers
 # ═════════════════════════════════════════════════════════════════════════════
 
-def build_wo_backup_json(history: List[Dict[str, Any]]) -> bytes:
-    """Serialize Work Orders into a versioned UTF-8 JSON backup file."""
+def build_wo_backup_json(
+    history: List[Dict[str, Any]],
+    projects: Optional[List[str]] = None,
+) -> bytes:
+    """Serialize Work Orders and Projects list into a versioned UTF-8 JSON backup file."""
     migrated = migrate_wo_history(history)
+    proj_list = normalize_project_names(projects if projects is not None else get_projects_list())
     payload = {
         "format": WO_BACKUP_FORMAT,
         "schema_version": WO_SCHEMA_VERSION,
         "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "count": len(migrated),
+        "projects": proj_list,
         "work_orders": migrated,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def parse_wo_backup_json_with_projects(
+    raw_bytes: bytes,
+) -> Tuple[List[Dict[str, Any]], List[str], str]:
+    """
+    Parse an uploaded JSON backup file and return `(records, projects, error_msg)`.
+    Backward-compatible with older backups that did not include a `projects` key.
+    """
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+        data = json.loads(text)
+    except Exception as exc:
+        return [], [], f"Invalid JSON file: {exc}"
+
+    if isinstance(data, dict):
+        if isinstance(data.get("work_orders"), list):
+            records = migrate_wo_history(data["work_orders"])
+            raw_projs = data.get("projects")
+            if isinstance(raw_projs, list):
+                projects = normalize_project_names(raw_projs + extract_projects_from_history(records))
+            else:
+                projects = extract_projects_from_history(records)
+            return records, projects, ""
+        # Also tolerate a single Work Order dict
+        if "wo_number" in data and isinstance(data.get("items"), list):
+            single = migrate_wo_record(data)
+            recs = [single] if single else []
+            return recs, extract_projects_from_history(recs), ""
+        return [], [], "JSON object does not contain a valid 'work_orders' list."
+
+    if isinstance(data, list):
+        records = migrate_wo_history(data)
+        return records, extract_projects_from_history(records), ""
+
+    return [], [], "Unsupported JSON structure. Expected a Work Orders backup file."
 
 
 def parse_wo_backup_json(raw_bytes: bytes) -> Tuple[List[Dict[str, Any]], str]:
@@ -230,27 +402,8 @@ def parse_wo_backup_json(raw_bytes: bytes) -> Tuple[List[Dict[str, Any]], str]:
     Parse an uploaded JSON backup file (either the versioned backup envelope or a
     legacy plain JSON list such as `wo_history.json`) and migrate all records.
     """
-    try:
-        text = raw_bytes.decode("utf-8-sig")
-        data = json.loads(text)
-    except Exception as exc:
-        return [], f"Invalid JSON file: {exc}"
-
-    if isinstance(data, dict):
-        if isinstance(data.get("work_orders"), list):
-            records = migrate_wo_history(data["work_orders"])
-            return records, ""
-        # Also tolerate a single Work Order dict
-        if "wo_number" in data and isinstance(data.get("items"), list):
-            single = migrate_wo_record(data)
-            return ([single] if single else []), ""
-        return [], "JSON object does not contain a valid 'work_orders' list."
-
-    if isinstance(data, list):
-        records = migrate_wo_history(data)
-        return records, ""
-
-    return [], "Unsupported JSON structure. Expected a Work Orders backup file."
+    records, _projects, err = parse_wo_backup_json_with_projects(raw_bytes)
+    return records, err
 
 
 def _wo_content_signature(rec: Dict[str, Any]) -> str:
@@ -408,6 +561,15 @@ def _on_wo_ls_bridge_change() -> None:
             records = payload.get("records")
             migrated = migrate_wo_history(records if isinstance(records, list) else [])
             st.session_state["agr_wo_history"] = migrated
+
+            # Hydrate saved Projects list (or auto-seed from existing Work Orders on first upgrade)
+            has_projects_key = bool(payload.get("has_projects_key", False))
+            raw_projects = payload.get("projects")
+            if has_projects_key and isinstance(raw_projects, list):
+                st.session_state["agr_projects_list"] = normalize_project_names(raw_projects)
+            else:
+                st.session_state["agr_projects_list"] = extract_projects_from_history(migrated)
+
             st.session_state["agr_wo_ls_hydrated"] = True
             st.session_state["agr_wo_ls_available"] = bool(payload.get("ls_available", True))
 
@@ -440,6 +602,8 @@ def mount_wo_local_storage_bridge() -> None:
     """
     if "agr_wo_history" not in st.session_state:
         st.session_state["agr_wo_history"] = []
+    if "agr_projects_list" not in st.session_state:
+        st.session_state["agr_projects_list"] = []
     if "agr_wo_ls_hydrated" not in st.session_state:
         st.session_state["agr_wo_ls_hydrated"] = False
     if "agr_wo_ls_available" not in st.session_state:
@@ -486,14 +650,17 @@ def mount_wo_local_storage_bridge() -> None:
             try {{
               var store = (window.parent && window.parent.localStorage) ? window.parent.localStorage : window.localStorage;
               var raw = store.getItem(STORAGE_KEY);
-              if (!raw) return {{ ls_available: true, records: [] }};
+              if (!raw) return {{ ls_available: true, records: [], has_projects_key: false, projects: [] }};
               var parsed = JSON.parse(raw);
-              if (Array.isArray(parsed)) return {{ ls_available: true, records: parsed }};
-              if (parsed && Array.isArray(parsed.work_orders)) return {{ ls_available: true, records: parsed.work_orders }};
-              return {{ ls_available: true, records: [] }};
+              if (Array.isArray(parsed)) return {{ ls_available: true, records: parsed, has_projects_key: false, projects: [] }};
+              if (parsed && Array.isArray(parsed.work_orders)) {{
+                var hasP = Object.prototype.hasOwnProperty.call(parsed, 'projects') && Array.isArray(parsed.projects);
+                return {{ ls_available: true, records: parsed.work_orders, has_projects_key: hasP, projects: hasP ? parsed.projects : [] }};
+              }}
+              return {{ ls_available: true, records: [], has_projects_key: false, projects: [] }};
             }} catch (err) {{
               console.warn('WO localStorage read error:', err);
-              return {{ ls_available: false, records: [] }};
+              return {{ ls_available: false, records: [], has_projects_key: false, projects: [] }};
             }}
           }}
 
@@ -507,7 +674,9 @@ def mount_wo_local_storage_bridge() -> None:
                 action: 'hydrate',
                 nonce: Date.now(),
                 ls_available: res.ls_available,
-                records: res.records
+                records: res.records,
+                has_projects_key: res.has_projects_key,
+                projects: res.projects
               }});
               var proto = ((window.parent && window.parent.HTMLInputElement) || window.HTMLInputElement).prototype;
               var desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -546,6 +715,7 @@ def mount_wo_local_storage_bridge() -> None:
             "format": WO_BACKUP_FORMAT,
             "schema_version": WO_SCHEMA_VERSION,
             "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "projects": normalize_project_names(st.session_state.get("agr_projects_list", [])),
             "work_orders": st.session_state.get("agr_wo_history", []),
         }
         payload_js = _safe_json_for_script(envelope)

@@ -9,8 +9,10 @@ Run with:
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import sys
+import time
 from typing import Any, Dict
 
 # Ensure project root is always first in sys.path regardless of working directory
@@ -712,11 +714,15 @@ def _evict_local_project_modules() -> None:
         sys.modules.pop(mod_name, None)
 
 
-@st.fragment(run_every="2s")
+_CODE_WATCH_AUTO_APPLY_SECONDS = 4.0
+
+
+@st.fragment(run_every="1s")
 def _render_live_code_watcher() -> None:
     """
     Periodic non-blocking disk watcher that pops up a temporary floating overlay
-    ('Rerun' & 'Auto Rerun') ONLY when project files change on disk (zero permanent UI footprint).
+    ('Rerun' & 'Always Rerun') for a few seconds when project files change on disk,
+    then automatically dismisses and applies the new code even if no button is clicked.
     """
     loaded_mtime = float(st.session_state.get("loaded_code_mtime", 0.0))
     current_mtime, latest_file = _get_project_code_snapshot(APP_DIR)
@@ -724,11 +730,29 @@ def _render_live_code_watcher() -> None:
 
     if loaded_mtime > 0.0 and current_mtime > loaded_mtime + 1e-6:
         if auto_enabled:
+            st.session_state.pop("_code_watch_detected_at", None)
+            st.session_state.pop("_code_watch_seen_mtime", None)
             st.session_state["loaded_code_mtime"] = current_mtime
             _evict_local_project_modules()
             st.rerun(scope="app")
             return
 
+        now_ts = time.time()
+        seen_mtime = float(st.session_state.get("_code_watch_seen_mtime", 0.0))
+        if abs(current_mtime - seen_mtime) > 1e-6 or "_code_watch_detected_at" not in st.session_state:
+            st.session_state["_code_watch_seen_mtime"] = current_mtime
+            st.session_state["_code_watch_detected_at"] = now_ts
+
+        elapsed = now_ts - float(st.session_state.get("_code_watch_detected_at", now_ts))
+        if elapsed >= _CODE_WATCH_AUTO_APPLY_SECONDS:
+            st.session_state.pop("_code_watch_detected_at", None)
+            st.session_state.pop("_code_watch_seen_mtime", None)
+            st.session_state["loaded_code_mtime"] = current_mtime
+            _evict_local_project_modules()
+            st.rerun(scope="app")
+            return
+
+        remaining_sec = max(1, int(math.ceil(_CODE_WATCH_AUTO_APPLY_SECONDS - elapsed)))
         file_pill = (
             f'<span class="code-watch-file-tag" dir="ltr">📄 {latest_file}</span>'
             if latest_file
@@ -739,33 +763,43 @@ def _render_live_code_watcher() -> None:
                 f"""<div class="code-watch-banner" dir="auto">
                     <span>🔄 تم تعديل الكود &nbsp;|&nbsp; Source file changed</span>
                     {file_pill}
+                    <span style="font-size:0.84rem; font-weight:700; color:#fed7aa; opacity:0.95;">
+                        سيتم تطبيق التعديلات تلقائياً خلال {remaining_sec} ثوانٍ...
+                    </span>
                 </div>""",
                 unsafe_allow_html=True,
             )
             wc1, wc2 = st.columns(2, gap="medium", vertical_alignment="center")
             with wc1:
                 if st.button("🔄 Rerun", key="live_code_rerun_btn", **_BTN_STRETCH_KWARGS):
+                    st.session_state.pop("_code_watch_detected_at", None)
+                    st.session_state.pop("_code_watch_seen_mtime", None)
                     st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
                     _evict_local_project_modules()
                     st.rerun(scope="app")
             with wc2:
                 if st.button("⚡ Always Rerun", key="live_code_auto_btn", **_BTN_STRETCH_KWARGS):
+                    st.session_state.pop("_code_watch_detected_at", None)
+                    st.session_state.pop("_code_watch_seen_mtime", None)
                     st.session_state["auto_rerun_enabled"] = True
                     st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
                     _evict_local_project_modules()
                     st.rerun(scope="app")
-    elif auto_enabled:
-        with st.container(key="live_code_auto_pill"):
-            bc1, bc2 = st.columns([2.2, 1.0], gap="small", vertical_alignment="center")
-            with bc1:
-                st.markdown(
-                    """<div class="auto-rerun-status-badge" dir="ltr">⚡ Always Rerun: ON</div>""",
-                    unsafe_allow_html=True,
-                )
-            with bc2:
-                if st.button("✕", key="live_code_auto_off_btn", help="Turn off Always Rerun", **_BTN_STRETCH_KWARGS):
-                    st.session_state["auto_rerun_enabled"] = False
-                    st.rerun(scope="fragment")
+    else:
+        st.session_state.pop("_code_watch_detected_at", None)
+        st.session_state.pop("_code_watch_seen_mtime", None)
+        if auto_enabled:
+            with st.container(key="live_code_auto_pill"):
+                bc1, bc2 = st.columns([2.2, 1.0], gap="small", vertical_alignment="center")
+                with bc1:
+                    st.markdown(
+                        """<div class="auto-rerun-status-badge" dir="ltr">⚡ Always Rerun: ON</div>""",
+                        unsafe_allow_html=True,
+                    )
+                with bc2:
+                    if st.button("✕", key="live_code_auto_off_btn", help="Turn off Always Rerun", **_BTN_STRETCH_KWARGS):
+                        st.session_state["auto_rerun_enabled"] = False
+                        st.rerun(scope="fragment")
 
 
 def _is_local_dev_environment() -> bool:

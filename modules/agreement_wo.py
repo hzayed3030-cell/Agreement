@@ -52,13 +52,20 @@ from utils.iframe_helper import render_html_iframe
 from utils.sound_alert import play_warning_sound
 from utils.wo_storage import (
     WO_SCHEMA_VERSION,
+    add_project_name,
     build_wo_backup_json,
+    delete_project_name,
+    extract_projects_from_history,
+    get_projects_list,
     get_wo_history,
     merge_wo_histories,
     migrate_wo_record,
     mount_wo_local_storage_bridge,
-    parse_wo_backup_json,
+    normalize_project_names,
+    parse_wo_backup_json_with_projects,
+    persist_projects_list,
     persist_wo_history,
+    rename_project_name,
 )
 
 
@@ -734,6 +741,147 @@ def _render_wo_duplicate_error_modal(duplicate_wo: str) -> None:
         backdrop.appendChild(card);
         pDoc.body.appendChild(backdrop);
         setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 30);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(modal_html, height=1, hidden=True)
+
+
+def _render_project_duplicate_error_modal(
+    duplicate_name: str,
+    target_input_key: str = "agr_proj_add_input",
+) -> None:
+    """Render a centered red-background warning modal when a Project name already exists; on OK/X, close & focus/select the input."""
+    dup_json = json.dumps(str(duplicate_name or ""), ensure_ascii=False)
+    key_json = json.dumps(str(target_input_key or "agr_proj_add_input"), ensure_ascii=False)
+    nonce_ns = time.time_ns()
+
+    modal_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- proj-dup-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pWin = window.parent || window;
+        var pDoc = (pWin && pWin.document) ? pWin.document : document;
+        var MODAL_ID = 'agr-proj-duplicate-err-modal';
+        var old = pDoc.getElementById(MODAL_ID);
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        if (pWin.__agrProjDupKeyHandler) {{
+          try {{ pWin.removeEventListener('keydown', pWin.__agrProjDupKeyHandler, true); }} catch(e) {{}}
+          pWin.__agrProjDupKeyHandler = null;
+        }}
+
+        var dupName = {dup_json};
+        var targetKey = {key_json};
+
+        /* Define close + focus handler directly on parent window so it remains active even if the hidden iframe unmounts */
+        pWin.__agrCloseProjDupModal = function(ev) {{
+          try {{
+            if (ev) {{
+              if (typeof ev.preventDefault === 'function') ev.preventDefault();
+              if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+              if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            }}
+          }} catch(e) {{}}
+          try {{
+            if (pWin.__agrProjDupKeyHandler) {{
+              pWin.removeEventListener('keydown', pWin.__agrProjDupKeyHandler, true);
+              pWin.__agrProjDupKeyHandler = null;
+            }}
+          }} catch(e) {{}}
+          try {{
+            var m = pDoc.getElementById(MODAL_ID);
+            if (m && m.parentNode) m.parentNode.removeChild(m);
+          }} catch(e) {{}}
+          pWin.setTimeout(function() {{
+            try {{
+              var inp = null;
+              if (targetKey) {{
+                inp = pDoc.querySelector('.st-key-' + targetKey + ' input');
+              }}
+              if (!inp) {{
+                inp = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stTextInput"] input');
+              }}
+              if (!inp) {{
+                inp = pDoc.querySelector('[role="dialog"] [data-testid="stTextInput"] input');
+              }}
+              if (inp) {{
+                inp.focus();
+                if (typeof inp.select === 'function') {{
+                  inp.select();
+                }}
+              }}
+            }} catch(e) {{}}
+          }}, 45);
+          return false;
+        }};
+
+        pWin.__agrProjDupKeyHandler = function(ev) {{
+          if (!pDoc.getElementById(MODAL_ID)) {{
+            try {{ pWin.removeEventListener('keydown', pWin.__agrProjDupKeyHandler, true); }} catch(e) {{}}
+            pWin.__agrProjDupKeyHandler = null;
+            return;
+          }}
+          if (ev.key === 'Escape' || ev.key === 'Enter') {{
+            pWin.__agrCloseProjDupModal(ev);
+          }}
+        }};
+
+        var backdrop = pDoc.createElement('div');
+        backdrop.id = MODAL_ID;
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:9999999;pointer-events:auto;background:rgba(0,0,0,0.65);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;';
+        backdrop.setAttribute('onclick', 'if(event.target===this && window.__agrCloseProjDupModal){{window.__agrCloseProjDupModal(event);}}');
+
+        var card = pDoc.createElement('div');
+        card.style.cssText = 'pointer-events:auto;background:linear-gradient(145deg,#dc2626 0%,#991b1b 100%);border:2.5px solid #fca5a5;border-radius:14px;max-width:520px;width:94%;color:#ffffff;box-shadow:0 22px 60px rgba(220,38,38,0.58),0 0 0 1px rgba(254,202,202,0.32);overflow:hidden;text-align:center;';
+        card.setAttribute('onclick', 'event.stopPropagation();');
+
+        var hdr = pDoc.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(127,29,29,0.88);border-bottom:1.5px solid rgba(254,202,202,0.38);';
+        var title = pDoc.createElement('div');
+        title.style.cssText = 'font-size:16.5px;font-weight:900;color:#ffffff;letter-spacing:0.01em;';
+        title.textContent = '⚠️ تنبيه — اسم المشروع مكرر';
+        var closeX = pDoc.createElement('button');
+        closeX.type = 'button';
+        closeX.textContent = '✕';
+        closeX.style.cssText = 'pointer-events:auto;background:rgba(255,255,255,0.16);border:1.5px solid #fecaca;color:#ffffff;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;';
+        closeX.setAttribute('onclick', 'return window.__agrCloseProjDupModal ? window.__agrCloseProjDupModal(event) : false;');
+        hdr.appendChild(title);
+        hdr.appendChild(closeX);
+
+        var body = pDoc.createElement('div');
+        body.style.cssText = 'padding:22px 24px;font-size:16px;line-height:1.7;color:#ffffff;';
+
+        var mainMsg = pDoc.createElement('div');
+        mainMsg.style.cssText = 'font-size:17.5px;font-weight:900;color:#ffffff;margin-bottom:12px;';
+        mainMsg.textContent = 'هذا الاسم للمشروع مكرر، الرجاء اختيار اسم آخر.';
+        body.appendChild(mainMsg);
+
+        var subBox = pDoc.createElement('div');
+        subBox.style.cssText = 'padding:12px 16px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid rgba(254,202,202,0.45);font-size:15.5px;font-weight:800;color:#ffffff;';
+        subBox.textContent = 'اسم المشروع "' + dupName + '" موجود بالفعل في قائمة المشاريع — اضغط OK لتعديله واختيار اسم آخر.';
+        body.appendChild(subBox);
+
+        var footer = pDoc.createElement('div');
+        footer.style.cssText = 'padding:13px 20px;background:rgba(0,0,0,0.22);border-top:1px solid rgba(254,202,202,0.30);display:flex;justify-content:center;';
+        var okBtn = pDoc.createElement('button');
+        okBtn.type = 'button';
+        okBtn.textContent = 'OK';
+        okBtn.style.cssText = 'pointer-events:auto;padding:9px 40px;border-radius:8px;border:2px solid #ffffff;background:#b91c1c;color:#ffffff;font-size:16px;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.32);';
+        okBtn.setAttribute('onclick', 'return window.__agrCloseProjDupModal ? window.__agrCloseProjDupModal(event) : false;');
+        footer.appendChild(okBtn);
+
+        pWin.addEventListener('keydown', pWin.__agrProjDupKeyHandler, true);
+
+        card.appendChild(hdr);
+        card.appendChild(body);
+        card.appendChild(footer);
+        backdrop.appendChild(card);
+
+        /* Mount INSIDE the active Projects Manager [role="dialog"] so BaseWeb focus-lock / inert never blocks OK or X clicks */
+        var host = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)')
+                || pDoc.querySelector('[role="dialog"]')
+                || pDoc.body;
+        host.appendChild(backdrop);
+        pWin.setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 35);
       }} catch (e) {{}}
     }})();
     </script></body></html>"""
@@ -3077,6 +3225,725 @@ def _show_delete_cost_plus_dialog() -> None:
             st.rerun()
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# Saved Work Orders Manager — Delete Confirmation & Preview Modals
+# ═════════════════════════════════════════════════════════════════════════════
+
+_WO_NONE_OPTION = "لم يتم اختيار Work Order"
+_WO_DISPLAY_COLS = [
+    "Source", "Item_Code", "Description", "Unit",
+    "Rate_Type", "W.O Qty", "Unit_Price", "Total_Price",
+]
+
+
+def _dismiss_delete_wo_modal() -> None:
+    """Cancel and close the Saved Work Order deletion confirmation modal."""
+    st.session_state["agr_wo_mgr_pending_del_rec"] = None
+    st.session_state["play_delete_wo_beep"] = False
+
+
+@st.dialog(
+    "⚠️ تأكيد حذف الـ Work Order",
+    width="small",
+    dismissible=True,
+    on_dismiss=_dismiss_delete_wo_modal,
+)
+def _show_delete_wo_dialog() -> None:
+    """Centered red warning modal asking the user to confirm permanently deleting a saved Work Order."""
+    del_rec = st.session_state.get("agr_wo_mgr_pending_del_rec")
+    if not isinstance(del_rec, dict) or not del_rec.get("id"):
+        return
+
+    sel_id = str(del_rec.get("id") or "")
+    sel_no = str(del_rec.get("wo_number") or "WorkOrder")
+    sel_site = str(del_rec.get("project_site") or "").strip()
+    site_line = (
+        f'<div dir="auto" style="font-size:0.94rem; font-weight:700; color:#fef2f2; opacity:0.95; margin-top:4px;">'
+        f'الموقع: {html.escape(sel_site)}</div>'
+        if sel_site
+        else ""
+    )
+
+    st.markdown(
+        f"""
+        <style>
+        /* Force Vivid Red Background on Delete Work Order Confirmation Dialog */
+        [data-testid="stDialog"]:has(.wo-del-dialog-marker) [role="dialog"],
+        [role="dialog"]:has(.wo-del-dialog-marker),
+        [data-testid="stDialog"]:has(.wo-del-dialog-marker) > div:has([role="dialog"]) {{
+            background: linear-gradient(145deg, #dc3545 0%, #b91c1c 100%) !important;
+            background-color: #dc2626 !important;
+            border: 2.5px solid #fca5a5 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(220, 53, 69, 0.58), 0 0 0 1px rgba(254, 202, 202, 0.30) !important;
+            color: #ffffff !important;
+        }}
+        [data-testid="stDialog"]:has(.wo-del-dialog-marker) [role="dialog"] > div,
+        [role="dialog"]:has(.wo-del-dialog-marker) > div {{
+            background: transparent !important;
+        }}
+        [role="dialog"]:has(.wo-del-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.wo-del-dialog-marker) [slot="title"] *,
+        [role="dialog"]:has(.wo-del-dialog-marker) h1,
+        [role="dialog"]:has(.wo-del-dialog-marker) h2,
+        [role="dialog"]:has(.wo-del-dialog-marker) h3,
+        [role="dialog"]:has(.wo-del-dialog-marker) [data-testid="stDialogHeader"],
+        [role="dialog"]:has(.wo-del-dialog-marker) header {{
+            color: #ffffff !important;
+            font-weight: 900 !important;
+            background: transparent !important;
+        }}
+        [role="dialog"]:has(.wo-del-dialog-marker) button[aria-label="Close"] {{
+            color: #ffffff !important;
+        }}
+        [role="dialog"]:has(.wo-del-dialog-marker) button[aria-label="Close"] svg {{
+            fill: #ffffff !important;
+            color: #ffffff !important;
+        }}
+        /* Hide any lingering hover tooltips whenever a dialog is open */
+        div[data-baseweb="tooltip"],
+        [data-testid="stTooltipContent"] {{
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }}
+        </style>
+        <div class="wo-del-dialog-marker" style="display:none;"></div>
+        <div dir="auto" style="text-align:center; padding:8px 6px 18px 6px; color:#ffffff;">
+            <div style="font-size:1.18rem; font-weight:900; line-height:1.7;
+                text-shadow:0 1px 3px rgba(0,0,0,0.35);">
+                هل أنت متأكد من حذف أمر العمل نهائياً؟
+            </div>
+            <div dir="ltr" style="display:inline-block; margin-top:8px; padding:5px 14px;
+                border-radius:8px; background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.45);
+                font-size:1.02rem; font-weight:900; color:#ffffff;">
+                {html.escape(sel_no)}
+            </div>
+            {site_line}
+            <div style="font-size:0.86rem; font-weight:700; color:#fee2e2; margin-top:10px;">
+                ⚠️ تحذير: لا يمكن التراجع عن الحذف بعد التأكيد.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    c_confirm, c_cancel = st.columns(2, gap="medium")
+    with c_confirm:
+        if st.button("🗑️ تأكيد حذف الـ Work Order", key="wo_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+            cur_hist = get_wo_history()
+            new_hist = [h for h in cur_hist if str(h.get("id", "")) != sel_id]
+            persist_wo_history(new_hist)
+            if str(st.session_state.get("agr_wo_editing_id") or "") == sel_id:
+                st.session_state["agr_wo_editing_id"] = ""
+                st.session_state["agr_wo_editing_number"] = ""
+            if isinstance(st.session_state.get("agr_last_wo"), dict) and str(st.session_state["agr_last_wo"].get("id", "")) == sel_id:
+                st.session_state["agr_last_wo"] = None
+            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+            st.session_state["play_delete_wo_beep"] = False
+            st.session_state["_agr_reset_wo_mgr_select"] = True
+            st.session_state["agr_wo_mgr_notice"] = f"🗑️ تم حذف أمر العمل '{sel_no}' من الذاكرة المحلية بنجاح."
+            st.rerun()
+    with c_cancel:
+        if st.button("إلغاء", key="wo_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+            st.session_state["play_delete_wo_beep"] = False
+            st.rerun()
+
+
+def _dismiss_wo_preview_modal() -> None:
+    """Close the Saved Work Order preview modal."""
+    st.session_state["agr_wo_mgr_preview_rec"] = None
+
+
+@st.dialog(
+    "👁️ معاينة أمر العمل (Work Order Preview)",
+    width="large",
+    dismissible=True,
+    on_dismiss=_dismiss_wo_preview_modal,
+)
+def _show_wo_preview_dialog() -> None:
+    """Modal preview displaying full details, items table, and Excel download for a saved Work Order."""
+    prev_rec = st.session_state.get("agr_wo_mgr_preview_rec")
+    if not isinstance(prev_rec, dict):
+        return
+
+    wo_no = str(prev_rec.get("wo_number") or "WorkOrder")
+    issue_dt = str(prev_rec.get("issue_date") or "—")
+    site_val = str(prev_rec.get("project_site") or "—").strip() or "—"
+    contractor_val = str(prev_rec.get("contractor") or "—").strip() or "—"
+    grand_total = round(clean_float(prev_rec.get("grand_total", 0.0)), 2)
+
+    out_df = pd.DataFrame(prev_rec.get("items", []))
+    out_df = out_df[[c for c in _WO_DISPLAY_COLS if c in out_df.columns]] if not out_df.empty else pd.DataFrame(columns=_WO_DISPLAY_COLS)
+
+    m_c1, m_c2, m_c3, m_c4 = st.columns(4)
+    with m_c1:
+        st.metric("🔢 Work Order No.", wo_no)
+    with m_c2:
+        st.metric("📅 Issue Date", issue_dt)
+    with m_c3:
+        st.metric("📦 Selected Items", f"{len(out_df)} item(s)")
+    with m_c4:
+        st.metric("💰 Grand Total (EGP)", f"{grand_total:,.2f}")
+
+    st.markdown(
+        f"""<div dir="auto" style="padding:8px 12px; margin:4px 0 8px 0; border-radius:8px;
+            background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.32);
+            color:#e2e8f0; font-size:0.88rem; display:flex; flex-wrap:wrap; gap:18px;">
+            <span><strong>🏗️ Project / Site:</strong> {html.escape(site_val)}</span>
+            <span><strong>👷 Contractor:</strong> {html.escape(contractor_val)}</span>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    if str(prev_rec.get("work_description") or "").strip():
+        _wd_raw = str(prev_rec.get("work_description", ""))
+        _wd_dir = _detect_text_dir(_wd_raw)
+        _wd_align = "right" if _wd_dir == "rtl" else "left"
+        st.markdown(
+            f"""<div style="padding:8px 12px; margin:6px 0 10px 0;
+                border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
+                color:#e2e8f0; font-size:0.9rem;">
+                <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📋 Work Description / Scope of Work:</strong></div>
+                <div dir="{_wd_dir}" style="direction:{_wd_dir}; text-align:{_wd_align}; unicode-bidi:isolate;">{html.escape(_wd_raw).replace(chr(10), "<br/>")}</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+    st.dataframe(
+        out_df,
+        hide_index=True,
+        column_config={
+            "Source": st.column_config.TextColumn("Source"),
+            "Item_Code": st.column_config.TextColumn("Item Code"),
+            "Description": st.column_config.TextColumn("Description"),
+            "Unit": st.column_config.TextColumn("Unit"),
+            "Rate_Type": st.column_config.TextColumn("Rate Type"),
+            "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
+            "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
+            "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
+        },
+        **_DF_STRETCH_KWARGS,
+    )
+
+    xlsx_bytes = export_wo_to_excel(prev_rec, out_df)
+    safe_fname = re.sub(r"[^A-Za-z0-9_\-]+", "_", wo_no)
+    st.download_button(
+        label="📥 Download Work Order (.xlsx)",
+        data=xlsx_bytes,
+        file_name=f"{safe_fname}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+        key=f"agr_wo_prev_dl_{prev_rec.get('id', safe_fname)}",
+        **_BTN_STRETCH_KWARGS,
+    )
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Projects / Sites Master List Manager Modal (Add / Rename / Delete)
+# ═════════════════════════════════════════════════════════════════════════════
+
+_PROJECT_NONE_OPTION = "لم يتم اختيار مشروع"
+_PROJECT_FILTER_ALL = "الكل (All Projects)"
+
+
+def _dismiss_projects_manager_modal() -> None:
+    """Close the Projects / Sites Manager modal and clear pending delete confirmation."""
+    st.session_state["agr_projects_mgr_open"] = False
+    st.session_state["agr_proj_pending_del_name"] = ""
+    st.session_state["play_delete_proj_beep"] = False
+    st.session_state["agr_proj_dup_alert_name"] = ""
+    st.session_state["agr_proj_dup_alert_key"] = ""
+
+
+@st.dialog(
+    "🏗️ إدارة أسماء المشاريع (Projects / Sites Manager)",
+    width="medium",
+    dismissible=True,
+    on_dismiss=_dismiss_projects_manager_modal,
+)
+def _show_projects_manager_dialog() -> None:
+    """
+    Redesigned Projects / Sites Manager modal with 3 cleanly separated modes:
+    1) Add Project Name
+    2) Rename Project Name (completely separate from delete)
+    3) Remove Project Name from Project/Site dropdown (with whistle + red warning confirmation)
+    """
+    st.markdown(
+        """<style>
+        /* Balanced Compact RTL Layout for Projects / Sites Manager Dialog (Zero Overlap, Dynamic Height) */
+        [data-testid="stDialog"]:has(.proj-mgr-dialog-marker) {
+            overflow-y: auto !important;
+        }
+        [data-testid="stDialog"]:has(.proj-mgr-dialog-marker) > div {
+            align-items: safe center !important;
+            padding-top: 2vh !important;
+            padding-bottom: 2vh !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) {
+            direction: rtl !important;
+            text-align: right !important;
+            height: auto !important;
+            max-height: none !important;
+            overflow: visible !important;
+            margin: auto !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) > div {
+            height: auto !important;
+            max-height: none !important;
+            overflow: visible !important;
+        }
+        .proj-mgr-pills-wrap {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            height: auto;
+            line-height: 1.5;
+        }
+        .st-key-agr_proj_tab_add button,
+        .st-key-agr_proj_tab_edit button,
+        .st-key-agr_proj_tab_delete button {
+            font-size: 0.84rem !important;
+            padding: 0.30rem 0.50rem !important;
+            line-height: 1.25 !important;
+            height: 100% !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stElementContainer"]:has(.proj-mgr-dialog-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stVerticalBlock"] {
+            gap: 0.65rem !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stVerticalBlockBorderWrapper"],
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stLayoutWrapper"] > div[style*="border"] {
+            padding: 0.75rem 0.90rem !important;
+            box-sizing: border-box !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stWidgetLabel"],
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stWidgetLabel"] p,
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stCheckbox"] label,
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stCheckbox"] p,
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stAlert"],
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stAlert"] p {
+            direction: rtl !important;
+            text-align: right !important;
+            unicode-bidi: plaintext !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stTextInput"] input {
+            direction: rtl !important;
+            text-align: right !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stButton"] button {
+            min-height: 38px !important;
+            padding: 0.30rem 0.75rem !important;
+        }
+        .proj-mgr-card-hdr {
+            padding: 6px 12px;
+            border-radius: 8px;
+            margin: 0 0 4px 0;
+            font-size: 0.90rem;
+            font-weight: 900;
+            line-height: 1.4;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            direction: rtl;
+            text-align: right;
+            box-sizing: border-box;
+        }
+        .proj-mgr-hdr-add {
+            background: linear-gradient(135deg, rgba(6, 95, 70, 0.38) 0%, rgba(16, 185, 129, 0.18) 100%);
+            border: 1.5px solid rgba(52, 211, 153, 0.55);
+            color: #a7f3d0;
+        }
+        .proj-mgr-hdr-edit {
+            background: linear-gradient(135deg, rgba(30, 58, 138, 0.42) 0%, rgba(59, 130, 246, 0.18) 100%);
+            border: 1.5px solid rgba(96, 165, 250, 0.55);
+            color: #bfdbfe;
+        }
+        .proj-mgr-hdr-del {
+            background: linear-gradient(135deg, rgba(153, 27, 27, 0.42) 0%, rgba(220, 38, 38, 0.18) 100%);
+            border: 1.5px solid rgba(248, 113, 113, 0.55);
+            color: #fecaca;
+        }
+        .proj-mgr-alert-ok {
+            direction: rtl;
+            text-align: right;
+            padding: 7px 12px;
+            border-radius: 8px;
+            background: rgba(6, 95, 70, 0.38);
+            border: 1px solid rgba(52, 211, 153, 0.60);
+            color: #d1fae5;
+            font-size: 0.85rem;
+            font-weight: 700;
+            line-height: 1.5;
+        }
+        .proj-mgr-alert-err {
+            direction: rtl;
+            text-align: right;
+            padding: 7px 12px;
+            border-radius: 8px;
+            background: rgba(153, 27, 27, 0.42);
+            border: 1px solid rgba(248, 113, 113, 0.65);
+            color: #fee2e2;
+            font-size: 0.85rem;
+            font-weight: 700;
+            line-height: 1.5;
+        }
+        .proj-mgr-rtl-caption {
+            direction: rtl;
+            text-align: right;
+            color: #cbd5e1;
+            font-size: 0.82rem;
+            font-weight: 600;
+            margin: 2px 0;
+            padding: 2px 2px;
+            line-height: 1.45;
+        }
+        .st-key-agr_proj_req_del_btn button {
+            background: linear-gradient(135deg, #b91c1c 0%, #991b1b 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fca5a5 !important;
+            font-weight: 800 !important;
+            border-radius: 8px !important;
+            min-height: 38px !important;
+        }
+        .st-key-agr_proj_req_del_btn button:hover {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            filter: brightness(1.06) !important;
+        }
+        .st-key-proj_del_confirm_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #ffffff !important;
+            font-weight: 900 !important;
+            border-radius: 8px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35) !important;
+        }
+        .st-key-proj_del_confirm_btn button:hover {
+            background: linear-gradient(135deg, #b91c1c 0%, #7f1d1d 100%) !important;
+        }
+        .st-key-proj_del_cancel_btn button {
+            background: #000000 !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.78) !important;
+            font-weight: 800 !important;
+            border-radius: 8px !important;
+            min-height: 40px !important;
+        }
+        .st-key-proj_del_cancel_btn button:hover {
+            background: #18181b !important;
+        }
+        </style><div class="proj-mgr-dialog-marker" style="display:none;"></div>""",
+        unsafe_allow_html=True,
+    )
+
+    if st.session_state.pop("_agr_clear_proj_add_input", False):
+        st.session_state["agr_proj_add_input"] = ""
+
+    if "agr_proj_mgr_tab" not in st.session_state:
+        st.session_state["agr_proj_mgr_tab"] = "add"
+
+    active_tab = str(st.session_state.get("agr_proj_mgr_tab") or "add")
+
+    # ── Top Navigation Bar (3 Separate Modes: Add | Rename | Remove from List) ──
+    nav_c1, nav_c2, nav_c3 = st.columns([1.0, 1.0, 1.38], gap="small")
+    with nav_c1:
+        if st.button(
+            "➕ إضافة اسم مشروع",
+            key="agr_proj_tab_add",
+            type=("primary" if active_tab == "add" else "secondary"),
+            **_BTN_STRETCH_KWARGS,
+        ):
+            st.session_state["agr_proj_mgr_tab"] = "add"
+            st.session_state["agr_proj_pending_del_name"] = ""
+            st.rerun()
+    with nav_c2:
+        if st.button(
+            "✏️ تعديل اسم مشروع",
+            key="agr_proj_tab_edit",
+            type=("primary" if active_tab == "edit" else "secondary"),
+            **_BTN_STRETCH_KWARGS,
+        ):
+            st.session_state["agr_proj_mgr_tab"] = "edit"
+            st.session_state["agr_proj_pending_del_name"] = ""
+            st.rerun()
+    with nav_c3:
+        if st.button(
+            "🗑️ حذف اسم مشروع من القائمة",
+            key="agr_proj_tab_delete",
+            type=("primary" if active_tab == "delete" else "secondary"),
+            **_BTN_STRETCH_KWARGS,
+        ):
+            st.session_state["agr_proj_mgr_tab"] = "delete"
+            st.session_state["agr_proj_pending_del_name"] = ""
+            st.rerun()
+
+    notice_msg = st.session_state.pop("agr_proj_mgr_notice", "")
+    if notice_msg:
+        st.markdown(
+            f'<div class="proj-mgr-alert-ok" dir="rtl">{html.escape(notice_msg)}</div>',
+            unsafe_allow_html=True,
+        )
+    err_msg = st.session_state.pop("agr_proj_mgr_error", "")
+    if err_msg:
+        st.markdown(
+            f'<div class="proj-mgr-alert-err" dir="rtl">{html.escape(err_msg)}</div>',
+            unsafe_allow_html=True,
+        )
+
+    projects_list = get_projects_list()
+    wo_hist = get_wo_history()
+
+    proj_wo_counts: Dict[str, int] = {}
+    for _r in wo_hist:
+        if isinstance(_r, dict):
+            _ps = str(_r.get("project_site") or "").strip().lower()
+            if _ps:
+                proj_wo_counts[_ps] = proj_wo_counts.get(_ps, 0) + 1
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # MODE 1: Add New Project Name
+    # ═════════════════════════════════════════════════════════════════════════
+    if active_tab == "add":
+        with st.container(border=True):
+            st.markdown(
+                '<div class="proj-mgr-card-hdr proj-mgr-hdr-add" dir="auto">'
+                '<span>➕ إضافة اسم مشروع جديد</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">يظهر في قائمة Project / Site</span>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            new_proj_val = st.text_input(
+                "اسم المشروع / الموقع الجديد:",
+                placeholder="اكتب اسم المشروع أو الموقع...",
+                key="agr_proj_add_input",
+            )
+            if st.button("➕ إضافة إلى قائمة المشاريع", key="agr_proj_add_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                cleaned_new = " ".join(str(new_proj_val or "").split()).strip()
+                is_dup = bool(cleaned_new) and any(p.lower() == cleaned_new.lower() for p in projects_list)
+                if is_dup:
+                    st.session_state["agr_proj_dup_alert_name"] = cleaned_new
+                    st.session_state["agr_proj_dup_alert_key"] = "agr_proj_add_input"
+                    st.rerun()
+                ok, msg, _saved = add_project_name(new_proj_val)
+                if ok:
+                    st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
+                    st.session_state["_agr_clear_proj_add_input"] = True
+                    cur_form_proj = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
+                    if not cur_form_proj or cur_form_proj == _PROJECT_NONE_OPTION:
+                        st.session_state["_agr_pending_project_site_val"] = cleaned_new
+                else:
+                    st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
+                st.rerun()
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # MODE 2: Rename Existing Project Name (Completely Separate from Delete)
+    # ═════════════════════════════════════════════════════════════════════════
+    elif active_tab == "edit":
+        with st.container(border=True):
+            st.markdown(
+                '<div class="proj-mgr-card-hdr proj-mgr-hdr-edit" dir="auto">'
+                '<span>✏️ تعديل اسم مشروع</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Rename Project / Site</span>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            if not projects_list:
+                st.info("ℹ️ لا توجد مشاريع مسجلة حالياً. انتقل إلى تبويب «➕ إضافة اسم مشروع» لإضافة أول مشروع.")
+            else:
+                _pending_edit_sel = st.session_state.pop("_agr_pending_proj_edit_select", None)
+                if _pending_edit_sel and _pending_edit_sel in projects_list:
+                    st.session_state["agr_proj_edit_select"] = _pending_edit_sel
+                elif (
+                    "agr_proj_edit_select" in st.session_state
+                    and st.session_state["agr_proj_edit_select"] not in projects_list
+                ):
+                    st.session_state["agr_proj_edit_select"] = projects_list[0]
+
+                sel_proj = st.selectbox(
+                    "اختر المشروع المراد تعديل اسمه:",
+                    options=projects_list,
+                    key="agr_proj_edit_select",
+                )
+                linked_cnt = proj_wo_counts.get(sel_proj.strip().lower(), 0)
+                st.markdown(
+                    f'<div class="proj-mgr-rtl-caption" dir="rtl">📌 مرتبط حالياً بـ <strong>{linked_cnt}</strong> أمر عمل محفوظ.</div>',
+                    unsafe_allow_html=True,
+                )
+
+                rename_key = f"agr_proj_rename_input_{hash(sel_proj) & 0xFFFFFFFF}"
+                if rename_key not in st.session_state:
+                    st.session_state[rename_key] = sel_proj
+
+                renamed_val = st.text_input(
+                    "الاسم الجديد للمشروع:",
+                    key=rename_key,
+                )
+                cascade_chk = st.checkbox(
+                    "تحديث الاسم تلقائياً في جميع أوامر العمل السابقة المرتبطة به",
+                    value=True,
+                    key="agr_proj_cascade_chk",
+                )
+
+                if st.button("✏️ حفظ تعديل الاسم", key="agr_proj_save_edit_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                    cleaned_ren = " ".join(str(renamed_val or "").split()).strip()
+                    is_ren_dup = (
+                        bool(cleaned_ren)
+                        and cleaned_ren.lower() != sel_proj.strip().lower()
+                        and any(p.lower() == cleaned_ren.lower() for p in projects_list)
+                    )
+                    if is_ren_dup:
+                        st.session_state["agr_proj_dup_alert_name"] = cleaned_ren
+                        st.session_state["agr_proj_dup_alert_key"] = rename_key
+                        st.rerun()
+                    ok, msg, _upd_cnt = rename_project_name(
+                        sel_proj, renamed_val, update_existing_wos=cascade_chk
+                    )
+                    if ok:
+                        new_clean = cleaned_ren
+                        st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
+                        if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_proj.strip().lower():
+                            st.session_state["_agr_pending_project_site_val"] = new_clean
+                        st.session_state["_agr_pending_proj_edit_select"] = new_clean
+                    else:
+                        st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
+                    st.rerun()
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # MODE 3: Remove Project Name from Dropdown (Independent from Project/WOs)
+    # ═════════════════════════════════════════════════════════════════════════
+    elif active_tab == "delete":
+        with st.container(border=True):
+            st.markdown(
+                '<div class="proj-mgr-card-hdr proj-mgr-hdr-del" dir="auto">'
+                '<span>🗑️ إزالة اسم مشروع من القائمة المنسدلة</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Hide from Project / Site</span>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                """<div dir="rtl" style="padding:5px 9px; margin-bottom:2px; border-radius:7px;
+                    background:rgba(30, 58, 138, 0.22); border:1px solid rgba(96, 165, 250, 0.45);
+                    color:#dbeafe; font-size:0.79rem; line-height:1.45; text-align:right;">
+                    ℹ️ <strong>ملاحظة هامة:</strong> حذف اسم المشروع من هنا يزيله فقط من <strong>القائمة المنسدلة (Project / Site)</strong> عند إنشاء أوامر عمل جديدة، ولا يحذف المشروع نفسه أو أوامر العمل المحفوظة سابقاً.
+                </div>""",
+                unsafe_allow_html=True,
+            )
+            if not projects_list:
+                st.markdown(
+                    '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ لا توجد أسماء مشاريع في القائمة المنسدلة حالياً.</div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                if (
+                    "agr_proj_del_select" in st.session_state
+                    and st.session_state["agr_proj_del_select"] not in projects_list
+                ):
+                    st.session_state["agr_proj_del_select"] = projects_list[0]
+
+                sel_del_proj = st.selectbox(
+                    "اختر اسم المشروع المراد إزالته من القائمة المنسدلة:",
+                    options=projects_list,
+                    key="agr_proj_del_select",
+                )
+                del_linked_cnt = proj_wo_counts.get(sel_del_proj.strip().lower(), 0)
+                st.markdown(
+                    f'<div class="proj-mgr-rtl-caption" dir="rtl">📄 عدد أوامر العمل المحفوظة باسم هذا المشروع: <strong>{del_linked_cnt}</strong> (ستبقى محفوظة بالكامل).</div>',
+                    unsafe_allow_html=True,
+                )
+
+                pending_del_proj = str(st.session_state.get("agr_proj_pending_del_name") or "").strip()
+                if pending_del_proj != sel_del_proj:
+                    if st.button(
+                        "🗑️ حذف اسم المشروع من القائمة",
+                        key="agr_proj_req_del_btn",
+                        **_BTN_STRETCH_KWARGS,
+                    ):
+                        st.session_state["agr_proj_pending_del_name"] = sel_del_proj
+                        st.session_state["play_delete_proj_beep"] = True
+                        st.rerun()
+                else:
+                    # Play whistle warning sound once & display compact RTL red confirmation box
+                    if st.session_state.get("play_delete_proj_beep", False):
+                        st.session_state["play_delete_proj_beep"] = False
+                        play_warning_sound(force=True)
+                    st.markdown(
+                        f"""<div dir="rtl" style="padding:8px 12px; margin:2px 0 4px 0; border-radius:10px;
+                            background:linear-gradient(145deg, #dc3545 0%, #b91c1c 100%);
+                            border:2px solid #fca5a5; color:#ffffff; text-align:center;
+                            box-shadow:0 6px 18px rgba(220, 53, 69, 0.42);">
+                            <div style="font-size:0.96rem; font-weight:900; margin-bottom:2px;">
+                                ⚠️ تأكيد حذف اسم المشروع من القائمة المنسدلة
+                            </div>
+                            <div style="font-size:0.88rem; font-weight:800;">
+                                هل أنت متأكد من إزالة <strong>'{html.escape(sel_del_proj)}'</strong> من قائمة Project / Site؟
+                            </div>
+                            <div style="font-size:0.78rem; font-weight:600; color:#fee2e2; margin-top:2px;">
+                                لن يتم حذف المشروع أو أوامر العمل السابقة — سيختفي الاسم فقط من اختيارات القائمة المنسدلة.
+                            </div>
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                    dc1, dc2 = st.columns(2, gap="small")
+                    with dc1:
+                        if st.button("🗑️ تأكيد الحذف من القائمة", key="proj_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+                            ok, msg = delete_project_name(sel_del_proj)
+                            if ok:
+                                st.session_state["agr_proj_mgr_notice"] = f"🗑️ {msg}"
+                                if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_del_proj.strip().lower():
+                                    st.session_state["_agr_pending_project_site_val"] = _PROJECT_NONE_OPTION
+                            else:
+                                st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
+                            st.session_state["agr_proj_pending_del_name"] = ""
+                            st.rerun()
+                    with dc2:
+                        if st.button("إلغاء", key="proj_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+                            st.session_state["agr_proj_pending_del_name"] = ""
+                            st.rerun()
+
+    # ── Bottom Summary of Current Names in Project / Site Dropdown ──
+    if projects_list:
+        pills_html = "".join(
+            f'<span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; '
+            f'background:rgba(30,58,138,0.28); border:1px solid rgba(96,165,250,0.45); color:#e2e8f0; '
+            f'font-size:0.78rem; font-weight:700;">🏗️ {html.escape(p)} '
+            f'<span style="color:#93c5fd;">({proj_wo_counts.get(p.strip().lower(), 0)} W.O)</span></span>'
+            for p in projects_list
+        )
+        st.markdown(
+            f"""<div dir="rtl" style="margin-top:2px; padding-top:6px; text-align:right;
+                border-top:1px solid rgba(148,163,184,0.28); height:auto;">
+                <div style="font-weight:800; font-size:0.84rem; margin-bottom:5px;">
+                    📋 الأسماء المسجلة في القائمة المنسدلة ({len(projects_list)}):
+                </div>
+                <div class="proj-mgr-pills-wrap">{pills_html}</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            """<div dir="rtl" style="margin-top:2px; padding-top:6px; text-align:right;
+                border-top:1px solid rgba(148,163,184,0.28); color:#94a3b8; font-size:0.82rem;">
+                📋 القائمة المنسدلة فارغة حالياً — أضف أسماء مشاريعك من تبويب «➕ إضافة اسم مشروع».
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+    dup_alert_name = str(st.session_state.pop("agr_proj_dup_alert_name", "") or "").strip()
+    dup_alert_key = str(st.session_state.pop("agr_proj_dup_alert_key", "agr_proj_add_input") or "agr_proj_add_input")
+    if dup_alert_name:
+        play_warning_sound(force=True)
+        _render_project_duplicate_error_modal(dup_alert_name, target_input_key=dup_alert_key)
+
+
 def _dismiss_cost_plus_ai_modal() -> None:
     """Close the Cost Plus AI translation / proofreading floating modal."""
     st.session_state["cp_ai_modal_open"] = False
@@ -3526,6 +4393,25 @@ def render_agreement_wo_section() -> None:
         st.session_state["pending_delete_cost_plus_idx"] = None
     if "play_delete_cost_plus_beep" not in st.session_state:
         st.session_state["play_delete_cost_plus_beep"] = False
+    if "agr_wo_mgr_pending_del_rec" not in st.session_state:
+        st.session_state["agr_wo_mgr_pending_del_rec"] = None
+    if "play_delete_wo_beep" not in st.session_state:
+        st.session_state["play_delete_wo_beep"] = False
+    if "agr_wo_mgr_preview_rec" not in st.session_state:
+        st.session_state["agr_wo_mgr_preview_rec"] = None
+    if "agr_projects_mgr_open" not in st.session_state:
+        st.session_state["agr_projects_mgr_open"] = False
+    if "agr_proj_pending_del_name" not in st.session_state:
+        st.session_state["agr_proj_pending_del_name"] = ""
+    if "play_delete_proj_beep" not in st.session_state:
+        st.session_state["play_delete_proj_beep"] = False
+
+    if st.session_state.pop("_agr_reset_wo_mgr_select", False):
+        st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
+
+    _pending_proj_val = st.session_state.pop("_agr_pending_project_site_val", None)
+    if _pending_proj_val is not None:
+        st.session_state["agr_wo_project_site_input"] = str(_pending_proj_val) or _PROJECT_NONE_OPTION
 
     # Apply confirmed Cost Plus row deletion BEFORE instantiating any Cost Plus widgets
     _commit_del_cp_idx = st.session_state.pop("_agr_commit_delete_cost_plus_idx", None)
@@ -3562,7 +4448,8 @@ def render_agreement_wo_section() -> None:
                 )
             except Exception:
                 st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
-            st.session_state["agr_wo_project_site_input"] = _rec.get("project_site", "")
+            _loaded_ps = str(_rec.get("project_site") or "").strip()
+            st.session_state["agr_wo_project_site_input"] = _loaded_ps if _loaded_ps else _PROJECT_NONE_OPTION
             st.session_state["agr_wo_contractor_input"] = _rec.get("contractor", "")
             st.session_state["agr_wo_duration_input"] = _rec.get("duration", "")
             st.session_state["agr_wo_work_desc"] = _rec.get("work_description", "")
@@ -3653,7 +4540,7 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_editing_id"] = ""
         st.session_state["agr_wo_editing_number"] = ""
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
-        st.session_state["agr_wo_project_site_input"] = ""
+        st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
         st.session_state["agr_wo_duration_input"] = ""
         st.session_state["agr_wo_work_desc"] = ""
@@ -4472,6 +5359,109 @@ def render_agreement_wo_section() -> None:
             background: #18181b !important;
             border-color: #ffffff !important;
         }
+        /* Centered Red Warning Modal for Saved Work Order Delete */
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-del-dialog-marker) {
+            background: linear-gradient(145deg, #dc3545 0%, #b91c1c 100%) !important;
+            border: 2.5px solid #fca5a5 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(220, 53, 69, 0.58), 0 0 0 1px rgba(254, 202, 202, 0.30) !important;
+            color: #ffffff !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-del-dialog-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-del-dialog-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-del-dialog-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-del-dialog-marker) [data-testid="stDialogHeader"] {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-del-dialog-marker) button[aria-label="Close"] {
+            color: #ffffff !important;
+        }
+        .st-key-wo_del_confirm_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #ffffff !important;
+            font-weight: 900 !important;
+            font-size: 0.98rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35) !important;
+        }
+        .st-key-wo_del_confirm_btn button:hover {
+            background: linear-gradient(135deg, #b91c1c 0%, #7f1d1d 100%) !important;
+            filter: brightness(1.08) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-wo_del_cancel_btn button {
+            background: #000000 !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.78) !important;
+            font-weight: 800 !important;
+            font-size: 1.02rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.40) !important;
+        }
+        .st-key-wo_del_cancel_btn button:hover {
+            background: #18181b !important;
+            border-color: #ffffff !important;
+        }
+        /* Hide any lingering Streamlit hover tooltips whenever a modal dialog is open */
+        body:has(div[data-testid="stDialog"]) div[data-baseweb="tooltip"],
+        body:has(div[data-testid="stDialog"]) [data-testid="stTooltipContent"] {
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        /* Saved Work Orders Manager Expander — Crisp White Header with Bold Larger Black Text */
+        .st-key-agr_hist_exp [data-testid="stExpander"],
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] {
+            border: 2px solid #cbd5e1 !important;
+            border-radius: 12px !important;
+            overflow: hidden !important;
+        }
+        .st-key-agr_hist_exp [data-testid="stExpander"] details:not([open]),
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details:not([open]) {
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+        }
+        .st-key-agr_hist_exp [data-testid="stExpander"] summary,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary {
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            color: #000000 !important;
+            font-weight: 900 !important;
+            font-size: 1.14rem !important;
+            padding: 0.78rem 1.05rem !important;
+            border-radius: 10px !important;
+        }
+        .st-key-agr_hist_exp [data-testid="stExpander"] details[open] > summary,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details[open] > summary {
+            border-bottom: 1.5px solid #cbd5e1 !important;
+            border-radius: 10px 10px 0 0 !important;
+        }
+        .st-key-agr_hist_exp [data-testid="stExpander"] summary:hover,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary:hover {
+            background: #f1f5f9 !important;
+            background-color: #f1f5f9 !important;
+            color: #000000 !important;
+        }
+        .st-key-agr_hist_exp [data-testid="stExpander"] summary p,
+        .st-key-agr_hist_exp [data-testid="stExpander"] summary span,
+        .st-key-agr_hist_exp [data-testid="stExpander"] summary div,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary p,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary span,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary div {
+            color: #000000 !important;
+            font-weight: 900 !important;
+            font-size: 1.14rem !important;
+        }
+        .st-key-agr_hist_exp [data-testid="stExpander"] summary svg,
+        .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary svg {
+            color: #000000 !important;
+            fill: #000000 !important;
+        }
 </style>""",
         unsafe_allow_html=True,
     )
@@ -4794,7 +5784,7 @@ def render_agreement_wo_section() -> None:
     if "agr_wo_editing_number" not in st.session_state:
         st.session_state["agr_wo_editing_number"] = ""
     if "agr_wo_project_site_input" not in st.session_state:
-        st.session_state["agr_wo_project_site_input"] = ""
+        st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
     if "agr_wo_work_desc" not in st.session_state:
         st.session_state["agr_wo_work_desc"] = ""
     if "agr_wo_ai_proposals" not in st.session_state:
@@ -4855,7 +5845,7 @@ def render_agreement_wo_section() -> None:
                         st.session_state["_agr_pending_wo_cancel_edit"] = True
                         st.rerun()
 
-            f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([1.2, 1.0, 1.4])
+            f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([1.15, 0.95, 1.55])
             with f_r1_c1:
                 wo_number = st.text_input(
                     "🔢 Work Order No. (W.O No.):",
@@ -4868,11 +5858,33 @@ def render_agreement_wo_section() -> None:
                     key="agr_wo_issue_date_input",
                 )
             with f_r1_c3:
-                project_site = st.text_input(
-                    "🏗️ Project / Site:",
-                    placeholder="Enter project or site name...",
-                    key="agr_wo_project_site_input",
-                )
+                saved_projects = get_projects_list()
+                proj_options: List[str] = [_PROJECT_NONE_OPTION] + saved_projects
+                cur_proj_state = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
+                if not cur_proj_state:
+                    st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
+                elif cur_proj_state != _PROJECT_NONE_OPTION and cur_proj_state not in proj_options:
+                    # Keep legacy / deleted project name visible when editing an older Work Order
+                    proj_options.append(cur_proj_state)
+
+                proj_sel_col, proj_btn_col = st.columns([3.3, 1.15], gap="small", vertical_alignment="bottom")
+                with proj_sel_col:
+                    project_site_sel = st.selectbox(
+                        "🏗️ Project / Site:",
+                        options=proj_options,
+                        key="agr_wo_project_site_input",
+                    )
+                with proj_btn_col:
+                    if st.button(
+                        "⚙️ المشاريع",
+                        key="agr_open_projects_mgr_btn",
+                        **_BTN_STRETCH_KWARGS,
+                    ):
+                        st.session_state["agr_projects_mgr_open"] = True
+                        st.session_state["agr_proj_pending_del_name"] = ""
+                        st.rerun()
+
+                project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
 
             f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
             with f_r2_c1:
@@ -4972,7 +5984,6 @@ def render_agreement_wo_section() -> None:
                     **_BTN_STRETCH_KWARGS,
                 )
 
-    auto_expand_output = bool(st.session_state.pop("agr_wo_just_generated", False))
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
     if wo_success_msg:
         st.success(wo_success_msg)
@@ -5122,7 +6133,6 @@ def render_agreement_wo_section() -> None:
             st.session_state["_agr_pending_wo_reset_after_save"] = True
 
             _clear_wo_ai_proposals()
-            st.session_state["agr_wo_just_generated"] = True
             st.session_state["agr_wo_success_msg"] = msg_done
             st.session_state["agr_wo_success_toast"] = {
                 "wo_number": wo_meta["wo_number"],
@@ -5134,72 +6144,7 @@ def render_agreement_wo_section() -> None:
             }
             st.rerun()
 
-    # ── 6. Output & Export Section ──
-    _WO_DISPLAY_COLS = [
-        "Source", "Item_Code", "Description", "Unit",
-        "Rate_Type", "W.O Qty", "Unit_Price", "Total_Price",
-    ]
-    last_wo = st.session_state.get("agr_last_wo")
-    with st.expander(
-        "📦 Work Order Output & Export",
-        expanded=auto_expand_output,
-    ):
-        if not last_wo or not last_wo.get("items"):
-            st.info("ℹ️ No Work Order generated in this session yet — select items and click 'Generate & Review Work Order', or open a saved Work Order below.")
-        else:
-            out_df = pd.DataFrame(last_wo["items"])
-            out_df = out_df[[c for c in _WO_DISPLAY_COLS if c in out_df.columns]]
-            m_c1, m_c2, m_c3 = st.columns(3)
-            with m_c1:
-                st.metric("🔢 Work Order No.", last_wo["wo_number"])
-            with m_c2:
-                st.metric("📦 Selected Items", f"{len(out_df)} item(s)")
-            with m_c3:
-                st.metric("💰 Grand Total (EGP)", f"{float(last_wo['grand_total']):,.2f}")
-
-            if str(last_wo.get("work_description") or "").strip():
-                _wd_raw = str(last_wo.get("work_description", ""))
-                _wd_dir = _detect_text_dir(_wd_raw)
-                _wd_align = "right" if _wd_dir == "rtl" else "left"
-                st.markdown(
-                    f"""<div style="padding:8px 12px; margin:6px 0 10px 0;
-                        border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
-                        color:#e2e8f0; font-size:0.9rem;">
-                        <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📋 Work Description / Scope of Work:</strong></div>
-                        <div dir="{_wd_dir}" style="direction:{_wd_dir}; text-align:{_wd_align}; unicode-bidi:isolate;">{html.escape(_wd_raw).replace(chr(10), "<br/>")}</div>
-                    </div>""",
-                    unsafe_allow_html=True,
-                )
-
-            st.dataframe(
-                out_df,
-                hide_index=True,
-                column_config={
-                    "Source": st.column_config.TextColumn("Source"),
-                    "Item_Code": st.column_config.TextColumn("Item Code"),
-                    "Description": st.column_config.TextColumn("Description"),
-                    "Unit": st.column_config.TextColumn("Unit"),
-                    "Rate_Type": st.column_config.TextColumn("Rate Type"),
-                    "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
-                    "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
-                    "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
-                },
-                **_DF_STRETCH_KWARGS,
-            )
-
-            xlsx_bytes = export_wo_to_excel(last_wo, out_df)
-            safe_fname = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(last_wo["wo_number"]))
-            st.download_button(
-                label="📥 Download Work Order (.xlsx)",
-                data=xlsx_bytes,
-                file_name=f"{safe_fname}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                key=f"agr_dl_xlsx_{safe_fname}",
-                **_BTN_STRETCH_KWARGS,
-            )
-
-    # ── 7. Saved Work Orders Manager (Local Device Storage) & Cumulative Quantities ──
+    # ── 6. Saved Work Orders Manager (Local Device Storage) & Cumulative Quantities ──
     hist_exp_kwargs: Dict[str, Any] = {"expanded": False}
     if _EXPANDER_SUPPORTS_ON_CHANGE:
         hist_exp_kwargs["key"] = "agr_hist_exp"
@@ -5209,7 +6154,7 @@ def render_agreement_wo_section() -> None:
         **hist_exp_kwargs,
     ):
         if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
-            st.caption("💡 Click to manage your locally saved Work Orders (Open/Edit, Download Excel, Delete, Backup/Restore JSON) and view cumulative quantities.")
+            st.caption("💡 Click to manage your locally saved Work Orders (Open/Edit, Preview, Download Excel, Delete, Backup/Restore JSON) and view cumulative quantities.")
         else:
             # Local Storage Status Pill
             ls_ok = bool(st.session_state.get("agr_wo_ls_available", True))
@@ -5238,28 +6183,82 @@ def render_agreement_wo_section() -> None:
             if not history:
                 st.info("ℹ️ No Work Orders saved on this device yet. Generate a Work Order above or restore a `.json` backup below.")
             else:
-                # ── 7a. Interactive Work Order Actions (Open/Edit, Preview, Download Excel, Delete) ──
+                # ── 6a. Project / Site Filter + Interactive Work Order Actions ──
                 rev_history = list(reversed(history))
-                wo_labels: List[str] = []
+                filter_projects = normalize_project_names(
+                    get_projects_list() + extract_projects_from_history(history)
+                )
+                proj_filter_options: List[str] = [_PROJECT_FILTER_ALL] + filter_projects
+                if (
+                    "agr_wo_mgr_project_filter" in st.session_state
+                    and st.session_state["agr_wo_mgr_project_filter"] not in proj_filter_options
+                ):
+                    st.session_state["agr_wo_mgr_project_filter"] = _PROJECT_FILTER_ALL
+
+                flt_col, wo_sel_col = st.columns([1.25, 2.75], gap="small")
+                with flt_col:
+                    selected_proj_filter = st.selectbox(
+                        "🔍 Filter by Project / Site:",
+                        options=proj_filter_options,
+                        index=0,
+                        key="agr_wo_mgr_project_filter",
+                    )
+
+                if selected_proj_filter == _PROJECT_FILTER_ALL:
+                    filtered_rev_history = rev_history
+                else:
+                    _pf_low = selected_proj_filter.strip().lower()
+                    filtered_rev_history = [
+                        _r for _r in rev_history
+                        if str(_r.get("project_site") or "").strip().lower() == _pf_low
+                    ]
+
+                wo_labels: List[str] = [_WO_NONE_OPTION]
                 wo_by_label: Dict[str, Dict[str, Any]] = {}
-                for _idx_r, _rec_r in enumerate(rev_history):
+                for _idx_r, _rec_r in enumerate(filtered_rev_history):
                     _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}")
                     _site = str(_rec_r.get("project_site") or "—").strip() or "—"
                     _dt = str(_rec_r.get("issue_date") or "—")
                     _gt = round(clean_float(_rec_r.get("grand_total", 0.0)), 2)
-                    _cnt = int(_rec_r.get("items_count") or len(_rec_r.get("items", [])))
-                    _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP  ({_cnt} items)"
+                    _wdesc_raw = re.sub(r"\s+", " ", str(_rec_r.get("work_description") or "").strip())
+                    if _wdesc_raw:
+                        _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP  -  {_wdesc_raw}"
+                    else:
+                        _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP"
                     if _lbl in wo_by_label:
                         _lbl = f"{_lbl}  [{_rec_r.get('id', _idx_r)[-4:]}]"
                     wo_labels.append(_lbl)
                     wo_by_label[_lbl] = _rec_r
 
-                selected_lbl = st.selectbox(
-                    "📌 Select a Saved Work Order:",
-                    options=wo_labels,
-                    key="agr_wo_mgr_select",
-                )
+                if (
+                    "agr_wo_mgr_select" in st.session_state
+                    and st.session_state["agr_wo_mgr_select"] not in wo_labels
+                ):
+                    st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
+
+                with wo_sel_col:
+                    selected_lbl = st.selectbox(
+                        f"📌 Select a Saved Work Order ({len(filtered_rev_history)}):",
+                        options=wo_labels,
+                        index=0,
+                        key="agr_wo_mgr_select",
+                    )
                 sel_rec = wo_by_label.get(selected_lbl)
+
+                if selected_proj_filter != _PROJECT_FILTER_ALL:
+                    _proj_sum_cost = round(
+                        sum(clean_float(_r.get("grand_total", 0.0)) for _r in filtered_rev_history), 2
+                    )
+                    st.markdown(
+                        f"""<div dir="auto" style="padding:7px 12px; margin:2px 0 10px 0; border-radius:8px;
+                            background:rgba(30,58,138,0.28); border:1px solid rgba(96,165,250,0.55);
+                            color:#e0f2fe; font-size:0.86rem; font-weight:800; display:flex; flex-wrap:wrap; gap:16px;">
+                            <span>🏗️ المشروع: <strong>{html.escape(selected_proj_filter)}</strong></span>
+                            <span>📄 عدد أوامر العمل: <strong>{len(filtered_rev_history)}</strong></span>
+                            <span>💰 إجمالي تكلفة المشروع: <strong>{_proj_sum_cost:,.2f} EGP</strong></span>
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
 
                 if sel_rec is not None:
                     sel_id = str(sel_rec.get("id") or "")
@@ -5274,23 +6273,21 @@ def render_agreement_wo_section() -> None:
                         if st.button(
                             "📂 Open / Edit",
                             key=f"agr_wo_mgr_open_{sel_id}",
-                            help="Load this Work Order into the Cart, Cost Plus, and Form to review or edit.",
                             type="primary",
                             **_BTN_STRETCH_KWARGS,
                         ):
                             st.session_state["_agr_pending_wo_load"] = sel_rec
-                            st.session_state["agr_wo_mgr_pending_del_id"] = ""
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                            st.session_state["agr_wo_mgr_preview_rec"] = None
                             st.rerun()
                     with act_c2:
                         if st.button(
                             "👁️ Preview",
                             key=f"agr_wo_mgr_preview_{sel_id}",
-                            help="Show this Work Order in the Output & Export panel without changing your current Cart.",
                             **_BTN_STRETCH_KWARGS,
                         ):
-                            st.session_state["agr_last_wo"] = sel_rec
-                            st.session_state["agr_wo_just_generated"] = True
-                            st.session_state["agr_wo_mgr_pending_del_id"] = ""
+                            st.session_state["agr_wo_mgr_preview_rec"] = sel_rec
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
                             st.rerun()
                     with act_c3:
                         st.download_button(
@@ -5305,55 +6302,67 @@ def render_agreement_wo_section() -> None:
                         if st.button(
                             "🗑️ Delete",
                             key=f"agr_wo_mgr_del_{sel_id}",
-                            help="Delete this saved Work Order from your device.",
                             **_BTN_STRETCH_KWARGS,
                         ):
-                            st.session_state["agr_wo_mgr_pending_del_id"] = sel_id
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = sel_rec
+                            st.session_state["play_delete_wo_beep"] = True
+                            st.session_state["agr_wo_mgr_preview_rec"] = None
                             st.rerun()
 
-                    # Two-step delete confirmation
-                    if str(st.session_state.get("agr_wo_mgr_pending_del_id") or "") == sel_id:
-                        st.warning(f"⚠️ Are you sure you want to permanently delete Work Order **'{sel_no}'** from this device?")
-                        dc1, dc2 = st.columns(2)
-                        with dc1:
-                            if st.button(
-                                "✅ Yes, Delete Permanently",
-                                key=f"agr_wo_mgr_del_yes_{sel_id}",
-                                type="primary",
-                                **_BTN_STRETCH_KWARGS,
-                            ):
-                                new_hist = [h for h in history if str(h.get("id", "")) != sel_id]
-                                persist_wo_history(new_hist)
-                                if str(st.session_state.get("agr_wo_editing_id") or "") == sel_id:
-                                    st.session_state["agr_wo_editing_id"] = ""
-                                    st.session_state["agr_wo_editing_number"] = ""
-                                if isinstance(st.session_state.get("agr_last_wo"), dict) and str(st.session_state["agr_last_wo"].get("id", "")) == sel_id:
-                                    st.session_state["agr_last_wo"] = None
-                                st.session_state["agr_wo_mgr_pending_del_id"] = ""
-                                st.session_state["agr_wo_mgr_notice"] = f"🗑️ Deleted Work Order '{sel_no}' from local storage."
-                                st.rerun()
-                        with dc2:
-                            if st.button(
-                                "✖️ Cancel",
-                                key=f"agr_wo_mgr_del_no_{sel_id}",
-                                **_BTN_STRETCH_KWARGS,
-                            ):
-                                st.session_state["agr_wo_mgr_pending_del_id"] = ""
-                                st.rerun()
+                    # Display selected Work Order details directly below the dropdown & action buttons
+                    sel_issue_dt = str(sel_rec.get("issue_date") or "—")
+                    sel_site = str(sel_rec.get("project_site") or "—").strip() or "—"
+                    sel_contractor = str(sel_rec.get("contractor") or "—").strip() or "—"
+                    sel_gt = round(clean_float(sel_rec.get("grand_total", 0.0)), 2)
+                    sel_updated = str(sel_rec.get("updated_at") or sel_rec.get("created_at") or "—")
+                    sel_items_cnt = int(sel_rec.get("items_count") or len(sel_df))
 
-                # ── 7b. Issued Work Orders Summary & Cumulative Consumed Quantities ──
-                hist_summary = []
+                    sel_summary_df = pd.DataFrame([{
+                        "W.O No.": sel_no,
+                        "Issue Date": sel_issue_dt,
+                        "Project / Site": sel_site,
+                        "Contractor": sel_contractor,
+                        "Items Count": sel_items_cnt,
+                        "Grand Total (EGP)": sel_gt,
+                        "Updated At": sel_updated,
+                    }])
+                    st.markdown("**📋 Selected Work Order Details:**")
+                    st.dataframe(sel_summary_df, hide_index=True, **_DF_STRETCH_KWARGS)
+
+                    if str(sel_rec.get("work_description") or "").strip():
+                        _sel_wd_raw = str(sel_rec.get("work_description", ""))
+                        _sel_wd_dir = _detect_text_dir(_sel_wd_raw)
+                        _sel_wd_align = "right" if _sel_wd_dir == "rtl" else "left"
+                        st.markdown(
+                            f"""<div style="padding:8px 12px; margin:4px 0 10px 0;
+                                border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
+                                color:#e2e8f0; font-size:0.9rem;">
+                                <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📝 Work Description / Scope of Work:</strong></div>
+                                <div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+
+                    if not sel_df.empty:
+                        st.dataframe(
+                            sel_df,
+                            hide_index=True,
+                            column_config={
+                                "Source": st.column_config.TextColumn("Source"),
+                                "Item_Code": st.column_config.TextColumn("Item Code"),
+                                "Description": st.column_config.TextColumn("Description"),
+                                "Unit": st.column_config.TextColumn("Unit"),
+                                "Rate_Type": st.column_config.TextColumn("Rate Type"),
+                                "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
+                                "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
+                                "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
+                            },
+                            **_DF_STRETCH_KWARGS,
+                        )
+
+                # ── 6b. Cumulative Consumed Quantities ──
                 cum_map: Dict[tuple, Dict[str, Any]] = {}
-                for h_rec in rev_history:
-                    hist_summary.append({
-                        "W.O No.": h_rec.get("wo_number", ""),
-                        "Issue Date": h_rec.get("issue_date", ""),
-                        "Project / Site": h_rec.get("project_site", ""),
-                        "Contractor": h_rec.get("contractor", ""),
-                        "Items Count": h_rec.get("items_count", len(h_rec.get("items", []))),
-                        "Grand Total (EGP)": round(clean_float(h_rec.get("grand_total", 0.0)), 2),
-                        "Updated At": h_rec.get("updated_at", h_rec.get("created_at", "")),
-                    })
+                for h_rec in filtered_rev_history:
                     for it in h_rec.get("items", []):
                         ic = clean_cell_str(it.get("Item_Code", "")) or clean_cell_str(it.get("Description", ""))[:30]
                         rt = clean_cell_str(it.get("Rate_Type", "")) or "—"
@@ -5374,27 +6383,30 @@ def render_agreement_wo_section() -> None:
                             cum_map[cum_key]["Cumulative Cost (EGP)"] + clean_float(it.get("Total_Price", 0.0)), 2
                         )
 
-                st.markdown("**📋 Saved Work Orders:**")
-                st.dataframe(pd.DataFrame(hist_summary), hide_index=True, **_DF_STRETCH_KWARGS)
-
                 if cum_map:
-                    st.markdown("**📊 Cumulative Consumed Quantities per Item:**")
+                    _cum_title = (
+                        f"**📊 Cumulative Consumed Quantities per Item — {selected_proj_filter}:**"
+                        if selected_proj_filter != _PROJECT_FILTER_ALL
+                        else "**📊 Cumulative Consumed Quantities per Item:**"
+                    )
+                    st.markdown(_cum_title)
                     st.dataframe(pd.DataFrame(list(cum_map.values())), hide_index=True, **_DF_STRETCH_KWARGS)
 
-            # ── 7c. Backup & Restore JSON (Transfer / Archive Across Browsers or Devices) ──
+            # ── 6c. Backup & Restore JSON (Transfer / Archive Across Browsers or Devices) ──
             st.markdown("---")
-            st.markdown("**💼 Backup & Restore Work Orders (`.json`)**")
+            st.markdown("**💼 Backup & Restore Work Orders & Projects (`.json`)**")
             bk_c1, bk_c2 = st.columns([1.2, 2.0])
             with bk_c1:
-                bk_bytes = build_wo_backup_json(history)
+                cur_projs_bk = get_projects_list()
+                bk_bytes = build_wo_backup_json(history, cur_projs_bk)
                 bk_date = datetime.date.today().strftime("%Y-%m-%d")
                 st.download_button(
-                    label=f"💾 Download Backup ({len(history)} W.O)",
+                    label=f"💾 Download Backup ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
                     data=bk_bytes,
                     file_name=f"Petromaint_WO_Backup_{bk_date}.json",
                     mime="application/json",
                     key="agr_wo_mgr_backup_dl_btn",
-                    disabled=(len(history) == 0),
+                    disabled=(len(history) == 0 and len(cur_projs_bk) == 0),
                     **_BTN_STRETCH_KWARGS,
                 )
             with bk_c2:
@@ -5412,7 +6424,7 @@ def render_agreement_wo_section() -> None:
                         key="agr_wo_mgr_restore_merge_btn",
                         type="primary",
                         disabled=(not has_backup_file),
-                        help="Keep existing Work Orders. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
+                        help="Keep existing Work Orders & Projects. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
                         **_BTN_STRETCH_KWARGS,
                     )
                 with rc2:
@@ -5420,12 +6432,14 @@ def render_agreement_wo_section() -> None:
                         "♻️ Replace All",
                         key="agr_wo_mgr_restore_replace_btn",
                         disabled=(not has_backup_file),
-                        help="Overwrite all currently saved Work Orders on this device with the uploaded JSON backup.",
+                        help="Overwrite all currently saved Work Orders & Projects on this device with the uploaded JSON backup.",
                         **_BTN_STRETCH_KWARGS,
                     )
 
                 if has_backup_file and (btn_merge_backup or btn_replace_backup):
-                    parsed_recs, parse_err = parse_wo_backup_json(restored_file.getvalue())
+                    parsed_recs, parsed_projs, parse_err = parse_wo_backup_json_with_projects(
+                        restored_file.getvalue()
+                    )
                     if parse_err:
                         st.session_state["agr_wo_mgr_error"] = f"⚠️ {parse_err}"
                         st.rerun()
@@ -5434,17 +6448,41 @@ def render_agreement_wo_section() -> None:
                         merged_hist, added_n, archived_n = merge_wo_histories(
                             history, parsed_recs, mode=mode_key
                         )
+                        if mode_key == "replace":
+                            merged_projs = normalize_project_names(
+                                parsed_projs + extract_projects_from_history(merged_hist)
+                            )
+                        else:
+                            merged_projs = normalize_project_names(
+                                get_projects_list() + parsed_projs + extract_projects_from_history(merged_hist)
+                            )
+                        persist_projects_list(merged_projs)
                         persist_wo_history(merged_hist)
                         st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(merged_hist)
                         if mode_key == "replace":
                             st.session_state["agr_wo_mgr_notice"] = (
-                                f"✅ Restored {len(merged_hist)} Work Order(s) (replaced previous list)."
+                                f"✅ Restored {len(merged_hist)} Work Order(s) & {len(merged_projs)} Project(s) (replaced previous list)."
                             )
                         else:
                             st.session_state["agr_wo_mgr_notice"] = (
-                                f"✅ Merged backup: {added_n} added, {archived_n} existing archived as '- Old N' (Total: {len(merged_hist)})."
+                                f"✅ Merged backup: {added_n} added, {archived_n} existing archived as '- Old N' (Total: {len(merged_hist)} W.O, {len(merged_projs)} Projects)."
                             )
                         st.rerun()
+
+    # Open Projects Manager modal, Delete Work Order warning modal (with whistle sound), or Work Order Preview modal
+    if not _dialog_opened_this_run:
+        if st.session_state.get("agr_projects_mgr_open", False):
+            _show_projects_manager_dialog()
+            _dialog_opened_this_run = True
+        elif isinstance(st.session_state.get("agr_wo_mgr_pending_del_rec"), dict):
+            if st.session_state.get("play_delete_wo_beep", False):
+                st.session_state["play_delete_wo_beep"] = False
+                play_warning_sound(force=True)
+            _show_delete_wo_dialog()
+            _dialog_opened_this_run = True
+        elif isinstance(st.session_state.get("agr_wo_mgr_preview_rec"), dict):
+            _show_wo_preview_dialog()
+            _dialog_opened_this_run = True
 
 
 # Backward-compatible alias
