@@ -15,10 +15,13 @@ Features:
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 import hashlib
 import html
 import inspect
+import io
 import json
+import math
 import os
 import re
 import time
@@ -80,6 +83,53 @@ _DF_STRETCH_KWARGS: Dict[str, Any] = (
     if "width" in inspect.signature(st.dataframe).parameters
     else {"use_container_width": True}
 )
+
+
+def format_num(value: Any, decimals: int = 2, default: str = "0.00") -> str:
+    """Format any numeric value with thousands/millions commas and fixed decimals (e.g. 1,250,400.50)."""
+    if value is None:
+        return default
+    try:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, Decimal):
+            num = float(value)
+        elif isinstance(value, (int, float)):
+            num = float(value)
+        else:
+            raw = str(value).strip().replace(",", "")
+            if not raw:
+                return default
+            num = float(raw)
+        if not math.isfinite(num):
+            return default
+        dec = max(0, int(decimals))
+        return f"{num:,.{dec}f}"
+    except Exception:
+        return default
+
+
+def format_int(value: Any, default: str = "0") -> str:
+    """Format pure integer counts with thousands/millions commas (e.g. 1,250)."""
+    if value is None:
+        return default
+    try:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, Decimal):
+            num = float(value)
+        elif isinstance(value, (int, float)):
+            num = float(value)
+        else:
+            raw = str(value).strip().replace(",", "")
+            if not raw:
+                return default
+            num = float(raw)
+        if not math.isfinite(num):
+            return default
+        return f"{int(round(num)):,}"
+    except Exception:
+        return default
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -243,6 +293,7 @@ def _execute_clear_all_cost_plus() -> None:
             st.session_state.pop(f"{prefix}{j}", None)
     st.session_state["agr_cost_plus_count"] = 0
     st.session_state["agr_cost_plus_items"] = []
+    st.session_state["_agr_prev_active_cp_indices"] = set()
     st.session_state["pending_delete_cost_plus_idx"] = None
     st.session_state["play_delete_cost_plus_beep"] = False
 
@@ -333,6 +384,16 @@ def _process_agr_cart_sync() -> None:
             st.session_state["agr_cart"] = cart
             st.session_state["agr_draft"] = draft
             st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+            _item_code = clean_cell_str(base_item.get("Item_Code", rk))
+            _item_desc = clean_cell_str(base_item.get("Description", ""))
+            _item_label = (
+                f"{_item_code} — {_item_desc}"
+                if (_item_code and _item_desc)
+                else (_item_desc or _item_code or rk)
+            )
+            if len(_item_label) > 95:
+                _item_label = _item_label[:92].rstrip() + "..."
+            show_success_banner(f"تم إضافة البند: {_item_label}", scope="screen")
             return
 
         if action == "remove_item":
@@ -563,6 +624,122 @@ def _render_upload_success_toast(filename: str, rows_count: int, sheet_name: str
     }})();
     </script></body></html>"""
     render_html_iframe(toast_html, height=1, hidden=True)
+
+
+def show_success_banner(message: str, scope: str = "screen") -> None:
+    """Queue a 2-second auto-dismissing green centered confirmation banner in session state."""
+    clean_msg = " ".join(str(message or "").split()).strip()
+    if not clean_msg:
+        return
+    st.session_state["toast_banner"] = {
+        "text": clean_msg,
+        "scope": "panel" if scope == "panel" else "screen",
+        "expires_at": time.time() + 2.0,
+        "nonce": time.time_ns(),
+    }
+
+
+def _render_toast_banner(target_scope: str = "screen") -> None:
+    """Render and auto-dismiss the queued `toast_banner` if active for `target_scope`."""
+    banner = st.session_state.get("toast_banner")
+    if not isinstance(banner, dict):
+        return
+    remaining_s = float(banner.get("expires_at", 0.0)) - time.time()
+    if remaining_s <= 0.0:
+        st.session_state.pop("toast_banner", None)
+        return
+    banner_scope = "panel" if str(banner.get("scope") or "screen") == "panel" else "screen"
+    if banner_scope != target_scope:
+        return
+
+    text_json = json.dumps(str(banner.get("text") or ""), ensure_ascii=False)
+    scope_json = json.dumps(banner_scope, ensure_ascii=False)
+    duration_ms = max(250, min(2000, int(remaining_s * 1000)))
+    nonce_val = int(banner.get("nonce") or time.time_ns())
+
+    banner_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- agr-toast-nonce:{nonce_val} --><script>
+    (function() {{
+      try {{
+        var pWin = (window.parent && window.parent.document) ? window.parent : window;
+        var pDoc = pWin.document;
+        var BANNER_ID = 'agr-auto-success-toast-banner';
+
+        if (pWin.__agrToastBannerTimer) {{
+          clearTimeout(pWin.__agrToastBannerTimer);
+          pWin.__agrToastBannerTimer = null;
+        }}
+        if (pWin.__agrToastBannerRemoveTimer) {{
+          clearTimeout(pWin.__agrToastBannerRemoveTimer);
+          pWin.__agrToastBannerRemoveTimer = null;
+        }}
+        var old = pDoc.getElementById(BANNER_ID);
+        if (old) old.remove();
+
+        var msgText = {text_json};
+        var scopeMode = {scope_json};
+        var durationMs = {duration_ms};
+
+        var topPos = '50%';
+        var leftPos = '50%';
+        if (scopeMode === 'panel') {{
+          var dlg = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || pDoc.querySelector('[role="dialog"]');
+          if (dlg) {{
+            var rect = dlg.getBoundingClientRect();
+            if (rect && rect.width > 40 && rect.height > 40) {{
+              topPos = Math.round(rect.top + rect.height / 2) + 'px';
+              leftPos = Math.round(rect.left + rect.width / 2) + 'px';
+            }}
+          }}
+        }}
+
+        var box = pDoc.createElement('div');
+        box.id = BANNER_ID;
+        box.setAttribute('dir', 'auto');
+        box.style.cssText = [
+          'position:fixed',
+          'top:' + topPos,
+          'left:' + leftPos,
+          'transform:translate(-50%,-50%)',
+          'z-index:999990',
+          'pointer-events:none',
+          'background:linear-gradient(135deg,#15803d 0%,#16a34a 100%)',
+          'border:2px solid #86efac',
+          'border-radius:12px',
+          'padding:14px 24px',
+          'min-width:260px',
+          'max-width:min(540px,88vw)',
+          'text-align:center',
+          'color:#ffffff',
+          'font-family:Segoe UI,Tahoma,Arial,sans-serif',
+          'font-size:15.5px',
+          'font-weight:800',
+          'line-height:1.45',
+          'box-shadow:0 16px 40px rgba(21,128,61,0.48),0 0 0 1px rgba(220,252,231,0.28)',
+          'opacity:0',
+          'transition:opacity 0.22s ease'
+        ].join(';');
+
+        box.textContent = '✅ ' + msgText;
+        pDoc.body.appendChild(box);
+
+        pWin.requestAnimationFrame(function() {{
+          try {{ box.style.opacity = '1'; }} catch (e) {{}}
+        }});
+
+        pWin.__agrToastBannerTimer = pWin.setTimeout(function() {{
+          try {{
+            box.style.opacity = '0';
+            pWin.__agrToastBannerRemoveTimer = pWin.setTimeout(function() {{
+              try {{
+                if (box && box.parentNode) box.parentNode.removeChild(box);
+              }} catch (e) {{}}
+            }}, 260);
+          }} catch (e) {{}}
+        }}, durationMs);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(banner_html, height=1, hidden=True)
 
 
 def _render_wo_validation_error_modal(
@@ -3173,6 +3350,7 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
         st.session_state.pop(f"{prefix}{cur_count}", None)
 
     st.session_state["agr_cost_plus_count"] = max(0, cur_count - 1)
+    st.session_state["_agr_suppress_cp_add_toast_once"] = True
 
 
 @st.dialog(
@@ -3421,9 +3599,9 @@ def _show_wo_preview_dialog() -> None:
             "Description": st.column_config.TextColumn("Description"),
             "Unit": st.column_config.TextColumn("Unit"),
             "Rate_Type": st.column_config.TextColumn("Rate Type"),
-            "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
-            "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
-            "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
+            "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%,.2f"),
+            "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%,.2f"),
+            "Total_Price": st.column_config.NumberColumn("Total Price", format="%,.2f"),
         },
         **_DF_STRETCH_KWARGS,
     )
@@ -3439,6 +3617,514 @@ def _show_wo_preview_dialog() -> None:
         key=f"agr_wo_prev_dl_{prev_rec.get('id', safe_fname)}",
         **_BTN_STRETCH_KWARGS,
     )
+
+
+def _sanitize_wo_excel_filename(wo_name: str) -> str:
+    """Sanitize a Work Order name into a safe cross-OS `.xlsx` filename."""
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", str(wo_name or "").strip())
+    cleaned = re.sub(r"\s+", "_", cleaned).strip(" ._")
+    if not cleaned:
+        cleaned = "WorkOrder"
+    return f"WO_{cleaned}.xlsx"
+
+
+def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
+    """
+    Build a formatted in-memory `.xlsx` workbook (openpyxl) for a selected saved Work Order:
+    - Sheet 1: Summary & Metadata
+    - Sheet 2: Work Order Items (with dynamic Excel SUM formula)
+    - Sheet 3: Cost Plus Items (with dynamic Excel SUM formula, when Cost Plus items exist)
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+
+    thin_side = Side(style="thin", color="CBD5E1")
+    med_bottom = Side(style="medium", color="1E3A8A")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    total_border = Border(left=thin_side, right=thin_side, top=med_bottom, bottom=med_bottom)
+
+    hdr_fill_blue = PatternFill("solid", fgColor="1E3A8A")
+    hdr_fill_green = PatternFill("solid", fgColor="065F46")
+    meta_lbl_fill = PatternFill("solid", fgColor="F1F5F9")
+    total_fill = PatternFill("solid", fgColor="FEF3C7")
+
+    hdr_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    bold_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    reg_font = Font(name="Calibri", size=11, bold=False, color="0F172A")
+    title_font = Font(name="Calibri", size=13, bold=True, color="1E3A8A")
+
+    wrap_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    wrap_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    num_right = Alignment(horizontal="right", vertical="center")
+    num_fmt = "#,##0.00"
+
+    def _auto_fit_cols(ws_obj, min_w: int = 12, max_w: int = 56) -> None:
+        for col_cells in ws_obj.columns:
+            col_idx = col_cells[0].column
+            best = min_w
+            for c in col_cells:
+                val = c.value
+                if val is None or str(val).startswith("="):
+                    continue
+                for line in str(val).splitlines():
+                    best = max(best, min(max_w, len(line) + 4))
+            ws_obj.column_dimensions[get_column_letter(col_idx)].width = best
+
+    all_items = [it for it in (wo_rec.get("items") or []) if isinstance(it, dict)]
+    agr_items = [it for it in all_items if str(it.get("Source") or "").strip().lower() != "cost plus"]
+    cp_items = [it for it in all_items if str(it.get("Source") or "").strip().lower() == "cost plus"]
+
+    agr_subtotal = round(
+        sum(
+            clean_float(it.get("Total_Price", 0.0))
+            or round(clean_float(it.get("W.O Qty", 0.0)) * clean_float(it.get("Unit_Price", 0.0)), 2)
+            for it in agr_items
+        ),
+        2,
+    )
+    cp_subtotal = round(
+        sum(
+            clean_float(it.get("Total_Price", 0.0))
+            or round(clean_float(it.get("W.O Qty", 0.0)) * clean_float(it.get("Unit_Price", 0.0)), 2)
+            for it in cp_items
+        ),
+        2,
+    )
+    grand_total = round(clean_float(wo_rec.get("grand_total", agr_subtotal + cp_subtotal)), 2)
+
+    # ── Sheet 1: Summary & Metadata ──
+    ws_sum = wb.active
+    ws_sum.title = "Summary & Metadata"
+    ws_sum.merge_cells("A1:B1")
+    ws_sum["A1"] = f"Work Order Summary — {str(wo_rec.get('wo_number') or 'Work Order').strip()}"
+    ws_sum["A1"].font = title_font
+    ws_sum["A1"].alignment = wrap_left
+    ws_sum.row_dimensions[1].height = 26
+
+    meta_rows = [
+        ("Work Order Name / No.", str(wo_rec.get("wo_number") or "—").strip() or "—", False),
+        ("Project / Site", str(wo_rec.get("project_site") or "—").strip() or "—", False),
+        ("Contractor / Company", str(wo_rec.get("contractor") or "—").strip() or "—", False),
+        ("Issue Date", str(wo_rec.get("issue_date") or "—").strip() or "—", False),
+        ("Execution Duration", str(wo_rec.get("duration") or "—").strip() or "—", False),
+        ("Status", "Saved", False),
+        ("Updated At", str(wo_rec.get("updated_at") or wo_rec.get("created_at") or "—").strip() or "—", False),
+        ("Work Description / Scope", str(wo_rec.get("work_description") or "—").strip() or "—", False),
+        ("Work Order Items Count", len(agr_items), False),
+        ("Cost Plus Items Count", len(cp_items), False),
+        ("Work Order Items Subtotal (EGP)", agr_subtotal, True),
+        ("Cost Plus Items Subtotal (EGP)", cp_subtotal, True),
+        ("Grand Total (EGP)", grand_total, True),
+    ]
+    for r_idx, (lbl, val, is_money) in enumerate(meta_rows, start=3):
+        c_lbl = ws_sum.cell(row=r_idx, column=1, value=lbl)
+        c_val = ws_sum.cell(row=r_idx, column=2, value=val)
+        c_lbl.font = bold_font
+        c_lbl.fill = total_fill if lbl == "Grand Total (EGP)" else meta_lbl_fill
+        c_lbl.alignment = wrap_left
+        c_lbl.border = total_border if lbl == "Grand Total (EGP)" else cell_border
+
+        c_val.font = bold_font if lbl == "Grand Total (EGP)" else reg_font
+        if lbl == "Grand Total (EGP)":
+            c_val.fill = total_fill
+        c_val.border = total_border if lbl == "Grand Total (EGP)" else cell_border
+        if is_money:
+            c_val.number_format = num_fmt
+            c_val.alignment = num_right
+        else:
+            c_val.alignment = wrap_left
+    _auto_fit_cols(ws_sum, min_w=24, max_w=64)
+
+    # ── Sheet 2: Work Order Items ──
+    ws_wo = wb.create_sheet(title="Work Order Items")
+    wo_headers = ["Item Code", "Description", "Unit", "Rate Type", "Quantity", "Unit Rate (EGP)", "Total (EGP)"]
+    for c_i, h_txt in enumerate(wo_headers, start=1):
+        hc = ws_wo.cell(row=1, column=c_i, value=h_txt)
+        hc.font = hdr_font
+        hc.fill = hdr_fill_blue
+        hc.alignment = wrap_center
+        hc.border = cell_border
+    ws_wo.row_dimensions[1].height = 28
+
+    for row_i, it in enumerate(agr_items, start=2):
+        q_v = round(clean_float(it.get("W.O Qty", 0.0)), 2)
+        p_v = round(clean_float(it.get("Unit_Price", 0.0)), 2)
+        t_v = round(clean_float(it.get("Total_Price", q_v * p_v)), 2)
+        vals = [
+            clean_cell_str(it.get("Item_Code", "")),
+            clean_cell_str(it.get("Description", "")),
+            clean_cell_str(it.get("Unit", "")),
+            clean_cell_str(it.get("Rate_Type", "")) or "—",
+            q_v,
+            p_v,
+            t_v,
+        ]
+        for c_i, v in enumerate(vals, start=1):
+            cell = ws_wo.cell(row=row_i, column=c_i, value=v)
+            cell.font = reg_font
+            cell.border = cell_border
+            if c_i >= 5:
+                cell.number_format = num_fmt
+                cell.alignment = num_right
+            elif c_i in (1, 3, 4):
+                cell.alignment = wrap_center
+            else:
+                cell.alignment = wrap_left
+
+    wo_tot_row = len(agr_items) + 2
+    ws_wo.cell(row=wo_tot_row, column=1, value="Total").font = bold_font
+    for c_i in range(1, 8):
+        tc = ws_wo.cell(row=wo_tot_row, column=c_i)
+        tc.fill = total_fill
+        tc.border = total_border
+        tc.font = bold_font
+    tot_cell_wo = ws_wo.cell(
+        row=wo_tot_row,
+        column=7,
+        value=f"=SUM(G2:G{wo_tot_row - 1})" if agr_items else 0.0,
+    )
+    tot_cell_wo.number_format = num_fmt
+    tot_cell_wo.alignment = num_right
+    _auto_fit_cols(ws_wo, min_w=13, max_w=54)
+
+    # ── Sheet 3: Cost Plus Items (if items exist) ──
+    if cp_items:
+        ws_cp = wb.create_sheet(title="Cost Plus Items")
+        cp_headers = ["Item Code", "Description", "Unit", "Quantity", "Unit Rate (EGP)", "Total (EGP)"]
+        for c_i, h_txt in enumerate(cp_headers, start=1):
+            hc = ws_cp.cell(row=1, column=c_i, value=h_txt)
+            hc.font = hdr_font
+            hc.fill = hdr_fill_green
+            hc.alignment = wrap_center
+            hc.border = cell_border
+        ws_cp.row_dimensions[1].height = 28
+
+        for row_i, it in enumerate(cp_items, start=2):
+            q_v = round(clean_float(it.get("W.O Qty", 0.0)), 2)
+            p_v = round(clean_float(it.get("Unit_Price", 0.0)), 2)
+            t_v = round(clean_float(it.get("Total_Price", q_v * p_v)), 2)
+            vals = [
+                clean_cell_str(it.get("Item_Code", "")) or f"CP-{row_i - 1}",
+                clean_cell_str(it.get("Description", "")),
+                clean_cell_str(it.get("Unit", "")) or "—",
+                q_v,
+                p_v,
+                t_v,
+            ]
+            for c_i, v in enumerate(vals, start=1):
+                cell = ws_cp.cell(row=row_i, column=c_i, value=v)
+                cell.font = reg_font
+                cell.border = cell_border
+                if c_i >= 4:
+                    cell.number_format = num_fmt
+                    cell.alignment = num_right
+                elif c_i in (1, 3):
+                    cell.alignment = wrap_center
+                else:
+                    cell.alignment = wrap_left
+
+        cp_tot_row = len(cp_items) + 2
+        ws_cp.cell(row=cp_tot_row, column=1, value="Total").font = bold_font
+        for c_i in range(1, 7):
+            tc = ws_cp.cell(row=cp_tot_row, column=c_i)
+            tc.fill = total_fill
+            tc.border = total_border
+            tc.font = bold_font
+        tot_cell_cp = ws_cp.cell(row=cp_tot_row, column=6, value=f"=SUM(F2:F{cp_tot_row - 1})")
+        tot_cell_cp.number_format = num_fmt
+        tot_cell_cp.alignment = num_right
+        _auto_fit_cols(ws_cp, min_w=13, max_w=54)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _dismiss_wo_names_preview_modal() -> None:
+    """Close the Existing Work Orders Preview modal cleanly."""
+    st.session_state["show_wo_names_preview"] = False
+
+
+@st.dialog(
+    "👁️ Preview the names of saved work orders — عرض أسماء الـ Work Orders المحفوظة",
+    width="medium",
+    dismissible=True,
+    on_dismiss=_dismiss_wo_names_preview_modal,
+)
+def _show_wo_names_preview_dialog() -> None:
+    """Display all currently saved Work Order names/metadata and check the typed W.O name for duplicates."""
+    st.markdown(
+        """<style>
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) {
+            background: linear-gradient(180deg, #FFF7ED 0%, #FEF3C7 100%) !important;
+            border: 2px solid #D97706 !important;
+            border-radius: 14px !important;
+            box-shadow: 0 20px 52px rgba(180, 83, 9, 0.34), 0 0 0 1px rgba(253, 230, 138, 0.70) !important;
+            color: #1E293B !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"],
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) p,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) label {
+            color: #1E293B !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) button[aria-label="Close"] {
+            color: #1E293B !important;
+            background: rgba(253, 230, 138, 0.75) !important;
+            border: 1px solid #D97706 !important;
+            border-radius: 8px !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stElementContainer"]:has(.wo-names-prev-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        .st-key-agr_close_wo_names_preview_btn button {
+            background: #1E293B !important;
+            color: #FEF3C7 !important;
+            border: 1.5px solid #D97706 !important;
+            border-radius: 9px !important;
+            font-weight: 800 !important;
+            min-height: 38px !important;
+        }
+        .st-key-agr_close_wo_names_preview_btn button:hover {
+            background: #0F172A !important;
+            border-color: #B45309 !important;
+            color: #FFFFFF !important;
+        }
+        .st-key-agr_close_wo_names_preview_btn button p {
+            color: inherit !important;
+        }
+        </style><div class="wo-names-prev-marker" style="display:none;"></div>""",
+        unsafe_allow_html=True,
+    )
+
+    wo_hist = get_wo_history()
+    cur_typed = str(st.session_state.get("agr_wo_number_input") or "").strip()
+    editing_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
+
+    st.markdown(
+        f"""<div dir="auto" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+            gap:10px; padding:8px 14px; margin-bottom:10px; border-radius:9px;
+            background:#FDE68A; border:1.5px solid #D97706;
+            color:#1E293B; font-size:0.88rem; font-weight:800;">
+            <span>📋 إجمالي أوامر العمل المحفوظة: <strong style="color:#B45309;">{format_int(len(wo_hist))}</strong></span>
+            <span style="font-size:0.80rem; color:#475569;">مرجع سريع لتجنب تكرار أسماء الـ Work Orders</span>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    if cur_typed:
+        cur_low = cur_typed.lower()
+        is_dup_typed = any(
+            str(r.get("wo_number") or "").strip().lower() == cur_low
+            and (not editing_id or str(r.get("id") or "").strip() != editing_id)
+            for r in wo_hist
+            if isinstance(r, dict)
+        )
+        if is_dup_typed:
+            st.warning(
+                f"⚠️ الاسم المدخل حالياً «{cur_typed}» موجود بالفعل ضمن الـ Work Orders المحفوظة — يرجى اختيار اسم مختلف لتجنب التكرار."
+            )
+        else:
+            st.success(f"✅ الاسم المدخل حالياً «{cur_typed}» متاح وغير مكرر.")
+
+    if not wo_hist:
+        st.info("ℹ️ لا توجد Work Orders محفوظة حتى الآن.")
+    else:
+        rows_preview: List[Dict[str, Any]] = []
+        for idx_p, rec_p in enumerate(reversed(wo_hist), start=1):
+            if not isinstance(rec_p, dict):
+                continue
+            wno = str(rec_p.get("wo_number") or f"WO-{idx_p}").strip()
+            site = str(rec_p.get("project_site") or "—").strip() or "—"
+            dt = str(rec_p.get("issue_date") or "—").strip() or "—"
+            gt = round(clean_float(rec_p.get("grand_total", 0.0)), 2)
+            rec_id = str(rec_p.get("id") or "").strip()
+            status_lbl = "✏️ Editing" if (editing_id and rec_id == editing_id) else "✅ Saved"
+            rows_preview.append(
+                {
+                    "#": idx_p,
+                    "Work Order Name / No.": wno,
+                    "Project / Site": site,
+                    "Issue Date": dt,
+                    "Total (EGP)": gt,
+                    "Status": status_lbl,
+                }
+            )
+
+        st.dataframe(
+            pd.DataFrame(rows_preview),
+            hide_index=True,
+            column_config={
+                "#": st.column_config.NumberColumn("#", width="small", format="%,d"),
+                "Work Order Name / No.": st.column_config.TextColumn("Work Order Name / No."),
+                "Project / Site": st.column_config.TextColumn("Project / Site"),
+                "Issue Date": st.column_config.TextColumn("Issue Date"),
+                "Total (EGP)": st.column_config.NumberColumn("Total (EGP)", format="%,.2f"),
+                "Status": st.column_config.TextColumn("Status"),
+            },
+            **_DF_STRETCH_KWARGS,
+        )
+
+    if st.button("✖️ Close", key="agr_close_wo_names_preview_btn", **_BTN_STRETCH_KWARGS):
+        st.session_state["show_wo_names_preview"] = False
+        st.rerun()
+
+
+def _dismiss_import_json_confirm_modal() -> None:
+    """Cancel pending JSON import confirmation modal."""
+    st.session_state["agr_wo_mgr_pending_import"] = None
+    st.session_state["play_import_confirm_beep"] = False
+
+
+@st.dialog(
+    "⚠️ تأكيد عملية استيراد ملف JSON",
+    width="small",
+    dismissible=True,
+    on_dismiss=_dismiss_import_json_confirm_modal,
+)
+def _show_import_json_confirm_dialog() -> None:
+    """Confirmation dialog (with whistle sound) before executing Merge Backup or Replace All."""
+    pending = st.session_state.get("agr_wo_mgr_pending_import")
+    if not isinstance(pending, dict):
+        st.rerun()
+        return
+
+    mode_key = "replace" if str(pending.get("mode")) == "replace" else "merge"
+    parsed_recs = list(pending.get("parsed_recs") or [])
+    parsed_projs = list(pending.get("parsed_projs") or [])
+    fname = html.escape(str(pending.get("file_name") or "backup.json"))
+    uploader_ver = int(pending.get("uploader_ver") or 0)
+
+    is_replace = mode_key == "replace"
+    bg_grad = "linear-gradient(145deg, #dc2626 0%, #991b1b 100%)"
+    border_col = "#fca5a5"
+
+    st.markdown(
+        f"""<style>
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) {{
+            background: {bg_grad} !important;
+            border: 2.5px solid {border_col} !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55) !important;
+            color: #ffffff !important;
+            direction: rtl !important;
+            text-align: right !important;
+        }}
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) [data-testid="stDialogHeader"],
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) p {{
+            color: #ffffff !important;
+            font-weight: 800 !important;
+        }}
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) button[aria-label="Close"] {{
+            color: #ffffff !important;
+        }}
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-import-confirm-marker) [data-testid="stElementContainer"]:has(.wo-import-confirm-marker) {{
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }}
+        .st-key-wo_import_confirm_ok_btn button {{
+            background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #ffffff !important;
+            border-radius: 10px !important;
+            font-weight: 900 !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35) !important;
+        }}
+        .st-key-wo_import_confirm_ok_btn button:hover {{
+            background: linear-gradient(135deg, #b91c1c 0%, #7f1d1d 100%) !important;
+            color: #ffffff !important;
+            filter: brightness(1.08) !important;
+        }}
+        .st-key-wo_import_confirm_ok_btn button p,
+        .st-key-wo_import_confirm_ok_btn button span {{
+            color: #ffffff !important;
+            font-weight: 900 !important;
+        }}
+        .st-key-wo_import_confirm_cancel_btn button {{
+            background: #0f172a !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255,255,255,0.8) !important;
+            border-radius: 10px !important;
+            font-weight: 800 !important;
+            min-height: 42px !important;
+        }}
+        </style><div class="wo-import-confirm-marker" style="display:none;"></div>""",
+        unsafe_allow_html=True,
+    )
+
+    if is_replace:
+        main_msg = "⚠️ تحذير: سيتم استبدال جميع أوامر العمل والمشروعات المحفوظة حالياً بالكامل ببيانات الملف المستورد!"
+        sub_msg = "هذا الإجراء سيقوم بحذف القائمة الحالية واستبدالها بالكامل بمحتويات ملف الـ JSON. هل أنت متأكد من الاستبدال؟"
+        confirm_lbl = "♻️ تأكيد الاستبدال الكامل"
+    else:
+        main_msg = "🔀 سيتم دمج الملفين الحالي والمصدر لجميع المشروعات"
+        sub_msg = "سيتم الاحتفاظ بأوامر العمل والمشروعات الحالية ودمج البيانات الجديدة معها (وفي حال تكرار رقم أمر عمل سيتم أرشفة القديم تلقائياً). هل تريد المتابعة؟"
+        confirm_lbl = "✅ تأكيد الدمج"
+
+    st.markdown(
+        f"""<div dir="rtl" style="padding:12px 14px; border-radius:10px;
+            background:rgba(0,0,0,0.24); border:1.5px solid rgba(255,255,255,0.35);
+            margin-bottom:12px; text-align:right; line-height:1.65;">
+            <div style="font-size:1.05rem; font-weight:900; color:#ffffff; margin-bottom:6px;">{main_msg}</div>
+            <div style="font-size:0.88rem; font-weight:700; color:#fef3c7; margin-bottom:8px;">{sub_msg}</div>
+            <div style="font-size:0.82rem; font-weight:700; color:#e2e8f0;">
+                📄 الملف: <strong>{fname}</strong> &nbsp;|&nbsp; 📦 {format_int(len(parsed_recs))} أمر عمل &nbsp;|&nbsp; 🏗️ {format_int(len(parsed_projs))} مشروع
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    c_ok, c_cancel = st.columns(2, gap="small")
+    with c_ok:
+        if st.button(confirm_lbl, key="wo_import_confirm_ok_btn", **_BTN_STRETCH_KWARGS):
+            cur_hist = get_wo_history()
+            merged_hist, added_n, archived_n = merge_wo_histories(
+                cur_hist, parsed_recs, mode=mode_key
+            )
+            if mode_key == "replace":
+                merged_projs = normalize_project_names(
+                    parsed_projs + extract_projects_from_history(merged_hist)
+                )
+            else:
+                merged_projs = normalize_project_names(
+                    get_projects_list() + parsed_projs + extract_projects_from_history(merged_hist)
+                )
+            persist_projects_list(merged_projs)
+            persist_wo_history(merged_hist)
+            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(merged_hist)
+            st.session_state["agr_wo_mgr_restore_uploader_ver"] = uploader_ver + 1
+            st.session_state["agr_wo_mgr_pending_import"] = None
+            st.session_state["play_import_confirm_beep"] = False
+            if mode_key == "replace":
+                st.session_state["agr_wo_mgr_notice"] = (
+                    f"✅ Restored {format_int(len(merged_hist))} Work Order(s) & {format_int(len(merged_projs))} Project(s) (replaced previous list)."
+                )
+            else:
+                st.session_state["agr_wo_mgr_notice"] = (
+                    f"✅ Merged backup: {format_int(added_n)} added, {format_int(archived_n)} existing archived as '- Old N' (Total: {format_int(len(merged_hist))} W.O, {format_int(len(merged_projs))} Projects)."
+                )
+            st.rerun()
+    with c_cancel:
+        if st.button("✖️ إلغاء", key="wo_import_confirm_cancel_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["agr_wo_mgr_pending_import"] = None
+            st.session_state["play_import_confirm_beep"] = False
+            st.rerun()
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -3686,6 +4372,8 @@ def _show_projects_manager_dialog() -> None:
             st.session_state["agr_proj_pending_del_name"] = ""
             st.rerun()
 
+    _render_toast_banner("panel")
+
     notice_msg = st.session_state.pop("agr_proj_mgr_notice", "")
     if notice_msg:
         st.markdown(
@@ -3735,7 +4423,7 @@ def _show_projects_manager_dialog() -> None:
                     st.rerun()
                 ok, msg, _saved = add_project_name(new_proj_val)
                 if ok:
-                    st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
+                    show_success_banner(f"تم إضافة اسم المشروع: {cleaned_new}", scope="panel")
                     st.session_state["_agr_clear_proj_add_input"] = True
                     cur_form_proj = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
                     if not cur_form_proj or cur_form_proj == _PROJECT_NONE_OPTION:
@@ -4504,6 +5192,7 @@ def render_agreement_wo_section() -> None:
 
             # Restore Cost Plus items safely
             _execute_clear_all_cost_plus()
+            st.session_state["_agr_suppress_cp_add_toast_once"] = True
             st.session_state["agr_cost_plus_count"] = len(_cp_rows_to_load)
             for _cp_i, _cp_it in enumerate(_cp_rows_to_load, start=1):
                 st.session_state[f"agr_cp_desc_{_cp_i}"] = clean_cell_str(_cp_it.get("Description", ""))
@@ -5414,53 +6103,639 @@ def render_agreement_wo_section() -> None:
             opacity: 0 !important;
             pointer-events: none !important;
         }
-        /* Saved Work Orders Manager Expander — Crisp White Header with Bold Larger Black Text */
+        /* Saved/Backup Work Orders Manager & Detailed Estimated Cost Expanders — Compact Crisp White Header */
+        .st-key-agr_hist_exp[data-testid="stExpander"],
         .st-key-agr_hist_exp [data-testid="stExpander"],
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"],
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"],
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] {
             border: 2px solid #cbd5e1 !important;
-            border-radius: 12px !important;
+            border-radius: 10px !important;
             overflow: hidden !important;
         }
+        .st-key-agr_hist_exp {
+            margin-bottom: 4px !important;
+        }
+        .st-key-agr_detailed_cost_exp {
+            margin-top: 4px !important;
+        }
+        .st-key-agr_hist_exp[data-testid="stExpander"] details:not([open]),
         .st-key-agr_hist_exp [data-testid="stExpander"] details:not([open]),
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] details:not([open]),
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] details:not([open]),
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details:not([open]) {
             background: #ffffff !important;
             background-color: #ffffff !important;
         }
+        .st-key-agr_hist_exp[data-testid="stExpander"] summary,
         .st-key-agr_hist_exp [data-testid="stExpander"] summary,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary {
             background: #ffffff !important;
             background-color: #ffffff !important;
             color: #000000 !important;
             font-weight: 900 !important;
-            font-size: 1.14rem !important;
-            padding: 0.78rem 1.05rem !important;
-            border-radius: 10px !important;
+            font-size: 1.02rem !important;
+            line-height: 1.2 !important;
+            min-height: 0 !important;
+            height: auto !important;
+            padding: 0.28rem 0.85rem !important;
+            border-radius: 8px !important;
         }
+        .st-key-agr_hist_exp[data-testid="stExpander"] details[open] > summary,
         .st-key-agr_hist_exp [data-testid="stExpander"] details[open] > summary,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] details[open] > summary,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] details[open] > summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details[open] > summary {
             border-bottom: 1.5px solid #cbd5e1 !important;
-            border-radius: 10px 10px 0 0 !important;
+            border-radius: 8px 8px 0 0 !important;
         }
+        .st-key-agr_hist_exp[data-testid="stExpander"] summary:hover,
         .st-key-agr_hist_exp [data-testid="stExpander"] summary:hover,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary:hover,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary:hover,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary:hover {
             background: #f1f5f9 !important;
             background-color: #f1f5f9 !important;
             color: #000000 !important;
         }
+        .st-key-agr_hist_exp[data-testid="stExpander"] summary p,
+        .st-key-agr_hist_exp[data-testid="stExpander"] summary span,
+        .st-key-agr_hist_exp[data-testid="stExpander"] summary div,
         .st-key-agr_hist_exp [data-testid="stExpander"] summary p,
         .st-key-agr_hist_exp [data-testid="stExpander"] summary span,
         .st-key-agr_hist_exp [data-testid="stExpander"] summary div,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary p,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary span,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary div,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary p,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary span,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary div,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary p,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary span,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary div {
             color: #000000 !important;
             font-weight: 900 !important;
-            font-size: 1.14rem !important;
+            font-size: 1.02rem !important;
+            line-height: 1.2 !important;
+            margin: 0 !important;
+            padding: 0 !important;
         }
+        .st-key-agr_hist_exp[data-testid="stExpander"] summary svg,
         .st-key-agr_hist_exp [data-testid="stExpander"] summary svg,
+        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary svg,
+        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary svg,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary svg {
             color: #000000 !important;
             fill: #000000 !important;
+        }
+        /* Unified Global Dropdown Styling — Palette #1: Warm Amber Gold (All st.selectbox across Agreement) */
+        [data-testid="stSelectbox"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stSelectbox"] > label {
+            color: #FBBF24 !important;
+            font-weight: 800 !important;
+        }
+        [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
+        [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+            background: #FEF3C7 !important;
+            background-color: #FEF3C7 !important;
+            border: 2px solid #D97706 !important;
+            border-radius: 9px !important;
+            box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22) !important;
+            color: #1E293B !important;
+            font-weight: 700 !important;
+            transition: border-color 0.16s ease, box-shadow 0.16s ease !important;
+        }
+        [data-testid="stSelectbox"] div:has(> input[role="combobox"])[data-focus-within],
+        [data-testid="stSelectbox"] div:has(> input[role="combobox"]):focus-within,
+        [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within {
+            border-color: #B45309 !important;
+            box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.36) !important;
+        }
+        [data-testid="stSelectbox"] input,
+        [data-testid="stSelectbox"] input[role="combobox"],
+        [data-testid="stSelectbox"] div[data-baseweb="select"] span,
+        [data-testid="stSelectbox"] div[data-baseweb="select"] input,
+        [data-testid="stSelectbox"] div[data-baseweb="select"] div {
+            color: #1E293B !important;
+            -webkit-text-fill-color: #1E293B !important;
+            caret-color: #B45309 !important;
+            font-weight: 700 !important;
+            background: transparent !important;
+        }
+        [data-testid="stSelectbox"] svg,
+        [data-testid="stSelectbox"] div[data-baseweb="select"] svg {
+            color: #B45309 !important;
+            fill: #B45309 !important;
+        }
+        /* Unified Global Opened Dropdown Menu Options (Streamlit 1.57+ React Aria & BaseWeb) */
+        [data-testid="stSelectboxVirtualDropdown"],
+        div[data-baseweb="popover"] ul[role="listbox"],
+        div[data-baseweb="popover"] [data-baseweb="menu"] {
+            background: #FEF3C7 !important;
+            background-color: #FEF3C7 !important;
+            border: 2px solid #D97706 !important;
+            border-radius: 9px !important;
+            box-shadow: 0 12px 28px rgba(180, 83, 9, 0.28) !important;
+        }
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"] *,
+        div[data-baseweb="popover"] li[role="option"],
+        div[data-baseweb="popover"] li[role="option"] * {
+            background: #FEF3C7 !important;
+            background-color: #FEF3C7 !important;
+            color: #451A03 !important;
+            -webkit-text-fill-color: #451A03 !important;
+            font-weight: 700 !important;
+        }
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover *,
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused="true"],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused="true"] *,
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] *,
+        div[data-baseweb="popover"] li[role="option"]:hover,
+        div[data-baseweb="popover"] li[role="option"]:hover *,
+        div[data-baseweb="popover"] li[role="option"][aria-selected="true"],
+        div[data-baseweb="popover"] li[role="option"][aria-selected="true"] * {
+            background: #FDE68A !important;
+            background-color: #FDE68A !important;
+            color: #1E293B !important;
+            -webkit-text-fill-color: #1E293B !important;
+            font-weight: 800 !important;
+        }
+        /* Backup & Restore JSON Card — Sky-Blue Frame & Crisp Red/White Action Controls */
+        .st-key-agr_wo_backup_restore_card {
+            background: #F0F9FF !important;
+            background-color: #F0F9FF !important;
+            border: 2px solid #0284C7 !important;
+            border-radius: 10px !important;
+            padding: 12px 14px !important;
+            margin-top: 8px !important;
+            box-shadow: 0 4px 14px rgba(2, 132, 199, 0.18) !important;
+        }
+        .st-key-agr_wo_backup_restore_card .bk-card-title {
+            font-size: 0.98rem;
+            font-weight: 700;
+            color: #0369A1 !important;
+            margin: 0 0 0.5rem 0;
+            line-height: 1.25;
+        }
+        .st-key-agr_wo_backup_restore_card .bk-col-lbl {
+            font-size: 0.82rem;
+            font-weight: 800;
+            color: #0284C7 !important;
+            margin: 0 0 0.28rem 0;
+            line-height: 1.2;
+            letter-spacing: 0.01em;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"] {
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] {
+            padding: 0.32rem 0.65rem !important;
+            min-height: 40px !important;
+            border-radius: 8px !important;
+            background: #FFFFFF !important;
+            border: 1.5px dashed #0284C7 !important;
+            color: #0F172A !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"] small,
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"] span,
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"] div {
+            color: #0F172A !important;
+        }
+        /* Automatically hide the '+' ('Add files') button & upload dropzone once a JSON file is uploaded, keeping only filename + '×' */
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"] button[aria-label="Add files"],
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"]:has(button[aria-label="Add files"]) [data-testid="stFileUploaderDropzoneInstructions"],
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploader"]:has([data-testid="stFileUploaderFile"]) [data-testid="stFileUploaderDropzone"] {
+            display: none !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzoneInstructions"] {
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button,
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button {
+            min-height: 40px !important;
+            border-radius: 8px !important;
+            background: #DC2626 !important;
+            background-color: #DC2626 !important;
+            border: 1.5px solid #991B1B !important;
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+            box-shadow: 0 3px 10px rgba(220, 38, 38, 0.30) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button:hover:not(:disabled),
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button:hover:not(:disabled) {
+            background: #B91C1C !important;
+            background-color: #B91C1C !important;
+            border-color: #7F1D1D !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button:disabled {
+            background: #DC2626 !important;
+            background-color: #DC2626 !important;
+            border-color: #991B1B !important;
+            color: #FFFFFF !important;
+            opacity: 0.55 !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button p,
+        .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button span,
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button p,
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button span {
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+        }
+        .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button svg,
+        .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button svg {
+            color: #FFFFFF !important;
+            fill: #FFFFFF !important;
+        }
+        /* Post-Upload Merge Backup & Replace All Buttons — Red Background with 1.2x Larger Bold White Text */
+        .st-key-agr_wo_mgr_restore_merge_btn button,
+        .st-key-agr_wo_mgr_restore_replace_btn button {
+            min-height: 48px !important;
+            border-radius: 8px !important;
+            background: #DC2626 !important;
+            background-color: #DC2626 !important;
+            border: 1.5px solid #991B1B !important;
+            color: #FFFFFF !important;
+            font-size: calc(1.08rem * 1.2) !important;
+            font-weight: 900 !important;
+            text-shadow: 0 1px 2px rgba(15, 23, 42, 0.45) !important;
+            box-shadow: 0 3px 10px rgba(220, 38, 38, 0.34) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_wo_mgr_restore_merge_btn button:hover,
+        .st-key-agr_wo_mgr_restore_replace_btn button:hover {
+            background: #B91C1C !important;
+            background-color: #B91C1C !important;
+            border-color: #7F1D1D !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_wo_mgr_restore_merge_btn button p,
+        .st-key-agr_wo_mgr_restore_merge_btn button span,
+        .st-key-agr_wo_mgr_restore_replace_btn button p,
+        .st-key-agr_wo_mgr_restore_replace_btn button span {
+            color: #FFFFFF !important;
+            font-size: calc(1.08rem * 1.2) !important;
+            font-weight: 900 !important;
+        }
+        /* Distinct Borders & Bold Typography — Preview, Download Excel & Delete in Saved/Backup WO Manager */
+        div[class*="st-key-agr_wo_mgr_preview_"] button {
+            border: 2px solid #0284C7 !important;
+            border-radius: 9px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.18) !important;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_preview_"] button:hover {
+            border-color: #38BDF8 !important;
+            box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.34) !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_preview_"] button p,
+        div[class*="st-key-agr_wo_mgr_preview_"] button span {
+            font-weight: 700 !important;
+        }
+        div[class*="st-key-agr_wo_mgr_dl_"] button,
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button {
+            background: #DC2626 !important;
+            background-color: #DC2626 !important;
+            color: #FFFFFF !important;
+            border: 2px solid #7F1D1D !important;
+            border-radius: 9px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 3px 10px rgba(220, 38, 38, 0.30) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_dl_"] button:hover:not(:disabled),
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button:hover:not(:disabled) {
+            background: #B91C1C !important;
+            background-color: #B91C1C !important;
+            border-color: #450A0A !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_dl_"] button p,
+        div[class*="st-key-agr_wo_mgr_dl_"] button span,
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button p,
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button span {
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+        }
+        div[class*="st-key-agr_wo_mgr_del_"] button {
+            background: rgba(153, 27, 27, 0.24) !important;
+            color: #FCA5A5 !important;
+            border: 2px solid #991B1B !important;
+            border-radius: 9px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 0 0 2px rgba(153, 27, 27, 0.20) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_del_"] button:hover {
+            background: #991B1B !important;
+            border-color: #EF4444 !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.36) !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_del_"] button p,
+        div[class*="st-key-agr_wo_mgr_del_"] button span {
+            color: inherit !important;
+            font-weight: 700 !important;
+        }
+        .st-key-agr_wo_backup_restore_card .bk-upload-summary {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 0.42rem 0.72rem;
+            margin: 0.55rem 0 0.42rem 0;
+            border-radius: 8px;
+            background: #DCFCE7;
+            border: 1.5px solid #16A34A;
+            color: #065F46;
+            font-size: 0.83rem;
+            font-weight: 800;
+        }
+        /* Selected Work Order Preview Table (Full Multi-Line Wrapping on Description) */
+        .wo-sel-items-table-wrap {
+            width: 100%;
+            overflow-x: auto;
+            margin: 6px 0 10px 0;
+            border-radius: 10px;
+            border: 1.5px solid rgba(56, 189, 248, 0.42);
+            background: rgba(15, 23, 42, 0.76);
+        }
+        table.wo-sel-items-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+            font-size: 0.85rem;
+            color: #f1f5f9;
+        }
+        table.wo-sel-items-table thead th {
+            background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);
+            color: #f8fafc;
+            font-weight: 800;
+            font-size: 0.81rem;
+            padding: 8px 9px;
+            border-bottom: 2px solid #38bdf8;
+            text-align: center;
+            white-space: normal;
+            line-height: 1.25;
+        }
+        table.wo-sel-items-table tbody tr td {
+            padding: 7px 9px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+            vertical-align: top;
+            line-height: 1.45;
+        }
+        table.wo-sel-items-table tbody tr:nth-child(even) {
+            background: rgba(30, 41, 59, 0.44);
+        }
+        table.wo-sel-items-table tbody tr:hover {
+            background: rgba(56, 189, 248, 0.12);
+        }
+        table.wo-sel-items-table td.sel-compact {
+            text-align: center;
+            white-space: nowrap;
+            vertical-align: top;
+        }
+        table.wo-sel-items-table td.sel-desc {
+            white-space: normal !important;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+            vertical-align: top;
+            text-align: start;
+            min-width: 260px;
+            max-width: 460px;
+        }
+        table.wo-sel-items-table td.sel-num {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            vertical-align: top;
+            font-weight: 700;
+        }
+        /* Standalone Section: Detailed Estimated Cost for Work Orders/Projects */
+        .detailed-cost-divider {
+            border: 0;
+            height: 1px;
+            background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.45), transparent);
+            margin: 14px 0 6px 0;
+        }
+        .section-center-title-cost {
+            color: #93c5fd;
+            border: 1.5px solid rgba(96, 165, 250, 0.65);
+            border-bottom: 5px double #38bdf8;
+        }
+        .st-key-agr_detailed_cost_section {
+            background: rgba(15, 23, 42, 0.52) !important;
+            border: 1.5px solid rgba(96, 165, 250, 0.35) !important;
+            border-radius: 12px !important;
+            padding: 0.75rem 0.95rem 0.85rem 0.95rem !important;
+            margin-top: 0.25rem !important;
+        }
+        .st-key-agr_detailed_cost_section .dc-summary-pill {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            min-height: 40px;
+            padding: 6px 14px;
+            border-radius: 8px;
+            background: rgba(30, 58, 138, 0.32);
+            border: 1px solid rgba(96, 165, 250, 0.50);
+            color: #e0f2fe;
+            font-size: 0.85rem;
+            font-weight: 800;
+            box-sizing: border-box;
+        }
+        .dc-cost-table-wrap {
+            width: 100%;
+            overflow-x: auto;
+            margin-top: 8px;
+            border-radius: 10px;
+            border: 1.5px solid rgba(96, 165, 250, 0.40);
+            background: rgba(15, 23, 42, 0.72);
+        }
+        table.dc-cost-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+            font-size: 0.85rem;
+            color: #f1f5f9;
+        }
+        table.dc-cost-table thead th {
+            background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);
+            color: #f8fafc;
+            font-weight: 800;
+            font-size: 0.82rem;
+            padding: 8px 10px;
+            border-bottom: 2px solid #38bdf8;
+            text-align: center;
+            white-space: normal;
+            line-height: 1.25;
+        }
+        table.dc-cost-table tbody tr.dc-item-row td {
+            padding: 7px 10px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.20);
+            vertical-align: middle;
+        }
+        table.dc-cost-table tbody tr.dc-item-row:nth-child(even) {
+            background: rgba(30, 41, 59, 0.42);
+        }
+        table.dc-cost-table tbody tr.dc-item-row:hover {
+            background: rgba(56, 189, 248, 0.12);
+        }
+        table.dc-cost-table td.dc-num {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            font-weight: 700;
+        }
+        table.dc-cost-table td.dc-center {
+            text-align: center;
+            white-space: nowrap;
+        }
+        table.dc-cost-table td.dc-desc {
+            text-align: start;
+            white-space: normal;
+            word-break: break-word;
+            min-width: 180px;
+        }
+        table.dc-cost-table tbody tr.dc-subtotal-row td {
+            background: rgba(217, 119, 6, 0.20);
+            border-top: 1.5px solid rgba(251, 191, 36, 0.65);
+            border-bottom: 1.5px solid rgba(251, 191, 36, 0.65);
+            color: #fef3c7;
+            font-weight: 900;
+            padding: 8px 10px;
+            font-size: 0.87rem;
+        }
+        table.dc-cost-table tbody tr.dc-sep-row td {
+            padding: 0;
+            height: 10px;
+            background: rgba(15, 23, 42, 0.92);
+            border-bottom: 1.5px dashed rgba(148, 163, 184, 0.45);
+        }
+        table.dc-cost-table tfoot tr.dc-grand-total-row td {
+            background: linear-gradient(135deg, #065f46 0%, #047857 100%);
+            border-top: 2.5px solid #34d399;
+            color: #ffffff;
+            font-weight: 900;
+            font-size: 0.96rem;
+            padding: 10px 12px;
+        }
+        /* Work Order Generation Form Header Row — Compact Height & Exact Same-Line Alignment */
+        .st-key-wo_gen_form_hdr_row {
+            padding: 4px 10px !important;
+            margin: 0 0 6px 0 !important;
+            min-height: 0 !important;
+        }
+        .st-key-wo_gen_form_hdr_row > div {
+            align-items: center !important;
+            gap: 0 !important;
+            row-gap: 6px !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+        .st-key-wo_gen_form_hdr_row [data-testid="stElementContainer"],
+        .st-key-wo_gen_form_hdr_row [data-testid="stMarkdown"],
+        .st-key-wo_gen_form_hdr_row [data-testid="stMarkdownContainer"],
+        .st-key-wo_gen_form_hdr_row [data-testid="stButton"] {
+            margin: 0 !important;
+            padding: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+        }
+        .st-key-wo_gen_form_hdr_row .wo-gen-hdr-title {
+            font-size: calc(1.04rem * 1.2);
+            font-weight: 900;
+            color: #fbbf24;
+            line-height: 1.2;
+            white-space: nowrap;
+            margin: 0;
+            padding: 0;
+        }
+        .st-key-wo_gen_form_hdr_row .wo-gen-hdr-spacer {
+            width: clamp(16px, 8vw, 113px);
+            min-width: 16px;
+            height: 1px;
+            flex-shrink: 1;
+        }
+        @media (max-width: 768px) {
+            .st-key-wo_gen_form_hdr_row .wo-gen-hdr-spacer {
+                width: 14px;
+            }
+        }
+        .st-key-agr_preview_wo_names_btn button {
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 8px !important;
+            padding: 2px 12px !important;
+            min-height: 32px !important;
+            height: 32px !important;
+            line-height: 1.2 !important;
+            border-radius: 8px !important;
+            background: #4C1D95 !important;
+            background-color: #4C1D95 !important;
+            border: 1.5px solid #7C3AED !important;
+            color: #FEF08A !important;
+            font-weight: 600 !important;
+            font-size: 0.88rem !important;
+            white-space: nowrap !important;
+            box-shadow: 0 3px 10px rgba(76, 29, 149, 0.36) !important;
+            transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_preview_wo_names_btn button::before {
+            content: "" !important;
+            display: inline-block !important;
+            width: 24px !important;
+            height: 24px !important;
+            flex-shrink: 0 !important;
+            background-repeat: no-repeat !important;
+            background-position: center !important;
+            background-size: 24px 24px !important;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FEF08A' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z'/%3E%3Ccircle cx='12' cy='12' r='3.2'/%3E%3C/svg%3E") !important;
+        }
+        .st-key-agr_preview_wo_names_btn button:hover {
+            background: #5B21B6 !important;
+            background-color: #5B21B6 !important;
+            border-color: #A78BFA !important;
+            color: #FEF9C3 !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_preview_wo_names_btn button p {
+            margin: 0 !important;
+            line-height: 1.2 !important;
+            font-weight: 600 !important;
+            font-size: 0.88rem !important;
+            color: inherit !important;
+        }
+        /* Crisp Orange Frame Around 'ادارة اسماء المشاريع' Button */
+        .st-key-agr_open_projects_mgr_btn button {
+            border: 2px solid #F97316 !important;
+            border-radius: 9px !important;
+            box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.25) !important;
+            font-weight: 800 !important;
+            transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:hover {
+            border-color: #FB923C !important;
+            box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.44) !important;
+            transform: translateY(-1px) !important;
         }
 </style>""",
         unsafe_allow_html=True,
@@ -5757,6 +7032,25 @@ def render_agreement_wo_section() -> None:
 
     # Update top live count pill with combined Agreement + active Cost Plus count
     active_cp_live = _get_active_cost_plus_items(cp_items_live)
+    _cur_active_cp_indices = {int(cp.get("index", 0)) for cp in active_cp_live if int(cp.get("index", 0)) > 0}
+    _suppress_cp_toast = bool(st.session_state.pop("_agr_suppress_cp_add_toast_once", False))
+    if "_agr_prev_active_cp_indices" not in st.session_state or _suppress_cp_toast:
+        st.session_state["_agr_prev_active_cp_indices"] = set(_cur_active_cp_indices)
+    else:
+        _prev_active_cp_indices = set(st.session_state.get("_agr_prev_active_cp_indices") or set())
+        _newly_added_cp_indices = sorted(_cur_active_cp_indices - _prev_active_cp_indices)
+        if _newly_added_cp_indices:
+            _latest_cp_idx = _newly_added_cp_indices[-1]
+            _latest_cp_item = next(
+                (cp for cp in active_cp_live if int(cp.get("index", 0)) == _latest_cp_idx),
+                None,
+            )
+            _cp_desc_txt = str((_latest_cp_item or {}).get("Description") or "").strip()
+            _cp_label = _cp_desc_txt if _cp_desc_txt else f"Cost Plus Item #{_latest_cp_idx}"
+            if len(_cp_label) > 95:
+                _cp_label = _cp_label[:92].rstrip() + "..."
+            show_success_banner(f"تم إضافة البند: {_cp_label}", scope="screen")
+        st.session_state["_agr_prev_active_cp_indices"] = set(_cur_active_cp_indices)
     valid_agr_count = sum(
         1 for it in cart.values()
         if isinstance(it, dict) and round(clean_float(it.get("qty", 0.0), 0.0), 2) > 0
@@ -5818,12 +7112,24 @@ def render_agreement_wo_section() -> None:
             render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
 
         # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
-        st.markdown(
-            """<div dir="ltr" style="direction:ltr; text-align:left; font-size:1.05rem; font-weight:900; color:#fbbf24; margin:8px 0 6px 0;">
-                📝 Work Order Generation Form
-            </div>""",
-            unsafe_allow_html=True,
-        )
+        with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
+            st.markdown(
+                '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
+                unsafe_allow_html=True,
+                width="content",
+            )
+            st.markdown(
+                '<div class="wo-gen-hdr-spacer" aria-hidden="true"></div>',
+                unsafe_allow_html=True,
+                width="content",
+            )
+            if st.button(
+                "Preview the names of saved work orders",
+                key="agr_preview_wo_names_btn",
+                help="Preview the names of saved work orders — عرض أسماء الـ Work Orders المحفوظة لتجنب التكرار",
+            ):
+                st.session_state["show_wo_names_preview"] = True
+                st.rerun()
 
         with st.container(border=True):
             _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
@@ -5867,7 +7173,7 @@ def render_agreement_wo_section() -> None:
                     # Keep legacy / deleted project name visible when editing an older Work Order
                     proj_options.append(cur_proj_state)
 
-                proj_sel_col, proj_btn_col = st.columns([3.3, 1.15], gap="small", vertical_alignment="bottom")
+                proj_sel_col, proj_btn_col = st.columns([2.75, 1.7], gap="small", vertical_alignment="bottom")
                 with proj_sel_col:
                     project_site_sel = st.selectbox(
                         "🏗️ Project / Site:",
@@ -5876,7 +7182,7 @@ def render_agreement_wo_section() -> None:
                     )
                 with proj_btn_col:
                     if st.button(
-                        "⚙️ المشاريع",
+                        "⚙️ ادارة اسماء المشاريع",
                         key="agr_open_projects_mgr_btn",
                         **_BTN_STRETCH_KWARGS,
                     ):
@@ -6144,17 +7450,17 @@ def render_agreement_wo_section() -> None:
             }
             st.rerun()
 
-    # ── 6. Saved Work Orders Manager (Local Device Storage) & Cumulative Quantities ──
+    # ── 6. Saved/Backup Work Orders Manager (Local Device Storage & JSON Backup/Import) ──
     hist_exp_kwargs: Dict[str, Any] = {"expanded": False}
     if _EXPANDER_SUPPORTS_ON_CHANGE:
         hist_exp_kwargs["key"] = "agr_hist_exp"
         hist_exp_kwargs["on_change"] = "rerun"
     with st.expander(
-        f"📚 Saved Work Orders Manager & Cumulative Quantities ({len(history)})",
+        f"📚 Saved/Backup Work Orders Manager ({len(history)})",
         **hist_exp_kwargs,
     ):
         if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
-            st.caption("💡 Click to manage your locally saved Work Orders (Open/Edit, Preview, Download Excel, Delete, Backup/Restore JSON) and view cumulative quantities.")
+            st.caption("💡 Click to manage your locally saved Work Orders (Open/Edit, Preview, Download Excel, Delete) and Backup / Import work_order (JSON).")
         else:
             # Local Storage Status Pill
             ls_ok = bool(st.session_state.get("agr_wo_ls_available", True))
@@ -6162,10 +7468,10 @@ def render_agreement_wo_section() -> None:
             ls_label = (
                 f"💾 Saved locally on this device (Browser Storage) • Schema v{WO_SCHEMA_VERSION} • {len(history)} Work Order(s)"
                 if ls_ok
-                else "⚠️ Browser localStorage is restricted — please use Backup (.json) below to save your Work Orders."
+                else "⚠️ Browser localStorage is restricted — please use Backup JSON below to save your Work Orders."
             )
             st.markdown(
-                f"""<div dir="ltr" style="padding:7px 12px; margin-bottom:10px; border-radius:8px;
+                f"""<div dir="auto" style="padding:7px 12px; margin-bottom:10px; border-radius:8px;
                     background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.35);
                     color:{ls_color}; font-size:0.84rem; font-weight:700;">
                     {ls_label}
@@ -6180,42 +7486,16 @@ def render_agreement_wo_section() -> None:
             if mgr_error:
                 st.error(mgr_error)
 
+            sel_rec: Optional[Dict[str, Any]] = None
             if not history:
                 st.info("ℹ️ No Work Orders saved on this device yet. Generate a Work Order above or restore a `.json` backup below.")
             else:
-                # ── 6a. Project / Site Filter + Interactive Work Order Actions ──
+                # ── 6a. Interactive Saved Work Order Selection & Actions ──
                 rev_history = list(reversed(history))
-                filter_projects = normalize_project_names(
-                    get_projects_list() + extract_projects_from_history(history)
-                )
-                proj_filter_options: List[str] = [_PROJECT_FILTER_ALL] + filter_projects
-                if (
-                    "agr_wo_mgr_project_filter" in st.session_state
-                    and st.session_state["agr_wo_mgr_project_filter"] not in proj_filter_options
-                ):
-                    st.session_state["agr_wo_mgr_project_filter"] = _PROJECT_FILTER_ALL
-
-                flt_col, wo_sel_col = st.columns([1.25, 2.75], gap="small")
-                with flt_col:
-                    selected_proj_filter = st.selectbox(
-                        "🔍 Filter by Project / Site:",
-                        options=proj_filter_options,
-                        index=0,
-                        key="agr_wo_mgr_project_filter",
-                    )
-
-                if selected_proj_filter == _PROJECT_FILTER_ALL:
-                    filtered_rev_history = rev_history
-                else:
-                    _pf_low = selected_proj_filter.strip().lower()
-                    filtered_rev_history = [
-                        _r for _r in rev_history
-                        if str(_r.get("project_site") or "").strip().lower() == _pf_low
-                    ]
 
                 wo_labels: List[str] = [_WO_NONE_OPTION]
                 wo_by_label: Dict[str, Dict[str, Any]] = {}
-                for _idx_r, _rec_r in enumerate(filtered_rev_history):
+                for _idx_r, _rec_r in enumerate(rev_history):
                     _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}")
                     _site = str(_rec_r.get("project_site") or "—").strip() or "—"
                     _dt = str(_rec_r.get("issue_date") or "—")
@@ -6236,29 +7516,13 @@ def render_agreement_wo_section() -> None:
                 ):
                     st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
 
-                with wo_sel_col:
-                    selected_lbl = st.selectbox(
-                        f"📌 Select a Saved Work Order ({len(filtered_rev_history)}):",
-                        options=wo_labels,
-                        index=0,
-                        key="agr_wo_mgr_select",
-                    )
+                selected_lbl = st.selectbox(
+                    f"📌 Select a Saved Work Order ({len(rev_history)}):",
+                    options=wo_labels,
+                    index=0,
+                    key="agr_wo_mgr_select",
+                )
                 sel_rec = wo_by_label.get(selected_lbl)
-
-                if selected_proj_filter != _PROJECT_FILTER_ALL:
-                    _proj_sum_cost = round(
-                        sum(clean_float(_r.get("grand_total", 0.0)) for _r in filtered_rev_history), 2
-                    )
-                    st.markdown(
-                        f"""<div dir="auto" style="padding:7px 12px; margin:2px 0 10px 0; border-radius:8px;
-                            background:rgba(30,58,138,0.28); border:1px solid rgba(96,165,250,0.55);
-                            color:#e0f2fe; font-size:0.86rem; font-weight:800; display:flex; flex-wrap:wrap; gap:16px;">
-                            <span>🏗️ المشروع: <strong>{html.escape(selected_proj_filter)}</strong></span>
-                            <span>📄 عدد أوامر العمل: <strong>{len(filtered_rev_history)}</strong></span>
-                            <span>💰 إجمالي تكلفة المشروع: <strong>{_proj_sum_cost:,.2f} EGP</strong></span>
-                        </div>""",
-                        unsafe_allow_html=True,
-                    )
 
                 if sel_rec is not None:
                     sel_id = str(sel_rec.get("id") or "")
@@ -6327,7 +7591,20 @@ def render_agreement_wo_section() -> None:
                         "Updated At": sel_updated,
                     }])
                     st.markdown("**📋 Selected Work Order Details:**")
-                    st.dataframe(sel_summary_df, hide_index=True, **_DF_STRETCH_KWARGS)
+                    st.dataframe(
+                        sel_summary_df,
+                        hide_index=True,
+                        column_config={
+                            "W.O No.": st.column_config.TextColumn("W.O No."),
+                            "Issue Date": st.column_config.TextColumn("Issue Date"),
+                            "Project / Site": st.column_config.TextColumn("Project / Site"),
+                            "Contractor": st.column_config.TextColumn("Contractor"),
+                            "Items Count": st.column_config.NumberColumn("Items Count", format="%,d"),
+                            "Grand Total (EGP)": st.column_config.NumberColumn("Grand Total (EGP)", format="%,.2f"),
+                            "Updated At": st.column_config.TextColumn("Updated At"),
+                        },
+                        **_DF_STRETCH_KWARGS,
+                    )
 
                     if str(sel_rec.get("work_description") or "").strip():
                         _sel_wd_raw = str(sel_rec.get("work_description", ""))
@@ -6344,130 +7621,316 @@ def render_agreement_wo_section() -> None:
                         )
 
                     if not sel_df.empty:
-                        st.dataframe(
-                            sel_df,
-                            hide_index=True,
-                            column_config={
-                                "Source": st.column_config.TextColumn("Source"),
-                                "Item_Code": st.column_config.TextColumn("Item Code"),
-                                "Description": st.column_config.TextColumn("Description"),
-                                "Unit": st.column_config.TextColumn("Unit"),
-                                "Rate_Type": st.column_config.TextColumn("Rate Type"),
-                                "W.O Qty": st.column_config.NumberColumn("Req. Quantity", format="%.2f"),
-                                "Unit_Price": st.column_config.NumberColumn("Unit Price", format="%.2f"),
-                                "Total_Price": st.column_config.NumberColumn("Total Price", format="%.2f"),
-                            },
-                            **_DF_STRETCH_KWARGS,
+                        _sel_rows_html: List[str] = []
+                        for _, _r_it in sel_df.iterrows():
+                            _src_val = clean_cell_str(_r_it.get("Source", "")) or "Agreement"
+                            _ic_val = clean_cell_str(_r_it.get("Item_Code", "")) or "—"
+                            _desc_val = clean_cell_str(_r_it.get("Description", "")) or "—"
+                            _unit_val = clean_cell_str(_r_it.get("Unit", "")) or "—"
+                            _rt_val = clean_cell_str(_r_it.get("Rate_Type", "")) or "—"
+                            _qty_val = clean_float(_r_it.get("W.O Qty", 0.0))
+                            _up_val = clean_float(_r_it.get("Unit_Price", 0.0))
+                            _tp_val = clean_float(_r_it.get("Total_Price", 0.0))
+                            _src_badge = (
+                                '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
+                                'background:rgba(16,185,129,0.22);border:1px solid #34d399;color:#6ee7b7;'
+                                'font-size:0.75rem;font-weight:800;">Cost Plus</span>'
+                                if _src_val.lower() == "cost plus"
+                                else '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
+                                'background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#bae6fd;'
+                                'font-size:0.75rem;font-weight:800;">Agreement</span>'
+                            )
+                            _sel_rows_html.append(
+                                "<tr>"
+                                f'<td class="sel-compact">{_src_badge}</td>'
+                                f'<td class="sel-compact" dir="auto">{html.escape(_ic_val)}</td>'
+                                f'<td class="sel-desc" dir="auto">{html.escape(_desc_val).replace(chr(10), "<br/>")}</td>'
+                                f'<td class="sel-compact" dir="auto">{html.escape(_unit_val)}</td>'
+                                f'<td class="sel-compact" dir="auto">{html.escape(_rt_val)}</td>'
+                                f'<td class="sel-num">{format_num(_qty_val)}</td>'
+                                f'<td class="sel-num">{format_num(_up_val)}</td>'
+                                f'<td class="sel-num">{format_num(_tp_val)}</td>'
+                                "</tr>"
+                            )
+                        _sel_tbl_html = (
+                            '<div class="wo-sel-items-table-wrap">'
+                            '<table class="wo-sel-items-table">'
+                            '<thead><tr>'
+                            '<th>Source</th>'
+                            '<th>Item Code</th>'
+                            '<th>Description</th>'
+                            '<th>Unit</th>'
+                            '<th>Rate Type</th>'
+                            '<th>Required Quantity</th>'
+                            '<th>Unit Price</th>'
+                            '<th>Total Price</th>'
+                            '</tr></thead>'
+                            f'<tbody>{"".join(_sel_rows_html)}</tbody>'
+                            '</table></div>'
                         )
-
-                # ── 6b. Cumulative Consumed Quantities ──
-                cum_map: Dict[tuple, Dict[str, Any]] = {}
-                for h_rec in filtered_rev_history:
-                    for it in h_rec.get("items", []):
-                        ic = clean_cell_str(it.get("Item_Code", "")) or clean_cell_str(it.get("Description", ""))[:30]
-                        rt = clean_cell_str(it.get("Rate_Type", "")) or "—"
-                        cum_key = (ic, rt)
-                        if cum_key not in cum_map:
-                            cum_map[cum_key] = {
-                                "Item": it.get("Item_Code", ""),
-                                "Description": it.get("Description", ""),
-                                "Unit": it.get("Unit", ""),
-                                "Rate Type": rt,
-                                "Cumulative Qty": 0.0,
-                                "Cumulative Cost (EGP)": 0.0,
-                            }
-                        cum_map[cum_key]["Cumulative Qty"] = round(
-                            cum_map[cum_key]["Cumulative Qty"] + clean_float(it.get("W.O Qty", 0.0)), 2
-                        )
-                        cum_map[cum_key]["Cumulative Cost (EGP)"] = round(
-                            cum_map[cum_key]["Cumulative Cost (EGP)"] + clean_float(it.get("Total_Price", 0.0)), 2
-                        )
-
-                if cum_map:
-                    _cum_title = (
-                        f"**📊 Cumulative Consumed Quantities per Item — {selected_proj_filter}:**"
-                        if selected_proj_filter != _PROJECT_FILTER_ALL
-                        else "**📊 Cumulative Consumed Quantities per Item:**"
-                    )
-                    st.markdown(_cum_title)
-                    st.dataframe(pd.DataFrame(list(cum_map.values())), hide_index=True, **_DF_STRETCH_KWARGS)
+                        st.markdown(_sel_tbl_html, unsafe_allow_html=True)
 
             # ── 6c. Backup & Restore JSON (Transfer / Archive Across Browsers or Devices) ──
-            st.markdown("---")
-            st.markdown("**💼 Backup & Restore Work Orders & Projects (`.json`)**")
-            bk_c1, bk_c2 = st.columns([1.2, 2.0])
-            with bk_c1:
+            with st.container(key="agr_wo_backup_restore_card"):
+                st.markdown(
+                    '<div class="bk-card-title" dir="auto">💼 Backup and restore work orders (JSON)</div>',
+                    unsafe_allow_html=True,
+                )
                 cur_projs_bk = get_projects_list()
                 bk_bytes = build_wo_backup_json(history, cur_projs_bk)
                 bk_date = datetime.date.today().strftime("%Y-%m-%d")
-                st.download_button(
-                    label=f"💾 Download Backup ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
-                    data=bk_bytes,
-                    file_name=f"Petromaint_WO_Backup_{bk_date}.json",
-                    mime="application/json",
-                    key="agr_wo_mgr_backup_dl_btn",
-                    disabled=(len(history) == 0 and len(cur_projs_bk) == 0),
-                    **_BTN_STRETCH_KWARGS,
+
+                restore_uploader_ver = int(st.session_state.get("agr_wo_mgr_restore_uploader_ver", 0))
+                restore_uploader_key = (
+                    "agr_wo_mgr_restore_uploader"
+                    if restore_uploader_ver == 0
+                    else f"agr_wo_mgr_restore_uploader_{restore_uploader_ver}"
                 )
-            with bk_c2:
-                restored_file = st.file_uploader(
-                    "📂 Restore / Import Backup (.json):",
-                    type=["json"],
-                    key="agr_wo_mgr_restore_uploader",
-                    label_visibility="collapsed",
-                )
-                has_backup_file = restored_file is not None
-                rc1, rc2 = st.columns(2, vertical_alignment="center")
-                with rc1:
-                    btn_merge_backup = st.button(
-                        "🔀 Merge Backup",
-                        key="agr_wo_mgr_restore_merge_btn",
-                        type="primary",
-                        disabled=(not has_backup_file),
-                        help="Keep existing Work Orders & Projects. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
+
+                bk_c1, bk_c2 = st.columns([1.25, 1.95], gap="small", vertical_alignment="bottom")
+                with bk_c1:
+                    st.markdown(
+                        '<div class="bk-col-lbl" dir="auto">📤 Export work orders JSON file</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.download_button(
+                        label=f"💾 Backup JSON ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
+                        data=bk_bytes,
+                        file_name=f"Petromaint_WO_Backup_{bk_date}.json",
+                        mime="application/json",
+                        key="agr_wo_mgr_backup_dl_btn",
+                        disabled=(len(history) == 0 and len(cur_projs_bk) == 0),
                         **_BTN_STRETCH_KWARGS,
                     )
-                with rc2:
-                    btn_replace_backup = st.button(
-                        "♻️ Replace All",
-                        key="agr_wo_mgr_restore_replace_btn",
-                        disabled=(not has_backup_file),
-                        help="Overwrite all currently saved Work Orders & Projects on this device with the uploaded JSON backup.",
-                        **_BTN_STRETCH_KWARGS,
+                with bk_c2:
+                    st.markdown(
+                        '<div class="bk-col-lbl" dir="auto">📥 Import work_order (JSON)</div>',
+                        unsafe_allow_html=True,
+                    )
+                    restored_file = st.file_uploader(
+                        "Import work_order (JSON)",
+                        type=["json"],
+                        key=restore_uploader_key,
+                        label_visibility="collapsed",
                     )
 
-                if has_backup_file and (btn_merge_backup or btn_replace_backup):
+                if restored_file is None:
+                    st.session_state["_agr_last_uploaded_json_token"] = ""
+                else:
+                    _cur_json_upload_token = f"{restore_uploader_key}:{restored_file.name}:{restored_file.size}"
+                    if st.session_state.get("_agr_last_uploaded_json_token") != _cur_json_upload_token:
+                        st.session_state["_agr_last_uploaded_json_token"] = _cur_json_upload_token
+                        play_warning_sound(force=True)
                     parsed_recs, parsed_projs, parse_err = parse_wo_backup_json_with_projects(
                         restored_file.getvalue()
                     )
                     if parse_err:
-                        st.session_state["agr_wo_mgr_error"] = f"⚠️ {parse_err}"
-                        st.rerun()
+                        st.error(f"⚠️ {parse_err}")
                     else:
-                        mode_key = "replace" if btn_replace_backup else "merge"
-                        merged_hist, added_n, archived_n = merge_wo_histories(
-                            history, parsed_recs, mode=mode_key
+                        _safe_fname = html.escape(str(restored_file.name or "backup.json"))
+                        st.markdown(
+                            f'<div class="bk-upload-summary" dir="auto">'
+                            f'<span>📄 Ready to import: <strong>{_safe_fname}</strong></span>'
+                            f'<span>📦 {len(parsed_recs)} Work Order(s) • 🏗️ {len(parsed_projs)} Project(s)</span>'
+                            f'</div>',
+                            unsafe_allow_html=True,
                         )
-                        if mode_key == "replace":
-                            merged_projs = normalize_project_names(
-                                parsed_projs + extract_projects_from_history(merged_hist)
+                        rc1, rc2 = st.columns(2, gap="small", vertical_alignment="center")
+                        with rc1:
+                            btn_merge_backup = st.button(
+                                "🔀 Merge Backup",
+                                key="agr_wo_mgr_restore_merge_btn",
+                                type="primary",
+                                help="Keep existing Work Orders & Projects. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
+                                **_BTN_STRETCH_KWARGS,
                             )
-                        else:
-                            merged_projs = normalize_project_names(
-                                get_projects_list() + parsed_projs + extract_projects_from_history(merged_hist)
+                        with rc2:
+                            btn_replace_backup = st.button(
+                                "♻️ Replace All",
+                                key="agr_wo_mgr_restore_replace_btn",
+                                help="Overwrite all currently saved Work Orders & Projects on this device with the uploaded JSON backup.",
+                                **_BTN_STRETCH_KWARGS,
                             )
-                        persist_projects_list(merged_projs)
-                        persist_wo_history(merged_hist)
-                        st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(merged_hist)
-                        if mode_key == "replace":
-                            st.session_state["agr_wo_mgr_notice"] = (
-                                f"✅ Restored {len(merged_hist)} Work Order(s) & {len(merged_projs)} Project(s) (replaced previous list)."
+
+                        if btn_merge_backup or btn_replace_backup:
+                            st.session_state["agr_wo_mgr_pending_import"] = {
+                                "mode": "replace" if btn_replace_backup else "merge",
+                                "parsed_recs": parsed_recs,
+                                "parsed_projs": parsed_projs,
+                                "file_name": str(restored_file.name or "backup.json"),
+                                "uploader_ver": restore_uploader_ver,
+                            }
+                            st.session_state["play_import_confirm_beep"] = True
+                            st.rerun()
+
+    # ── 7. Standalone Collapsible Section: Detailed Estimated Cost for Projects ──
+    _dc_saved_projects_count = len(get_projects_list())
+    dc_exp_kwargs: Dict[str, Any] = {"expanded": False}
+    if _EXPANDER_SUPPORTS_ON_CHANGE:
+        dc_exp_kwargs["key"] = "agr_detailed_cost_exp"
+        dc_exp_kwargs["on_change"] = "rerun"
+    with st.expander(
+        f"📊 Detailed Estimated Cost for Projects ({format_int(_dc_saved_projects_count)})",
+        **dc_exp_kwargs,
+    ):
+        if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_detailed_cost_exp", False):
+            st.caption("💡 Click to view detailed estimated costs grouped by Work Order with subtotals and grand total per project.")
+        else:
+            with st.container(key="agr_detailed_cost_section"):
+                if not history:
+                    st.info("ℹ️ No saved Work Orders yet. Generate or import a Work Order to view detailed estimated costs for projects.")
+                else:
+                    dc_rev_history = list(reversed(history))
+                    dc_projects = normalize_project_names(
+                        get_projects_list() + extract_projects_from_history(history)
+                    )
+                    dc_proj_options: List[str] = [_PROJECT_FILTER_ALL] + dc_projects
+                    if (
+                        "agr_detailed_cost_proj_filter" in st.session_state
+                        and st.session_state["agr_detailed_cost_proj_filter"] not in dc_proj_options
+                    ):
+                        st.session_state["agr_detailed_cost_proj_filter"] = _PROJECT_FILTER_ALL
+
+                    dc_flt_col, dc_sum_col = st.columns([1.3, 2.7], gap="small", vertical_alignment="bottom")
+                    with dc_flt_col:
+                        dc_selected_proj = st.selectbox(
+                            "🔍 Filter by Project / Site:",
+                            options=dc_proj_options,
+                            index=0,
+                            key="agr_detailed_cost_proj_filter",
+                        )
+
+                    if dc_selected_proj == _PROJECT_FILTER_ALL:
+                        dc_filtered_history = dc_rev_history
+                    else:
+                        _dc_pf_low = dc_selected_proj.strip().lower()
+                        dc_filtered_history = [
+                            _r for _r in dc_rev_history
+                            if str(_r.get("project_site") or "").strip().lower() == _dc_pf_low
+                        ]
+
+                    wo_groups: List[Dict[str, Any]] = []
+                    _dc_total_items = 0
+                    _dc_grand_total = 0.0
+                    for _g_idx, h_rec in enumerate(dc_filtered_history, start=1):
+                        if not isinstance(h_rec, dict):
+                            continue
+                        _wo_no = str(h_rec.get("wo_number") or f"WO-{_g_idx}").strip()
+                        _wo_proj = str(h_rec.get("project_site") or "—").strip() or "—"
+                        _wo_dt = str(h_rec.get("issue_date") or "—").strip() or "—"
+                        _wo_items_clean: List[Dict[str, Any]] = []
+                        _wo_subtotal = 0.0
+                        for it in (h_rec.get("items") or []):
+                            if not isinstance(it, dict):
+                                continue
+                            _q = round(clean_float(it.get("W.O Qty", 0.0)), 2)
+                            _up = round(clean_float(it.get("Unit_Price", 0.0)), 2)
+                            _tp = round(clean_float(it.get("Total_Price", round(_q * _up, 2))), 2)
+                            _wo_subtotal = round(_wo_subtotal + _tp, 2)
+                            _wo_items_clean.append(
+                                {
+                                    "Item": clean_cell_str(it.get("Item_Code", "")) or "—",
+                                    "Description": clean_cell_str(it.get("Description", "")) or "—",
+                                    "Unit": clean_cell_str(it.get("Unit", "")) or "—",
+                                    "Rate Type": clean_cell_str(it.get("Rate_Type", "")) or "—",
+                                    "Qty": _q,
+                                    "Unit Price": _up,
+                                    "Estimated Cost": _tp,
+                                }
                             )
-                        else:
-                            st.session_state["agr_wo_mgr_notice"] = (
-                                f"✅ Merged backup: {added_n} added, {archived_n} existing archived as '- Old N' (Total: {len(merged_hist)} W.O, {len(merged_projs)} Projects)."
+                        if _wo_items_clean:
+                            _dc_total_items += len(_wo_items_clean)
+                            _dc_grand_total = round(_dc_grand_total + _wo_subtotal, 2)
+                            wo_groups.append(
+                                {
+                                    "wo_number": _wo_no,
+                                    "project_site": _wo_proj,
+                                    "issue_date": _wo_dt,
+                                    "items": _wo_items_clean,
+                                    "subtotal": _wo_subtotal,
+                                }
                             )
-                        st.rerun()
+
+                    _dc_scope_lbl = (
+                        html.escape(dc_selected_proj)
+                        if dc_selected_proj != _PROJECT_FILTER_ALL
+                        else "All Projects"
+                    )
+                    with dc_sum_col:
+                        st.markdown(
+                            f'<div class="dc-summary-pill" dir="auto">'
+                            f'<span>🏗️ Scope: <strong>{_dc_scope_lbl}</strong></span>'
+                            f'<span>📄 Work Orders: <strong>{format_int(len(wo_groups))}</strong></span>'
+                            f'<span>📦 Items: <strong>{format_int(_dc_total_items)}</strong></span>'
+                            f'<span>💰 Total Cost: <strong>{format_num(_dc_grand_total)} EGP</strong></span>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                    if wo_groups:
+                        tbody_parts: List[str] = []
+                        for _grp_i, grp in enumerate(wo_groups):
+                            _g_wo_esc = html.escape(grp["wo_number"])
+                            _g_proj_esc = html.escape(grp["project_site"])
+                            _g_dt_esc = html.escape(grp["issue_date"])
+                            for it_row in grp["items"]:
+                                tbody_parts.append(
+                                    '<tr class="dc-item-row">'
+                                    f'<td class="dc-center" dir="auto"><strong>{_g_wo_esc}</strong><br/>'
+                                    f'<span style="font-size:0.74rem; color:#94a3b8;">{_g_dt_esc}</span></td>'
+                                    f'<td class="dc-center" dir="auto">{html.escape(it_row["Item"])}</td>'
+                                    f'<td class="dc-desc" dir="auto">{html.escape(it_row["Description"])}</td>'
+                                    f'<td class="dc-center" dir="auto">{html.escape(it_row["Unit"])}</td>'
+                                    f'<td class="dc-center" dir="auto">{html.escape(it_row["Rate Type"])}</td>'
+                                    f'<td class="dc-num">{format_num(it_row["Qty"])}</td>'
+                                    f'<td class="dc-num">{format_num(it_row["Unit Price"])}</td>'
+                                    f'<td class="dc-num">{format_num(it_row["Estimated Cost"])}</td>'
+                                    '</tr>'
+                                )
+                            # Per-Work-Order Subtotal Row
+                            _sub_label = (
+                                f"Subtotal — {_g_wo_esc} ({_g_proj_esc})"
+                                if dc_selected_proj == _PROJECT_FILTER_ALL
+                                else f"Subtotal — {_g_wo_esc}"
+                            )
+                            tbody_parts.append(
+                                '<tr class="dc-subtotal-row">'
+                                f'<td colspan="7" dir="auto" style="text-align:right;">📌 {_sub_label} — Estimated Cost:</td>'
+                                f'<td class="dc-num">{format_num(grp["subtotal"])} EGP</td>'
+                                '</tr>'
+                            )
+                            # Visual Separator Row between Work Order groups
+                            if _grp_i < len(wo_groups) - 1:
+                                tbody_parts.append(
+                                    '<tr class="dc-sep-row"><td colspan="8"></td></tr>'
+                                )
+
+                        _grand_lbl = (
+                            f"Total Cost ({_dc_scope_lbl} — {format_int(len(wo_groups))} Work Order{'s' if len(wo_groups) != 1 else ''})"
+                        )
+                        table_html = (
+                            '<div class="dc-cost-table-wrap">'
+                            '<table class="dc-cost-table">'
+                            '<thead><tr>'
+                            '<th>Work Order</th>'
+                            '<th>Item</th>'
+                            '<th>Description</th>'
+                            '<th>Unit</th>'
+                            '<th>Rate Type</th>'
+                            '<th>Qty</th>'
+                            '<th>Unit Price (EGP)</th>'
+                            '<th>Estimated Cost (EGP)</th>'
+                            '</tr></thead>'
+                            f'<tbody>{"".join(tbody_parts)}</tbody>'
+                            '<tfoot><tr class="dc-grand-total-row">'
+                            f'<td colspan="7" dir="auto" style="text-align:right;">💰 {_grand_lbl}:</td>'
+                            f'<td class="dc-num">{format_num(_dc_grand_total)} EGP</td>'
+                            '</tr></tfoot>'
+                            '</table></div>'
+                        )
+                        st.markdown(table_html, unsafe_allow_html=True)
+                    else:
+                        st.info("ℹ️ No line items found for the selected Project / Site.")
 
     # Open Projects Manager modal, Delete Work Order warning modal (with whistle sound), or Work Order Preview modal
     if not _dialog_opened_this_run:
@@ -6483,6 +7946,17 @@ def render_agreement_wo_section() -> None:
         elif isinstance(st.session_state.get("agr_wo_mgr_preview_rec"), dict):
             _show_wo_preview_dialog()
             _dialog_opened_this_run = True
+        elif isinstance(st.session_state.get("agr_wo_mgr_pending_import"), dict):
+            if st.session_state.get("play_import_confirm_beep", False):
+                st.session_state["play_import_confirm_beep"] = False
+                play_warning_sound(force=True)
+            _show_import_json_confirm_dialog()
+            _dialog_opened_this_run = True
+        elif st.session_state.get("show_wo_names_preview", False):
+            _show_wo_names_preview_dialog()
+            _dialog_opened_this_run = True
+
+    _render_toast_banner("screen")
 
 
 # Backward-compatible alias
