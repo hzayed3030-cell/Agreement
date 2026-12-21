@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>معاينة واختبار قواعد الواجهة (UI Rules Simulation)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      direction: rtl;
+      text-align: right;
+      padding: 28px 16px 60px 16px;
+      line-height: 1.65;
+    }
+    .page-wrap {
+      max-width: 860px;
+      margin: 0 auto;
+    }
+    .page-title {
+      font-size: 1.85rem;
+      font-weight: 900;
+      color: #f8fafc;
+      margin-bottom: 6px;
+    }
+    .page-sub {
+      font-size: 0.92rem;
+      color: #94a3b8;
+      margin-bottom: 24px;
+    }
+    .rule-card {
+      background: #1e293b;
+      border: 1.5px solid #334155;
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+    }
+    .rule-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .rule-info { flex: 1 1 420px; }
+    .rule-info h2 {
+      font-size: 1.15rem;
+      font-weight: 800;
+      color: #f8fafc;
+      margin-bottom: 6px;
+    }
+    .rule-info p {
+      font-size: 0.92rem;
+      color: #cbd5e1;
+    }
+    .rule-action { flex: 0 0 240px; }
+    .btn {
+      width: 100%;
+      padding: 11px 16px;
+      border-radius: 9px;
+      border: 1.5px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: inherit;
+      font-size: 0.92rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .btn:hover {
+      background: #334155;
+      border-color: #94a3b8;
+    }
+    code {
+      background: rgba(15, 23, 42, 0.7);
+      color: #fde68a;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.85em;
+    }
+
+    /* RULE_01: Centered Green Success Notification */
+    .r01-overlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.28);
+      z-index: 999999;
+      transition: opacity 0.3s ease;
+    }
+    .r01-overlay.show { display: flex; opacity: 1; }
+    .r01-box {
+      background: #2E7D32;
+      color: #FFFFFF;
+      padding: 20px 28px;
+      border-radius: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 310px;
+      max-width: 90vw;
+      font-size: 1.08rem;
+      font-weight: 700;
+    }
+    .r01-check {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.22);
+      font-size: 1.25rem;
+      flex-shrink: 0;
+    }
+    .r01-close {
+      background: transparent;
+      border: none;
+      color: #FFFFFF;
+      font-size: 1.4rem;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 2px 6px;
+      line-height: 1;
+    }
+
+    /* RULE_02 & RULE_03: Red Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.62);
+      z-index: 999990;
+      padding: 16px;
+    }
+    .modal-backdrop.show { display: flex; }
+    .red-modal {
+      background: #C62828;
+      color: #FFFFFF;
+      border: 2px solid #8E0000;
+      border-radius: 14px;
+      box-shadow: 0 16px 40px rgba(139, 0, 0, 0.5);
+      width: 100%;
+      max-width: 480px;
+      padding: 22px 24px;
+    }
+    .red-modal h3 {
+      font-size: 1.2rem;
+      font-weight: 900;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .red-modal-box {
+      background: rgba(0, 0, 0, 0.22);
+      border-right: 4px solid #FFFFFF;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin: 12px 0 18px 0;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+    .red-modal-box ul {
+      margin: 6px 0 0 0;
+      padding-right: 20px;
+    }
+    .modal-btns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .btn-cancel-gray {
+      background: #616161;
+      color: #FFFFFF;
+      border: 1.5px solid rgba(255, 255, 255, 0.45);
+      font-weight: 700;
+    }
+    .btn-cancel-gray:hover {
+      background: #424242;
+      border-color: #FFFFFF;
+    }
+    .btn-confirm-red {
+      background: #8E0000;
+      color: #FFFFFF;
+      border: 2px solid #FFFFFF;
+      font-weight: 700;
+    }
+    .btn-confirm-red:hover {
+      background: #6A0000;
+      border-color: #FFFFFF;
+    }
+
+    /* RULE_04: Warm Amber Gold Dropdown */
+    .r04-label {
+      display: block;
+      color: #FBBF24;
+      font-weight: 800;
+      font-size: 0.90rem;
+      margin: 10px 0 6px 0;
+    }
+    .r04-select {
+      width: 100%;
+      padding: 10px 14px;
+      background: #FEF3C7;
+      color: #1E293B;
+      border: 2px solid #D97706;
+      border-radius: 9px;
+      box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22);
+      font-family: inherit;
+      font-size: 0.98rem;
+      font-weight: 700;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .r04-select:focus {
+      border-color: #B45309;
+      box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.36);
+    }
+    .r04-select option {
+      background: #FEF3C7;
+      color: #451A03;
+      font-weight: 700;
+    }
+
+    /* RULE_05: Action Button State */
+    .btn-r05-red {
+      background: #C62828;
+      color: #FFFFFF;
+      border: 1.5px solid #C62828;
+    }
+    .btn-r05-red:hover {
+      background: #B71C1C;
+      border-color: #B71C1C;
+    }
+    .btn-r05-green {
+      background: #2E7D32;
+      color: #FFFFFF;
+      border: 1.5px solid #2E7D32;
+    }
+    .btn-r05-green:hover {
+      background: #1B5E20;
+      border-color: #1B5E20;
+    }
+
+    /* RULE_06: Work Order Package Styled Table */
+    .r06-outer {
+      margin-top: 12px;
+      direction: ltr;
+      background: linear-gradient(155deg, #172554 0%, #1e3a8a 46%, #0f172a 100%);
+      border: 2.5px solid #f59e0b;
+      border-radius: 16px;
+      padding: 14px 16px;
+      box-shadow: 0 12px 30px rgba(30, 58, 138, 0.45), inset 0 1px 0 rgba(251, 191, 36, 0.30);
+    }
+    .r06-hdr {
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      border-radius: 10px;
+      background: linear-gradient(90deg, rgba(245, 158, 11, 0.22) 0%, rgba(56, 189, 248, 0.18) 100%);
+      border: 1.5px solid rgba(251, 191, 36, 0.55);
+      color: #fef3c7;
+      font-size: 0.90rem;
+      font-weight: 900;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .r06-tbl-wrap {
+      border: 2px solid #28a745;
+      border-radius: 10px;
+      background: #0f172a;
+      overflow-x: auto;
+    }
+    .r06-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      background: #0f172a;
+      direction: ltr;
+    }
+    .r06-tbl th {
+      padding: 7px 6px;
+      font-size: 0.74rem;
+      font-weight: 900;
+      text-align: center;
+      border-bottom: 2px solid #28a745;
+      border-right: 1px solid rgba(148, 163, 184, 0.28);
+    }
+    .r06-tbl th.th-orange {
+      background: linear-gradient(180deg, rgba(234, 88, 12, 0.40) 0%, rgba(194, 65, 12, 0.24) 100%);
+      color: #fb923c;
+    }
+    .r06-tbl th.th-green {
+      background: linear-gradient(180deg, rgba(21, 128, 61, 0.50) 0%, rgba(22, 163, 74, 0.26) 100%);
+      color: #86efac;
+      border-right: none;
+    }
+    .r06-tbl td {
+      padding: 6px;
+      font-size: 0.76rem;
+      text-align: center;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.20);
+      border-right: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .r06-tbl td:last-child { border-right: none; }
+    .r06-tbl tbody tr:nth-child(odd) { background: rgba(15, 23, 42, 0.92); }
+    .r06-tbl tbody tr:nth-child(even) { background: rgba(30, 41, 59, 0.78); }
+    .r06-tbl tbody tr:hover { background: rgba(51, 65, 85, 0.65); }
+
+    /* RULE_07: Collapsible Section / Expander (Crisp White Header) */
+    .r07-details {
+      margin-top: 12px;
+      border: 2px solid #cbd5e1;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #0f172a;
+    }
+    .r07-details:not([open]) { background: #ffffff; }
+    .r07-details summary {
+      background: #ffffff;
+      color: #000000;
+      font-weight: 900;
+      font-size: 1.02rem;
+      line-height: 1.2;
+      padding: 8px 14px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .r07-details summary::-webkit-details-marker { display: none; }
+    .r07-details summary:hover { background: #f1f5f9; }
+    .r07-details[open] > summary { border-bottom: 1.5px solid #cbd5e1; }
+    .r07-body {
+      background: rgba(15, 23, 42, 0.52);
+      border: 1.5px solid rgba(96, 165, 250, 0.35);
+      border-radius: 12px;
+      padding: 12px 15px;
+      margin: 10px;
+      color: #e2e8f0;
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="page-wrap">
+    <h1 class="page-title">معاينة واختبار قواعد الواجهة (UI Rules Simulation)</h1>
+    <p class="page-sub">صفحة مرجعية ثابتة ومستقلة تعمل مباشرةً في المتصفح في أي وقت بدون الحاجة لتشغيل خادم.</p>
+
+    <!-- RULE_00 -->
+    <div class="rule-card">
+      <div class="rule-info">
+        <h2>RULE_00: الاستدعاء التلقائي والصيغ العربية (Automatic Lookup &amp; Aliases)</h2>
+        <p>
+          عند ذكر أي قاعدة بأي صيغة مثل <code>RULE_2</code> أو <code>قاعدة ٢</code> أو <code>قاعده رقم 1</code> أو <code>رول 3</code>،
+          يتم فتح <code>ui_rules.md</code> وتطبيق القاعدة مباشرةً دون السؤال عن مكان الملف.
+        </p>
+      </div>
+    </div>
+
+    <!-- RULE_01 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_01: رسالة النجاح (Success Message)</h2>
+          <p>إشعار مركزي أخضر (<code>#2E7D32</code>) بنص أبيض عريض وعلامة صح وصافرة نجاح هادئة، يختفي تلقائياً خلال 2.5 ثانية أو عبر زر الإغلاق.</p>
+        </div>
+        <div class="rule-action">
+          <button class="btn" onclick="showSuccess('تم حفظ التعديلات بنجاح')">تجربة RULE_01 (رسالة النجاح)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULE_02 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_02: تأكيد الحذف (Delete Confirmation)</h2>
+          <p>نافذة تأكيد حمراء مانعة مع صافرة تحذيرية وزرَي «إلغاء» (رمادي) و«تأكيد الحذف» (أحمر)، وتُفعّل <code>RULE_01</code> تلقائياً عند التأكيد.</p>
+        </div>
+        <div class="rule-action">
+          <button class="btn" onclick="openDeleteModal()">تجربة RULE_02 (تأكيد الحذف)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULE_03 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_03: التحذير والتحقق (Validation &amp; Warning Alerts)</h2>
+          <p>نافذة تحذير حمراء مع صافرة تحذيرية وتعليمات عربية واضحة لتصحيح أخطاء الإدخال مع زر «إغلاق».</p>
+        </div>
+        <div class="rule-action">
+          <button class="btn" onclick="openWarningModal()">تجربة RULE_03 (التحذير)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULE_04 -->
+    <div class="rule-card">
+      <div class="rule-info">
+        <h2>RULE_04: تنسيق القوائم المنسدلة الموحد (Warm Amber Gold)</h2>
+        <p>خلفية <code>#FEF3C7</code>، إطار <code>#D97706</code>، عنوان <code>#FBBF24</code>، نص <code>#1E293B</code>، وتمييز <code>#FDE68A</code>.</p>
+        <label class="r04-label" for="r04-select">تجربة RULE_04 (اختر مشروعاً من القائمة المنسدلة)</label>
+        <select id="r04-select" class="r04-select">
+          <option>مشروع اتفاقية توريد #2026-041</option>
+          <option>مشروع صيانة الموقع الشمالي #2026-042</option>
+          <option>مشروع التوسعة الجديدة #2026-043</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- RULE_05 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_05: حالة أزرار التنفيذ (Action Button State)</h2>
+          <p>يبدأ الزر باللون الأحمر قبل التنفيذ ويتحول إلى اللون الأخضر فور إتمام العملية بنجاح. <strong id="r05-status">الحالة الحالية: قبل التنفيذ (أحمر)</strong></p>
+        </div>
+        <div class="rule-action">
+          <button id="r05-btn" class="btn btn-r05-red" onclick="toggleRule05()">تجربة RULE_05 (حالة الأزرار)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULE_06 -->
+    <div class="rule-card">
+      <div class="rule-info">
+        <h2>RULE_06: تنسيق الجداول الموحد (Work Order Package Theme)</h2>
+        <p>إطار خارجي أزرق ملكي بحد ذهبي (<code>#f59e0b</code>)، خلفية جدول كحلية (<code>#0f172a</code>) بإطار أخضر (<code>#28a745</code>)، عناوين برتقالية (<code>#fb923c</code>) وعمود الإجمالي أخضر (<code>#86efac</code>).</p>
+      </div>
+      <div class="r06-outer">
+        <div class="r06-hdr">
+          <span>🧾 Sample Package — Styled Data Table (RULE_06)</span>
+          <span style="font-size: 0.75rem; color: #cbd5e1; font-weight: 700;">Unified Theme Preview</span>
+        </div>
+        <div class="r06-tbl-wrap">
+          <table class="r06-tbl">
+            <thead>
+              <tr>
+                <th class="th-orange">#</th>
+                <th class="th-orange">Item Code</th>
+                <th class="th-orange">Description</th>
+                <th class="th-orange">Unit</th>
+                <th class="th-orange">Unit Rate</th>
+                <th class="th-orange">Qty</th>
+                <th class="th-green">Total (EGP)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="font-weight:800; color:#94a3b8;">1</td>
+                <td style="font-weight:900; color:#fbbf24;">A-101</td>
+                <td style="text-align:left; font-weight:600; color:#f8fafc;">Supply &amp; install steel pipework</td>
+                <td style="font-weight:700; color:#e2e8f0;">M</td>
+                <td style="font-weight:900; color:#38bdf8;">1,250.00</td>
+                <td style="font-weight:900; color:#ffffff;">10</td>
+                <td style="font-weight:900; color:#34d399; background:rgba(16,185,129,0.08);">12,500.00</td>
+              </tr>
+              <tr>
+                <td style="font-weight:800; color:#94a3b8;">2</td>
+                <td style="font-weight:900; color:#fbbf24;">A-102</td>
+                <td style="text-align:left; font-weight:600; color:#f8fafc;">Hydrostatic testing &amp; inspection</td>
+                <td style="font-weight:700; color:#e2e8f0;">LS</td>
+                <td style="font-weight:900; color:#38bdf8;">4,500.00</td>
+                <td style="font-weight:900; color:#ffffff;">1</td>
+                <td style="font-weight:900; color:#34d399; background:rgba(16,185,129,0.08);">4,500.00</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr style="background: rgba(6, 78, 59, 0.65); border-top: 2px solid #28a745;">
+                <td colspan="6" style="padding:8px 12px; text-align:right; font-size:0.82rem; font-weight:900; color:#a7f3d0;">Grand Total:</td>
+                <td style="padding:8px 10px; text-align:center; font-size:0.86rem; font-weight:900; color:#4ade80;">17,000.00 EGP</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULE_07 -->
+    <div class="rule-card">
+      <div class="rule-info">
+        <h2>RULE_07: تنسيق الأقسام القابلة للطي (Crisp White Header)</h2>
+        <p>شريط عنوان أبيض ناصع (<code>#ffffff</code>) وخط أسود عريض (<code>1.02rem</code>، <code>900</code>) ومحتوى داخلي كحلي شفاف بإطار أزرق خفيف.</p>
+      </div>
+      <details class="r07-details">
+        <summary>
+          <span>📊 Detailed Estimated Cost for Projects (3) — معاينة RULE_07</span>
+          <span>▾</span>
+        </summary>
+        <div class="r07-body">
+          هذا مثال لمحتوى القسم الداخلي بعد الفتح وفق مواصفات <code>RULE_07</code>.
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <!-- RULE_01 Success Overlay -->
+  <div id="r01-overlay" class="r01-overlay">
+    <div class="r01-box">
+      <span class="r01-check">&#10003;</span>
+      <span id="r01-msg" style="flex:1;">تم حفظ التعديلات بنجاح</span>
+      <button class="r01-close" onclick="hideSuccess()" aria-label="إغلاق">&times;</button>
+    </div>
+  </div>
+
+  <!-- RULE_02 Delete Confirmation Modal -->
+  <div id="r02-modal" class="modal-backdrop">
+    <div class="red-modal">
+      <h3>⚠️ تأكيد الحذف</h3>
+      <p>هل أنت متأكد من رغبتك في حذف العنصر التالي؟</p>
+      <p style="margin-top:6px;"><strong>اتفاقية توريد رقم #2026-041</strong></p>
+      <div class="red-modal-box">
+        تحذير: هذا الإجراء نهائي ولا يمكن التراجع عنه بعد التنفيذ.
+      </div>
+      <div class="modal-btns">
+        <button class="btn btn-cancel-gray" onclick="closeDeleteModal()">إلغاء</button>
+        <button class="btn btn-confirm-red" onclick="confirmDelete()">تأكيد الحذف</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RULE_03 Validation Warning Modal -->
+  <div id="r03-modal" class="modal-backdrop">
+    <div class="red-modal">
+      <h3>❗ تنبيه تحقق من البيانات</h3>
+      <div class="red-modal-box">
+        <div style="font-weight:800; margin-bottom:6px;">تعذّر إكمال العملية بسبب أخطاء في الإدخال:</div>
+        <ul>
+          <li>الحقل المطلوب <strong>«اسم العميل»</strong> فارغ — يرجى إدخال الاسم قبل الحفظ.</li>
+          <li>رقم الاتفاقية <strong>#2026-041</strong> مسجّل مسبقاً — يرجى استخدام رقم غير مكرر.</li>
+          <li>صيغة حقل <strong>«تاريخ الانتهاء»</strong> غير مطابقة — يرجى الإدخال بصيغة <code>YYYY-MM-DD</code>.</li>
+        </ul>
+      </div>
+      <button class="btn btn-confirm-red" onclick="closeWarningModal()">إغلاق</button>
+    </div>
+  </div>
+
+  <script>
+    var audioCtx = null;
+    var successTimer = null;
+    var r05Active = false;
+
+    function playNote(ctx, freq, startTime, duration, volume, wave) {
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.type = wave || 'sine';
+      osc.frequency.setValueAtTime(freq, startTime);
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(volume, startTime + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(startTime);
+      osc.stop(startTime + duration + 0.02);
+    }
+
+    function playSound(kind) {
+      try {
+        var AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        audioCtx = audioCtx || new AudioCtx();
+        var run = function () {
+          var now = audioCtx.currentTime + 0.02;
+          if (kind === 'success') {
+            playNote(audioCtx, 523.25, now, 0.14, 0.18, 'sine');
+            playNote(audioCtx, 659.25, now + 0.11, 0.16, 0.20, 'sine');
+            playNote(audioCtx, 783.99, now + 0.22, 0.28, 0.18, 'sine');
+          } else if (kind === 'delete') {
+            playNote(audioCtx, 560, now, 0.12, 0.26, 'triangle');
+            playNote(audioCtx, 410, now + 0.16, 0.18, 0.26, 'triangle');
+          } else {
+            playNote(audioCtx, 640, now, 0.11, 0.28, 'triangle');
+            playNote(audioCtx, 500, now + 0.14, 0.11, 0.28, 'triangle');
+            playNote(audioCtx, 640, now + 0.28, 0.16, 0.26, 'triangle');
+          }
+        };
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().then(run).catch(function () {});
+        } else {
+          run();
+        }
+      } catch (e) {}
+    }
+
+    function showSuccess(msg) {
+      var overlay = document.getElementById('r01-overlay');
+      document.getElementById('r01-msg').textContent = msg;
+      overlay.classList.add('show');
+      playSound('success');
+      if (successTimer) clearTimeout(successTimer);
+      successTimer = setTimeout(hideSuccess, 2500);
+    }
+
+    function hideSuccess() {
+      var overlay = document.getElementById('r01-overlay');
+      overlay.classList.remove('show');
+    }
+
+    function openDeleteModal() {
+      document.getElementById('r02-modal').classList.add('show');
+      playSound('delete');
+    }
+
+    function closeDeleteModal() {
+      document.getElementById('r02-modal').classList.remove('show');
+    }
+
+    function confirmDelete() {
+      closeDeleteModal();
+      showSuccess('تم حذف "اتفاقية توريد رقم #2026-041" بنجاح');
+    }
+
+    function openWarningModal() {
+      document.getElementById('r03-modal').classList.add('show');
+      playSound('warning');
+    }
+
+    function closeWarningModal() {
+      document.getElementById('r03-modal').classList.remove('show');
+    }
+
+    function toggleRule05() {
+      r05Active = !r05Active;
+      var btn = document.getElementById('r05-btn');
+      var status = document.getElementById('r05-status');
+      if (r05Active) {
+        btn.className = 'btn btn-r05-green';
+        status.textContent = 'الحالة الحالية: تم التنفيذ (أخضر)';
+      } else {
+        btn.className = 'btn btn-r05-red';
+        status.textContent = 'الحالة الحالية: قبل التنفيذ (أحمر)';
+      }
+    }
+  </script>
+</body>
+</html>

@@ -397,6 +397,12 @@ def _execute_pull_from_github() -> GitResult:
             st.session_state.pop(_k, None)
         st.session_state["loaded_code_mtime"] = _get_project_code_mtime(APP_DIR)
         _evict_local_project_modules()
+        st.session_state["toast_banner"] = {
+            "text": "تم سحب أحدث التعديلات من GitHub بنجاح",
+            "scope": "screen",
+            "expires_at": time.time() + 2.5,
+            "nonce": time.time_ns(),
+        }
     return res
 
 
@@ -602,6 +608,12 @@ def _render_github_toolbar() -> None:
         }
         if res.ok and res.status == "success":
             st.session_state["gh_show_push_balloons"] = True
+            st.session_state["toast_banner"] = {
+                "text": "تم رفع التعديلات إلى GitHub بنجاح",
+                "scope": "screen",
+                "expires_at": time.time() + 2.5,
+                "nonce": time.time_ns(),
+            }
         st.rerun()
 
     if pull_clicked:

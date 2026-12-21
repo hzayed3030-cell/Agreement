@@ -14,6 +14,7 @@ Features:
 
 from __future__ import annotations
 
+import copy
 import datetime
 from decimal import Decimal
 import hashlib
@@ -311,10 +312,10 @@ def _process_agr_cart_sync() -> None:
         action = str(payload.get("action") or "").strip()
 
         if action == "clear_all_selection":
-            st.session_state["agr_cart"] = {}
-            st.session_state["agr_draft"] = {}
-            _execute_clear_all_cost_plus()
-            st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+            st.session_state["pending_delete_action"] = "clear_all_selection"
+            st.session_state["pending_delete_cost_plus_idx"] = None
+            st.session_state["pending_delete_agr_rk"] = None
+            st.session_state["play_delete_cost_plus_beep"] = True
             return
 
         if action == "remove_cost_plus_item":
@@ -627,14 +628,14 @@ def _render_upload_success_toast(filename: str, rows_count: int, sheet_name: str
 
 
 def show_success_banner(message: str, scope: str = "screen") -> None:
-    """Queue a 2-second auto-dismissing green centered confirmation banner in session state."""
+    """Queue a 2.5-second auto-dismissing green centered confirmation banner (RULE_01) in session state."""
     clean_msg = " ".join(str(message or "").split()).strip()
     if not clean_msg:
         return
     st.session_state["toast_banner"] = {
         "text": clean_msg,
         "scope": "panel" if scope == "panel" else "screen",
-        "expires_at": time.time() + 2.0,
+        "expires_at": time.time() + 2.5,
         "nonce": time.time_ns(),
     }
 
@@ -654,7 +655,7 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
 
     text_json = json.dumps(str(banner.get("text") or ""), ensure_ascii=False)
     scope_json = json.dumps(banner_scope, ensure_ascii=False)
-    duration_ms = max(250, min(2000, int(remaining_s * 1000)))
+    duration_ms = max(250, min(2500, int(remaining_s * 1000)))
     nonce_val = int(banner.get("nonce") or time.time_ns())
 
     banner_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- agr-toast-nonce:{nonce_val} --><script>
@@ -694,33 +695,85 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
 
         var box = pDoc.createElement('div');
         box.id = BANNER_ID;
-        box.setAttribute('dir', 'auto');
+        box.setAttribute('dir', 'rtl');
         box.style.cssText = [
           'position:fixed',
           'top:' + topPos,
           'left:' + leftPos,
           'transform:translate(-50%,-50%)',
-          'z-index:999990',
-          'pointer-events:none',
-          'background:linear-gradient(135deg,#15803d 0%,#16a34a 100%)',
+          'z-index:999999',
+          'pointer-events:auto',
+          'background:#2E7D32',
           'border:2px solid #86efac',
           'border-radius:12px',
-          'padding:14px 24px',
-          'min-width:260px',
-          'max-width:min(540px,88vw)',
-          'text-align:center',
+          'padding:16px 24px',
+          'min-width:290px',
+          'max-width:min(560px,90vw)',
+          'display:flex',
+          'align-items:center',
+          'justify-content:center',
+          'gap:12px',
           'color:#ffffff',
           'font-family:Segoe UI,Tahoma,Arial,sans-serif',
           'font-size:15.5px',
           'font-weight:800',
           'line-height:1.45',
-          'box-shadow:0 16px 40px rgba(21,128,61,0.48),0 0 0 1px rgba(220,252,231,0.28)',
+          'box-shadow:0 16px 40px rgba(46,125,50,0.52),0 0 0 1px rgba(220,252,231,0.28)',
           'opacity:0',
           'transition:opacity 0.22s ease'
         ].join(';');
 
-        box.textContent = '✅ ' + msgText;
+        var chk = pDoc.createElement('span');
+        chk.textContent = '✓';
+        chk.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,0.22);font-size:16px;font-weight:900;flex-shrink:0;';
+
+        var txt = pDoc.createElement('span');
+        txt.style.cssText = 'flex:1;text-align:center;';
+        txt.textContent = msgText.replace(/^✅\\s*/, '');
+
+        var clsBtn = pDoc.createElement('button');
+        clsBtn.type = 'button';
+        clsBtn.textContent = '×';
+        clsBtn.setAttribute('aria-label', 'إغلاق');
+        clsBtn.style.cssText = 'background:transparent;border:none;color:#ffffff;font-size:20px;font-weight:900;cursor:pointer;line-height:1;padding:0 4px;flex-shrink:0;';
+        clsBtn.onclick = function() {{
+          try {{ if (box && box.parentNode) box.parentNode.removeChild(box); }} catch (e) {{}}
+        }};
+
+        box.appendChild(chk);
+        box.appendChild(txt);
+        box.appendChild(clsBtn);
         pDoc.body.appendChild(box);
+
+        // RULE_01: Calm 3-note ascending Web Audio success chime (C5 -> E5 -> G5)
+        try {{
+          var ACtx = pWin.AudioContext || pWin.webkitAudioContext;
+          if (ACtx) {{
+            pWin.__agrSuccessAudioCtx = pWin.__agrSuccessAudioCtx || new ACtx();
+            var sCtx = pWin.__agrSuccessAudioCtx;
+            var playChime = function() {{
+              var t0 = sCtx.currentTime + 0.02;
+              [[523.25, 0, 0.14, 0.16], [659.25, 0.10, 0.16, 0.18], [783.99, 0.20, 0.26, 0.16]].forEach(function(n) {{
+                var o = sCtx.createOscillator();
+                var g = sCtx.createGain();
+                o.type = 'sine';
+                o.frequency.setValueAtTime(n[0], t0 + n[1]);
+                g.gain.setValueAtTime(0.0001, t0 + n[1]);
+                g.gain.linearRampToValueAtTime(n[3], t0 + n[1] + 0.015);
+                g.gain.exponentialRampToValueAtTime(0.0001, t0 + n[1] + n[2]);
+                o.connect(g);
+                g.connect(sCtx.destination);
+                o.start(t0 + n[1]);
+                o.stop(t0 + n[1] + n[2] + 0.02);
+              }});
+            }};
+            if (sCtx.state === 'suspended') {{
+              sCtx.resume().then(playChime).catch(function() {{}});
+            }} else {{
+              playChime();
+            }}
+          }}
+        }} catch (e) {{}}
 
         pWin.requestAnimationFrame(function() {{
           try {{ box.style.opacity = '1'; }} catch (e) {{}}
@@ -1234,7 +1287,7 @@ def _build_agreement_resizable_table_html(
 
     th_parts: List[str] = []
     for i, spec in enumerate(col_specs):
-        th_cls = "agr-th agr-th-blue" if spec["kind"] == "desc" else "agr-th agr-th-orange"
+        th_cls = "agr-th agr-th-orange"
         if spec["kind"] in ("qty", "select") and (i + 1 < n_cols) and col_specs[i + 1]["kind"] in ("price", "est_cost"):
             th_cls += " price-group-divider-r"
         col_resizer_html = (
@@ -3170,7 +3223,7 @@ def _build_work_order_items_table_html(
         <tr>
           <th class="woi-th woi-th-orange">#</th>
           <th class="woi-th woi-th-orange">Item Code</th>
-          <th class="woi-th woi-th-blue">Description</th>
+          <th class="woi-th woi-th-orange">Description</th>
           <th class="woi-th woi-th-orange">Unit</th>
           <th class="woi-th woi-th-orange">Rate Type</th>
           <th class="woi-th woi-th-orange">Unit Rate</th>
@@ -3354,35 +3407,69 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
 
 
 @st.dialog(
-    "⚠️ تأكيد حذف البند",
+    "⚠️ تأكيد الحذف",
     width="small",
-    dismissible=True,
+    dismissible=False,
     on_dismiss=_dismiss_delete_cost_plus_modal,
 )
 def _show_delete_cost_plus_dialog() -> None:
-    """Centered red confirmation dialog asking the user to confirm deleting a Cost Plus or Agreement item."""
+    """RULE_02: Centered red blocking confirmation modal for deleting items, clearing selections, or removing uploaded Excel."""
     del_idx = st.session_state.get("pending_delete_cost_plus_idx")
     del_rk = st.session_state.get("pending_delete_agr_rk")
-    if del_idx is None and not del_rk:
+    del_action = str(st.session_state.get("pending_delete_action") or "").strip()
+    if del_idx is None and not del_rk and not del_action:
         return
 
+    item_display_name = "العنصر المحدد"
+    if del_idx is not None:
+        cp_desc = str(st.session_state.get(f"agr_cp_desc_{int(del_idx)}") or "").strip()
+        item_display_name = f"بند Cost Plus #{int(del_idx)}" + (f" — {cp_desc[:60]}" if cp_desc else "")
+    elif del_rk:
+        cart_entry = st.session_state.get("agr_cart", {}).get(str(del_rk), {})
+        ic = clean_cell_str(cart_entry.get("Item_Code", "")) if isinstance(cart_entry, dict) else ""
+        ds = clean_cell_str(cart_entry.get("Description", "")) if isinstance(cart_entry, dict) else ""
+        item_display_name = (f"{ic} — {ds[:60]}" if (ic and ds) else (ds[:60] or ic or str(del_rk)))
+    elif del_action == "clear_all_selection":
+        item_display_name = "جميع البنود المختارة (Agreement + Cost Plus)"
+    elif del_action == "remove_uploaded_file":
+        _meta = load_upload_meta() or {}
+        _fn = str(_meta.get("filename") or "ملف الإكسل المرفوع")
+        item_display_name = f"ملف الإكسل: {_fn}"
+
     st.markdown(
-        """
+        f"""
         <div class="cp-del-dialog-marker" style="display:none;"></div>
-        <div dir="auto" style="text-align:center; font-size:1.22rem; font-weight:900;
-            color:#ffffff; line-height:1.8; padding:12px 6px 20px 6px;
-            text-shadow:0 1px 3px rgba(0,0,0,0.35);">
-            هل تريد حذف البند؟
+        <div dir="rtl" style="text-align:center; padding:8px 6px 18px 6px; color:#ffffff;">
+            <div style="font-size:1.15rem; font-weight:900; line-height:1.7;
+                text-shadow:0 1px 3px rgba(0,0,0,0.35);">
+                هل أنت متأكد من حذف العنصر التالي؟
+            </div>
+            <div dir="auto" style="display:inline-block; margin-top:8px; padding:6px 14px;
+                border-radius:8px; background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.45);
+                font-size:0.98rem; font-weight:800; color:#ffffff; max-width:100%; word-break:break-word;">
+                {html.escape(item_display_name)}
+            </div>
+            <div style="font-size:0.86rem; font-weight:700; color:#fee2e2; margin-top:10px;">
+                ⚠️ تحذير: لا يمكن التراجع عن الحذف بعد التأكيد.
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    c_ok, c_cancel = st.columns(2, gap="medium")
+    c_cancel, c_ok = st.columns(2, gap="medium")
+    with c_cancel:
+        if st.button("إلغاء", key="cp_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["pending_delete_cost_plus_idx"] = None
+            st.session_state["pending_delete_agr_rk"] = None
+            st.session_state["pending_delete_action"] = None
+            st.session_state["play_delete_cost_plus_beep"] = False
+            st.rerun()
     with c_ok:
-        if st.button("موافق", key="cp_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+        if st.button("تأكيد الحذف", key="cp_del_confirm_btn", **_BTN_STRETCH_KWARGS):
             if del_idx is not None:
                 st.session_state["_agr_commit_delete_cost_plus_idx"] = int(del_idx)
+                show_success_banner(f"تم حذف {item_display_name} بنجاح", scope="screen")
             elif del_rk:
                 cart_cur = dict(st.session_state.get("agr_cart", {}))
                 draft_cur = dict(st.session_state.get("agr_draft", {}))
@@ -3391,14 +3478,35 @@ def _show_delete_cost_plus_dialog() -> None:
                 st.session_state["agr_cart"] = cart_cur
                 st.session_state["agr_draft"] = draft_cur
                 st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+                show_success_banner(f"تم حذف البند ({item_display_name}) بنجاح", scope="screen")
+            elif del_action == "clear_all_selection":
+                st.session_state["agr_cart"] = {}
+                st.session_state["agr_draft"] = {}
+                _execute_clear_all_cost_plus()
+                st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+                show_success_banner("تم مسح جميع البنود المختارة بنجاح", scope="screen")
+            elif del_action == "remove_uploaded_file":
+                st.session_state["agr_uploader_had_file"] = False
+                st.session_state["agr_last_processed_upload_token"] = None
+                st.session_state["agr_df"] = pd.DataFrame()
+                st.session_state["agr_sheet_name"] = ""
+                st.session_state["agr_has_uploaded"] = False
+                st.session_state["agr_last_file_sig"] = None
+                st.session_state["agr_cart"] = {}
+                st.session_state["agr_draft"] = {}
+                st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+                st.session_state["agr_sync_status"] = (
+                    "⚠️ No uploaded Agreement Excel file — please upload a valid Excel file (.xlsx) below."
+                )
+                try:
+                    if os.path.exists(UPLOAD_META_PATH):
+                        os.remove(UPLOAD_META_PATH)
+                except Exception:
+                    pass
+                show_success_banner("تم إزالة ملف الإكسل المرفوع بنجاح", scope="screen")
             st.session_state["pending_delete_cost_plus_idx"] = None
             st.session_state["pending_delete_agr_rk"] = None
-            st.session_state["play_delete_cost_plus_beep"] = False
-            st.rerun()
-    with c_cancel:
-        if st.button("إلغاء", key="cp_del_cancel_btn", **_BTN_STRETCH_KWARGS):
-            st.session_state["pending_delete_cost_plus_idx"] = None
-            st.session_state["pending_delete_agr_rk"] = None
+            st.session_state["pending_delete_action"] = None
             st.session_state["play_delete_cost_plus_beep"] = False
             st.rerun()
 
@@ -3507,26 +3615,32 @@ def _show_delete_wo_dialog() -> None:
         unsafe_allow_html=True,
     )
 
-    c_confirm, c_cancel = st.columns(2, gap="medium")
+    c_cancel, c_confirm = st.columns(2, gap="medium")
+    with c_cancel:
+        if st.button("إلغاء", key="wo_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+            st.session_state["play_delete_wo_beep"] = False
+            st.rerun()
     with c_confirm:
-        if st.button("🗑️ تأكيد حذف الـ Work Order", key="wo_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+        if st.button("تأكيد الحذف", key="wo_del_confirm_btn", **_BTN_STRETCH_KWARGS):
             cur_hist = get_wo_history()
             new_hist = [h for h in cur_hist if str(h.get("id", "")) != sel_id]
             persist_wo_history(new_hist)
             if str(st.session_state.get("agr_wo_editing_id") or "") == sel_id:
                 st.session_state["agr_wo_editing_id"] = ""
                 st.session_state["agr_wo_editing_number"] = ""
+                st.session_state["wo_edit_mode"] = False
+                st.session_state["editing_wo_original_key"] = None
+            if str(st.session_state.get("opened_wo_key") or "") == sel_id:
+                st.session_state["opened_wo_key"] = None
             if isinstance(st.session_state.get("agr_last_wo"), dict) and str(st.session_state["agr_last_wo"].get("id", "")) == sel_id:
                 st.session_state["agr_last_wo"] = None
             st.session_state["agr_wo_mgr_pending_del_rec"] = None
             st.session_state["play_delete_wo_beep"] = False
             st.session_state["_agr_reset_wo_mgr_select"] = True
-            st.session_state["agr_wo_mgr_notice"] = f"🗑️ تم حذف أمر العمل '{sel_no}' من الذاكرة المحلية بنجاح."
-            st.rerun()
-    with c_cancel:
-        if st.button("إلغاء", key="wo_del_cancel_btn", **_BTN_STRETCH_KWARGS):
-            st.session_state["agr_wo_mgr_pending_del_rec"] = None
-            st.session_state["play_delete_wo_beep"] = False
+            _del_ok_msg = f"تم حذف أمر العمل '{sel_no}' بنجاح"
+            st.session_state["agr_wo_mgr_notice"] = f"✅ {_del_ok_msg}"
+            show_success_banner(_del_ok_msg, scope="screen")
             st.rerun()
 
 
@@ -3608,7 +3722,7 @@ def _show_wo_preview_dialog() -> None:
 
     xlsx_bytes = export_wo_to_excel(prev_rec, out_df)
     safe_fname = re.sub(r"[^A-Za-z0-9_\-]+", "_", wo_no)
-    st.download_button(
+    if st.download_button(
         label="📥 Download Work Order (.xlsx)",
         data=xlsx_bytes,
         file_name=f"{safe_fname}.xlsx",
@@ -3616,7 +3730,8 @@ def _show_wo_preview_dialog() -> None:
         type="primary",
         key=f"agr_wo_prev_dl_{prev_rec.get('id', safe_fname)}",
         **_BTN_STRETCH_KWARGS,
-    )
+    ):
+        show_success_banner(f"تم تصدير ملف الإكسل ({safe_fname}.xlsx) بنجاح", scope="screen")
 
 
 def _sanitize_wo_excel_filename(wo_name: str) -> str:
@@ -4112,13 +4227,13 @@ def _show_import_json_confirm_dialog() -> None:
             st.session_state["agr_wo_mgr_pending_import"] = None
             st.session_state["play_import_confirm_beep"] = False
             if mode_key == "replace":
-                st.session_state["agr_wo_mgr_notice"] = (
-                    f"✅ Restored {format_int(len(merged_hist))} Work Order(s) & {format_int(len(merged_projs))} Project(s) (replaced previous list)."
-                )
+                _imp_msg = f"تم استبدال واستعادة {format_int(len(merged_hist))} أمر عمل و{format_int(len(merged_projs))} مشروع بنجاح"
+                st.session_state["agr_wo_mgr_notice"] = f"✅ {_imp_msg}"
+                show_success_banner(_imp_msg, scope="screen")
             else:
-                st.session_state["agr_wo_mgr_notice"] = (
-                    f"✅ Merged backup: {format_int(added_n)} added, {format_int(archived_n)} existing archived as '- Old N' (Total: {format_int(len(merged_hist))} W.O, {format_int(len(merged_projs))} Projects)."
-                )
+                _imp_msg = f"تم دمج النسخة الاحتياطية بنجاح ({format_int(added_n)} جديد، الإجمالي {format_int(len(merged_hist))} أمر عمل)"
+                st.session_state["agr_wo_mgr_notice"] = f"✅ {_imp_msg}"
+                show_success_banner(_imp_msg, scope="screen")
             st.rerun()
     with c_cancel:
         if st.button("✖️ إلغاء", key="wo_import_confirm_cancel_btn", **_BTN_STRETCH_KWARGS):
@@ -4498,6 +4613,7 @@ def _show_projects_manager_dialog() -> None:
                     if ok:
                         new_clean = cleaned_ren
                         st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
+                        show_success_banner(f"تم تعديل اسم المشروع إلى '{new_clean}' بنجاح", scope="panel")
                         if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_proj.strip().lower():
                             st.session_state["_agr_pending_project_site_val"] = new_clean
                         st.session_state["_agr_pending_proj_edit_select"] = new_clean
@@ -4582,18 +4698,19 @@ def _show_projects_manager_dialog() -> None:
                     )
                     dc1, dc2 = st.columns(2, gap="small")
                     with dc1:
-                        if st.button("🗑️ تأكيد الحذف من القائمة", key="proj_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+                        if st.button("إلغاء", key="proj_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+                            st.session_state["agr_proj_pending_del_name"] = ""
+                            st.rerun()
+                    with dc2:
+                        if st.button("تأكيد الحذف", key="proj_del_confirm_btn", **_BTN_STRETCH_KWARGS):
                             ok, msg = delete_project_name(sel_del_proj)
                             if ok:
                                 st.session_state["agr_proj_mgr_notice"] = f"🗑️ {msg}"
+                                show_success_banner(f"تم حذف اسم المشروع '{sel_del_proj}' من القائمة بنجاح", scope="panel")
                                 if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_del_proj.strip().lower():
                                     st.session_state["_agr_pending_project_site_val"] = _PROJECT_NONE_OPTION
                             else:
                                 st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
-                            st.session_state["agr_proj_pending_del_name"] = ""
-                            st.rerun()
-                    with dc2:
-                        if st.button("إلغاء", key="proj_del_cancel_btn", **_BTN_STRETCH_KWARGS):
                             st.session_state["agr_proj_pending_del_name"] = ""
                             st.rerun()
 
@@ -4832,6 +4949,7 @@ def _show_cost_plus_ai_dialog() -> None:
                 ):
                     st.session_state["_agr_pending_cp_desc_update"] = (row_idx, p_text)
                     st.session_state["cp_ai_modal_open"] = False
+                    show_success_banner(f"تم تطبيق المقترح على وصف بند Cost Plus #{row_idx} بنجاح", scope="screen")
                     st.rerun()
             st.markdown(
                 f"""<div class="cp-ai-prop-text" dir="{p_dir}" style="direction:{p_dir}; text-align:{p_align};">{html.escape(p_text)}</div>""",
@@ -5043,6 +5161,7 @@ def _show_wo_ai_dialog() -> None:
                     st.session_state["_agr_pending_wo_desc_update"] = p_text
                     st.session_state["agr_wo_ai_applied_notice"] = "✅ Proposal applied to Work Description / Scope of Work."
                     st.session_state["wo_ai_modal_open"] = False
+                    show_success_banner("تم تطبيق المقترح على وصف الأعمال بنجاح", scope="screen")
                     st.rerun()
             st.markdown(
                 f"""<div class="wo-ai-prop-text" dir="{p_dir}" style="direction:{p_dir}; text-align:{p_align};">{html.escape(p_text)}</div>""",
@@ -5093,6 +5212,18 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_proj_pending_del_name"] = ""
     if "play_delete_proj_beep" not in st.session_state:
         st.session_state["play_delete_proj_beep"] = False
+    if "opened_wo_key" not in st.session_state:
+        st.session_state["opened_wo_key"] = None
+    if "_agr_last_mgr_select" not in st.session_state:
+        st.session_state["_agr_last_mgr_select"] = ""
+    if "wo_edit_mode" not in st.session_state:
+        st.session_state["wo_edit_mode"] = False
+    if "editing_wo_original_key" not in st.session_state:
+        st.session_state["editing_wo_original_key"] = None
+    if "wo_form_hydration_ver" not in st.session_state:
+        st.session_state["wo_form_hydration_ver"] = 0
+    if "agr_wo_notes_input" not in st.session_state:
+        st.session_state["agr_wo_notes_input"] = ""
 
     if st.session_state.pop("_agr_reset_wo_mgr_select", False):
         st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
@@ -5125,8 +5256,11 @@ def render_agreement_wo_section() -> None:
     # Apply pending Work Order load / cancel-edit BEFORE instantiating Cart, Cost Plus, or Form widgets
     _pending_wo_load = st.session_state.pop("_agr_pending_wo_load", None)
     if isinstance(_pending_wo_load, dict):
-        _rec = migrate_wo_record(_pending_wo_load)
+        _rec = migrate_wo_record(copy.deepcopy(_pending_wo_load))
         if _rec is not None:
+            st.session_state["wo_form_hydration_ver"] = int(st.session_state.get("wo_form_hydration_ver", 0)) + 1
+            st.session_state["wo_edit_mode"] = True
+            st.session_state["editing_wo_original_key"] = _rec["id"]
             st.session_state["agr_wo_editing_id"] = _rec["id"]
             st.session_state["agr_wo_editing_number"] = _rec["wo_number"]
             st.session_state["agr_wo_number_input"] = _rec["wo_number"]
@@ -5141,6 +5275,7 @@ def render_agreement_wo_section() -> None:
             st.session_state["agr_wo_contractor_input"] = _rec.get("contractor", "")
             st.session_state["agr_wo_duration_input"] = _rec.get("duration", "")
             st.session_state["agr_wo_work_desc"] = _rec.get("work_description", "")
+            st.session_state["agr_wo_notes_input"] = str(_rec.get("notes") or "")
 
             # Restore Agreement items into Cart & Draft
             _lookup_now: Dict[str, Dict[str, Any]] = st.session_state.get("agr_row_lookup", {})
@@ -5159,7 +5294,7 @@ def render_agreement_wo_section() -> None:
             _new_draft: Dict[str, Dict[str, Any]] = {}
             _cp_rows_to_load: List[Dict[str, Any]] = []
 
-            for _i_idx, _it in enumerate(_rec.get("items", []), start=1):
+            for _i_idx, _it in enumerate(copy.deepcopy(_rec.get("items", [])), start=1):
                 if str(_it.get("Source", "")).strip() == "Cost Plus":
                     _cp_rows_to_load.append(_it)
                     continue
@@ -5205,14 +5340,35 @@ def render_agreement_wo_section() -> None:
             st.session_state["agr_last_wo"] = _rec
             _clear_wo_ai_proposals()
             st.session_state["agr_wo_success_msg"] = (
-                f"📂 Loaded saved Work Order '{_rec['wo_number']}' into the workspace for review & editing."
+                f"✏️ Loaded saved Work Order '{_rec['wo_number']}' into Work Order Generation Form for editing."
             )
 
     if st.session_state.pop("_agr_pending_wo_cancel_edit", False):
+        # Discard pending edit changes without overwriting the saved record and return to Work Orders Manager
+        st.session_state["wo_edit_mode"] = False
+        st.session_state["editing_wo_original_key"] = None
+        st.session_state["opened_wo_key"] = None
         st.session_state["agr_wo_editing_id"] = ""
         st.session_state["agr_wo_editing_number"] = ""
+        st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
+        st.session_state["_agr_last_mgr_select"] = _WO_NONE_OPTION
+        st.session_state["agr_cart"] = {}
+        st.session_state["agr_draft"] = {}
+        st.session_state["agr_cart_sync_payload"] = ""
+        st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+        _execute_clear_all_cost_plus()
         st.session_state["agr_wo_number_input"] = suggest_next_wo_number(get_wo_history())
-        st.session_state["agr_wo_success_msg"] = "🆕 Switched back to New Work Order mode."
+        st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
+        st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
+        st.session_state["agr_wo_contractor_input"] = ""
+        st.session_state["agr_wo_duration_input"] = ""
+        st.session_state["agr_wo_work_desc"] = ""
+        st.session_state["agr_wo_notes_input"] = ""
+        st.session_state["agr_wo_ai_applied_notice"] = ""
+        _clear_wo_ai_proposals()
+        if _EXPANDER_SUPPORTS_ON_CHANGE:
+            st.session_state["agr_hist_exp"] = True
+        st.session_state["_agr_scroll_target"] = "wo_mgr"
 
     if st.session_state.pop("_agr_pending_wo_reset_after_save", False):
         # Clear Agreement Cart, Draft, Search, Filter & Pagination so Agreement Items returns to initial fresh state
@@ -5226,6 +5382,9 @@ def render_agreement_wo_section() -> None:
         # Clear all Cost Plus rows & inputs
         _execute_clear_all_cost_plus()
         # Reset Work Order Generation Form inputs for a new Work Order
+        st.session_state["wo_edit_mode"] = False
+        st.session_state["editing_wo_original_key"] = None
+        st.session_state["opened_wo_key"] = None
         st.session_state["agr_wo_editing_id"] = ""
         st.session_state["agr_wo_editing_number"] = ""
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
@@ -5233,6 +5392,7 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_contractor_input"] = ""
         st.session_state["agr_wo_duration_input"] = ""
         st.session_state["agr_wo_work_desc"] = ""
+        st.session_state["agr_wo_notes_input"] = ""
         st.session_state["agr_wo_ai_applied_notice"] = ""
         _clear_wo_ai_proposals()
 
@@ -5385,22 +5545,10 @@ def render_agreement_wo_section() -> None:
                 )
             with c_up_rm:
                 if st.button("✕", key="agr_remove_uploaded_file_btn", help="Remove uploaded Excel file", **_BTN_STRETCH_KWARGS):
-                    st.session_state["agr_uploader_had_file"] = False
-                    st.session_state["agr_last_processed_upload_token"] = None
-                    st.session_state["agr_df"] = pd.DataFrame()
-                    st.session_state["agr_sheet_name"] = ""
-                    st.session_state["agr_has_uploaded"] = False
-                    st.session_state["agr_last_file_sig"] = None
-                    st.session_state["agr_cart"] = {}
-                    st.session_state["agr_cart_ver"] += 1
-                    st.session_state["agr_sync_status"] = (
-                        "⚠️ No uploaded Agreement Excel file — please upload a valid Excel file (.xlsx) below."
-                    )
-                    try:
-                        if os.path.exists(UPLOAD_META_PATH):
-                            os.remove(UPLOAD_META_PATH)
-                    except Exception:
-                        pass
+                    st.session_state["pending_delete_action"] = "remove_uploaded_file"
+                    st.session_state["pending_delete_cost_plus_idx"] = None
+                    st.session_state["pending_delete_agr_rk"] = None
+                    st.session_state["play_delete_cost_plus_beep"] = True
                     st.rerun()
     else:
         uploaded_bytes = uploaded_xlsx.getvalue()
@@ -5811,6 +5959,45 @@ def render_agreement_wo_section() -> None:
             c_item["Unit_Price"] = row_lookup[rk_c]["prices"].get(sel_pc, row_lookup[rk_c]["Unit_Price"])
 
     st.markdown(
+        """<div style="
+            width: 100%;
+            box-sizing: border-box;
+            margin: 10px 0 8px 0;
+            padding: 11px 20px;
+            border-radius: 12px;
+            background: linear-gradient(145deg, #0f172a 0%, #1e3a8a 48%, #172554 100%);
+            border: 1.5px solid #f59e0b;
+            border-bottom: 3.5px solid #b45309;
+            box-shadow:
+                0 10px 22px rgba(0, 0, 0, 0.52),
+                0 3px 0 #78350f,
+                inset 0 1px 0 rgba(254, 243, 199, 0.38),
+                inset 0 -2px 7px rgba(0, 0, 0, 0.38);
+            text-align: center;
+            position: relative;
+            overflow: hidden;
+        ">
+            <div dir="auto" style="
+                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                font-size: clamp(1.08rem, 1.82vw, 1.50rem);
+                font-weight: 900;
+                letter-spacing: 0.02em;
+                line-height: 1.3;
+                color: #fef3c7;
+                text-shadow:
+                    0 1px 0 #d97706,
+                    0 2px 0 #b45309,
+                    0 3px 0 #92400e,
+                    0 3.5px 0 #78350f,
+                    0 6px 13px rgba(0, 0, 0, 0.72),
+                    0 0 18px rgba(251, 191, 36, 0.35);
+            ">
+                Work order creation - إنشاء أمر شغل
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
         '<div class="section-center-wrap"><div class="section-center-title section-center-title-agr">📋 Agreement Items</div></div>',
         unsafe_allow_html=True,
     )
@@ -6103,11 +6290,13 @@ def render_agreement_wo_section() -> None:
             opacity: 0 !important;
             pointer-events: none !important;
         }
-        /* Saved/Backup Work Orders Manager & Detailed Estimated Cost Expanders — Compact Crisp White Header */
+        /* Saved Work Orders Manager, Detailed Estimated Cost & Backup/Restore Expanders — Compact Crisp White Header */
         .st-key-agr_hist_exp[data-testid="stExpander"],
         .st-key-agr_hist_exp [data-testid="stExpander"],
         .st-key-agr_detailed_cost_exp[data-testid="stExpander"],
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"],
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"],
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"],
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] {
             border: 2px solid #cbd5e1 !important;
             border-radius: 10px !important;
@@ -6118,11 +6307,17 @@ def render_agreement_wo_section() -> None:
         }
         .st-key-agr_detailed_cost_exp {
             margin-top: 4px !important;
+            margin-bottom: 4px !important;
+        }
+        .st-key-agr_backup_restore_exp {
+            margin-top: 4px !important;
         }
         .st-key-agr_hist_exp[data-testid="stExpander"] details:not([open]),
         .st-key-agr_hist_exp [data-testid="stExpander"] details:not([open]),
         .st-key-agr_detailed_cost_exp[data-testid="stExpander"] details:not([open]),
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] details:not([open]),
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] details:not([open]),
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] details:not([open]),
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details:not([open]) {
             background: #ffffff !important;
             background-color: #ffffff !important;
@@ -6131,6 +6326,8 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_hist_exp [data-testid="stExpander"] summary,
         .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary,
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary {
             background: #ffffff !important;
             background-color: #ffffff !important;
@@ -6147,6 +6344,8 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_hist_exp [data-testid="stExpander"] details[open] > summary,
         .st-key-agr_detailed_cost_exp[data-testid="stExpander"] details[open] > summary,
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] details[open] > summary,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] details[open] > summary,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] details[open] > summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details[open] > summary {
             border-bottom: 1.5px solid #cbd5e1 !important;
             border-radius: 8px 8px 0 0 !important;
@@ -6155,6 +6354,8 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_hist_exp [data-testid="stExpander"] summary:hover,
         .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary:hover,
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary:hover,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary:hover,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary:hover,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary:hover {
             background: #f1f5f9 !important;
             background-color: #f1f5f9 !important;
@@ -6172,6 +6373,12 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary p,
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary span,
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary div,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary p,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary span,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary div,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary p,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary span,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary div,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary p,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary span,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary div {
@@ -6186,6 +6393,8 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_hist_exp [data-testid="stExpander"] summary svg,
         .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary svg,
         .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary svg,
+        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary svg,
+        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary svg,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary svg {
             color: #000000 !important;
             fill: #000000 !important;
@@ -6195,6 +6404,10 @@ def render_agreement_wo_section() -> None:
         [data-testid="stSelectbox"] > label {
             color: #FBBF24 !important;
             font-weight: 800 !important;
+        }
+        .st-key-agr_section_filter [data-testid="stWidgetLabel"] p,
+        .st-key-agr_section_filter > label {
+            color: #f8fafc !important;
         }
         [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
         [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
@@ -6387,7 +6600,79 @@ def render_agreement_wo_section() -> None:
             font-size: calc(1.08rem * 1.2) !important;
             font-weight: 900 !important;
         }
-        /* Distinct Borders & Bold Typography — Preview, Download Excel & Delete in Saved/Backup WO Manager */
+        /* Distinct Borders & Bold Typography — Open, Edit, Preview, Download Excel & Delete in Work Orders Manager */
+        div[class*="st-key-agr_wo_mgr_open_"] button {
+            border: 2px solid #F59E0B !important;
+            border-radius: 9px !important;
+            font-weight: 800 !important;
+            box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.20) !important;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_open_"] button:hover {
+            border-color: #FBBF24 !important;
+            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.36) !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_edit_"] button {
+            border: 2px solid #16A34A !important;
+            border-radius: 9px !important;
+            font-weight: 800 !important;
+            box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.22) !important;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease, opacity 0.15s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_edit_"] button:hover:not(:disabled) {
+            border-color: #4ADE80 !important;
+            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.38) !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_edit_"] button:disabled {
+            opacity: 0.42 !important;
+            border-color: #64748B !important;
+            box-shadow: none !important;
+            cursor: not-allowed !important;
+        }
+        div[class*="st-key-agr_wo_mgr_open_"] button p,
+        div[class*="st-key-agr_wo_mgr_open_"] button span,
+        div[class*="st-key-agr_wo_mgr_edit_"] button p,
+        div[class*="st-key-agr_wo_mgr_edit_"] button span {
+            font-weight: 800 !important;
+        }
+        .st-key-agr_wo_cancel_edit_bottom_btn button {
+            min-height: 46px !important;
+            background: #475569 !important;
+            background-color: #475569 !important;
+            color: #FFFFFF !important;
+            border: 2px solid #CBD5E1 !important;
+            border-radius: 10px !important;
+            font-weight: 800 !important;
+        }
+        .st-key-agr_wo_cancel_edit_bottom_btn button:hover {
+            background: #334155 !important;
+            background-color: #334155 !important;
+            border-color: #FFFFFF !important;
+        }
+        .st-key-agr_wo_update_submit_btn button {
+            min-height: 46px !important;
+            border-radius: 10px !important;
+            border: 2px solid #FDBA74 !important;
+            font-weight: 800 !important;
+        }
+        div[class*="st-key-agr_wo_mgr_close_"] button {
+            border: 2px solid #94A3B8 !important;
+            border-radius: 9px !important;
+            font-weight: 800 !important;
+            box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.20) !important;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_close_"] button:hover {
+            border-color: #E2E8F0 !important;
+            box-shadow: 0 0 0 3px rgba(226, 232, 240, 0.34) !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_close_"] button p,
+        div[class*="st-key-agr_wo_mgr_close_"] button span {
+            font-weight: 800 !important;
+        }
         div[class*="st-key-agr_wo_mgr_preview_"] button {
             border: 2px solid #0284C7 !important;
             border-radius: 9px !important;
@@ -7015,11 +7300,12 @@ def render_agreement_wo_section() -> None:
             st.session_state["wo_ai_modal_open"] = False
             st.session_state["cp_ai_modal_open"] = True
 
-    # Trigger audio beep once & open centered red confirmation modal when any row delete is pending
+    # Trigger audio beep once & open centered red confirmation modal when any delete action is pending (RULE_02)
     _dialog_opened_this_run = False
     if (
         st.session_state.get("pending_delete_cost_plus_idx") is not None
         or st.session_state.get("pending_delete_agr_rk")
+        or st.session_state.get("pending_delete_action")
     ):
         if st.session_state.get("play_delete_cost_plus_beep", False):
             st.session_state["play_delete_cost_plus_beep"] = False
@@ -7134,20 +7420,21 @@ def render_agreement_wo_section() -> None:
         with st.container(border=True):
             _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
             _editing_wo_no = str(st.session_state.get("agr_wo_editing_number") or "").strip()
-            if _editing_wo_id:
+            _is_edit_mode_active = bool(st.session_state.get("wo_edit_mode", False)) and bool(_editing_wo_id)
+            if _is_edit_mode_active:
                 eb_c1, eb_c2 = st.columns([3.4, 1.2], vertical_alignment="center")
                 with eb_c1:
                     st.markdown(
-                        f"""<div dir="ltr" style="padding:8px 12px; border-radius:8px;
+                        f"""<div dir="auto" style="padding:8px 12px; border-radius:8px;
                             background:rgba(245,158,11,0.16); border:1.5px solid rgba(251,191,36,0.65);
                             color:#fef3c7; font-size:0.9rem; font-weight:800;">
                             ✏️ Editing Saved Work Order: <span style="color:#fbbf24;">{html.escape(_editing_wo_no or _editing_wo_id)}</span>
-                            — Modify items/details below, then click <em>Update Saved Work Order</em> or <em>Save as New</em>.
+                            — Modify items/details below, then click <em>Update Saved Work Order</em> or <em>إلغاء</em>.
                         </div>""",
                         unsafe_allow_html=True,
                     )
                 with eb_c2:
-                    if st.button("✖️ Cancel Edit (New W.O)", key="agr_wo_cancel_edit_btn", **_BTN_STRETCH_KWARGS):
+                    if st.button("✖️ إلغاء", key="agr_wo_cancel_edit_btn", **_BTN_STRETCH_KWARGS):
                         st.session_state["_agr_pending_wo_cancel_edit"] = True
                         st.rerun()
 
@@ -7267,8 +7554,8 @@ def render_agreement_wo_section() -> None:
 
             submitted_wo_new = False
             submitted_wo_update = False
-            if _editing_wo_id:
-                sub_c1, sub_c2 = st.columns(2)
+            if _is_edit_mode_active:
+                sub_c1, sub_c2 = st.columns([2.2, 1.0], gap="small")
                 with sub_c1:
                     submitted_wo_update = st.button(
                         "💾 Update Saved Work Order",
@@ -7277,11 +7564,14 @@ def render_agreement_wo_section() -> None:
                         **_BTN_STRETCH_KWARGS,
                     )
                 with sub_c2:
-                    submitted_wo_new = st.button(
-                        "➕ Save as New Work Order",
-                        key="agr_wo_save_as_new_btn",
+                    if st.button(
+                        "إلغاء",
+                        key="agr_wo_cancel_edit_bottom_btn",
+                        help="إلغاء التعديلات والعودة مباشرة إلى Work Orders Manager",
                         **_BTN_STRETCH_KWARGS,
-                    )
+                    ):
+                        st.session_state["_agr_pending_wo_cancel_edit"] = True
+                        st.rerun()
             else:
                 submitted_wo_new = st.button(
                     "Generate & Review Work Order",
@@ -7408,7 +7698,7 @@ def render_agreement_wo_section() -> None:
                 "contractor": str(contractor_name or "").strip(),
                 "duration": str(exec_duration or "").strip(),
                 "work_description": str(work_description or "").strip(),
-                "notes": "",
+                "notes": str(st.session_state.get("agr_wo_notes_input") or "").strip(),
                 "items_count": len(summary_rows),
                 "agreement_total": round(agr_total_sum, 2),
                 "cost_plus_total": round(cp_total_sum, 2),
@@ -7420,15 +7710,16 @@ def render_agreement_wo_section() -> None:
             wo_meta = migrate_wo_record(wo_meta_raw) or wo_meta_raw
 
             if is_updating:
+                target_edit_id = str(st.session_state.get("editing_wo_original_key") or _editing_wo_id).strip()
                 replaced = False
                 for idx_h, rec_h in enumerate(history):
-                    if str(rec_h.get("id", "")) == _editing_wo_id:
+                    if str(rec_h.get("id", "")) == target_edit_id:
                         history[idx_h] = wo_meta
                         replaced = True
                         break
                 if not replaced:
                     history.append(wo_meta)
-                msg_done = f"✅ Work Order '{wo_meta['wo_number']}' updated and saved locally on your device!"
+                msg_done = f"✅ تم تحديث أمر العمل '{wo_meta['wo_number']}' وحفظ التعديلات بنجاح"
             else:
                 history.append(wo_meta)
                 msg_done = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved locally on your device!"
@@ -7440,14 +7731,11 @@ def render_agreement_wo_section() -> None:
 
             _clear_wo_ai_proposals()
             st.session_state["agr_wo_success_msg"] = msg_done
-            st.session_state["agr_wo_success_toast"] = {
-                "wo_number": wo_meta["wo_number"],
-                "project_site": wo_meta["project_site"],
-                "contractor": wo_meta["contractor"],
-                "items_count": wo_meta["items_count"],
-                "grand_total": wo_meta["grand_total"],
-                "is_update": is_updating,
-            }
+            if is_updating:
+                # Rule_01: Centered green success banner with Arabic confirmation
+                show_success_banner(msg_done, scope="screen")
+            else:
+                show_success_banner(f"تم إنشاء وحفظ أمر العمل '{wo_meta['wo_number']}' بنجاح", scope="screen")
             st.rerun()
 
     # ── 6. Saved/Backup Work Orders Manager (Local Device Storage & JSON Backup/Import) ──
@@ -7456,11 +7744,11 @@ def render_agreement_wo_section() -> None:
         hist_exp_kwargs["key"] = "agr_hist_exp"
         hist_exp_kwargs["on_change"] = "rerun"
     with st.expander(
-        f"📚 Saved/Backup Work Orders Manager ({len(history)})",
+        f"📚 Work Orders Manager ({len(history)})",
         **hist_exp_kwargs,
     ):
         if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
-            st.caption("💡 Click to manage your locally saved Work Orders (Open/Edit, Preview, Download Excel, Delete) and Backup / Import work_order (JSON).")
+            st.caption("💡 Click to manage your locally saved Work Orders (Edit, Download Excel, إغلاق, Delete).")
         else:
             # Local Storage Status Pill
             ls_ok = bool(st.session_state.get("agr_wo_ls_available", True))
@@ -7522,9 +7810,11 @@ def render_agreement_wo_section() -> None:
                     index=0,
                     key="agr_wo_mgr_select",
                 )
-                sel_rec = wo_by_label.get(selected_lbl)
+                sel_rec = wo_by_label.get(selected_lbl) if selected_lbl != _WO_NONE_OPTION else None
 
-                if sel_rec is not None:
+                if sel_rec is None:
+                    st.session_state["opened_wo_key"] = None
+                else:
                     sel_id = str(sel_rec.get("id") or "")
                     sel_no = str(sel_rec.get("wo_number") or "WorkOrder")
                     sel_df = pd.DataFrame(sel_rec.get("items", []))
@@ -7532,36 +7822,44 @@ def render_agreement_wo_section() -> None:
                     sel_xlsx = export_wo_to_excel(sel_rec, sel_df)
                     sel_safe_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", sel_no)
 
-                    act_c1, act_c2, act_c3, act_c4 = st.columns(4)
+                    act_c1, act_c2, act_c3, act_c4 = st.columns([1.0, 1.35, 0.95, 1.0])
                     with act_c1:
                         if st.button(
-                            "📂 Open / Edit",
-                            key=f"agr_wo_mgr_open_{sel_id}",
+                            "✏️ Edit",
+                            key=f"agr_wo_mgr_edit_{sel_id}",
                             type="primary",
+                            help="Load this saved Work Order into Work Order Generation Form for editing",
                             **_BTN_STRETCH_KWARGS,
                         ):
-                            st.session_state["_agr_pending_wo_load"] = sel_rec
+                            st.session_state["_agr_pending_wo_load"] = copy.deepcopy(sel_rec)
+                            st.session_state["wo_edit_mode"] = True
+                            st.session_state["editing_wo_original_key"] = sel_id
                             st.session_state["agr_wo_mgr_pending_del_rec"] = None
                             st.session_state["agr_wo_mgr_preview_rec"] = None
+                            st.session_state["_agr_scroll_target"] = "wo_gen_form"
                             st.rerun()
                     with act_c2:
-                        if st.button(
-                            "👁️ Preview",
-                            key=f"agr_wo_mgr_preview_{sel_id}",
-                            **_BTN_STRETCH_KWARGS,
-                        ):
-                            st.session_state["agr_wo_mgr_preview_rec"] = sel_rec
-                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
-                            st.rerun()
-                    with act_c3:
-                        st.download_button(
+                        if st.download_button(
                             label="📥 Download Excel",
                             data=sel_xlsx,
                             file_name=f"{sel_safe_fn}.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key=f"agr_wo_mgr_dl_{sel_id}",
                             **_BTN_STRETCH_KWARGS,
-                        )
+                        ):
+                            show_success_banner(f"تم تصدير ملف الإكسل ({sel_safe_fn}.xlsx) بنجاح", scope="screen")
+                    with act_c3:
+                        if st.button(
+                            "✖️ إغلاق",
+                            key=f"agr_wo_mgr_close_{sel_id}",
+                            help="إغلاق المعاينة وإعادة القائمة إلى لم يتم اختيار Work Order",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["agr_wo_mgr_preview_rec"] = None
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                            st.session_state["opened_wo_key"] = None
+                            st.session_state["_agr_reset_wo_mgr_select"] = True
+                            st.rerun()
                     with act_c4:
                         if st.button(
                             "🗑️ Delete",
@@ -7669,99 +7967,6 @@ def render_agreement_wo_section() -> None:
                             '</table></div>'
                         )
                         st.markdown(_sel_tbl_html, unsafe_allow_html=True)
-
-            # ── 6c. Backup & Restore JSON (Transfer / Archive Across Browsers or Devices) ──
-            with st.container(key="agr_wo_backup_restore_card"):
-                st.markdown(
-                    '<div class="bk-card-title" dir="auto">💼 Backup and restore work orders (JSON)</div>',
-                    unsafe_allow_html=True,
-                )
-                cur_projs_bk = get_projects_list()
-                bk_bytes = build_wo_backup_json(history, cur_projs_bk)
-                bk_date = datetime.date.today().strftime("%Y-%m-%d")
-
-                restore_uploader_ver = int(st.session_state.get("agr_wo_mgr_restore_uploader_ver", 0))
-                restore_uploader_key = (
-                    "agr_wo_mgr_restore_uploader"
-                    if restore_uploader_ver == 0
-                    else f"agr_wo_mgr_restore_uploader_{restore_uploader_ver}"
-                )
-
-                bk_c1, bk_c2 = st.columns([1.25, 1.95], gap="small", vertical_alignment="bottom")
-                with bk_c1:
-                    st.markdown(
-                        '<div class="bk-col-lbl" dir="auto">📤 Export work orders JSON file</div>',
-                        unsafe_allow_html=True,
-                    )
-                    st.download_button(
-                        label=f"💾 Backup JSON ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
-                        data=bk_bytes,
-                        file_name=f"Petromaint_WO_Backup_{bk_date}.json",
-                        mime="application/json",
-                        key="agr_wo_mgr_backup_dl_btn",
-                        disabled=(len(history) == 0 and len(cur_projs_bk) == 0),
-                        **_BTN_STRETCH_KWARGS,
-                    )
-                with bk_c2:
-                    st.markdown(
-                        '<div class="bk-col-lbl" dir="auto">📥 Import work_order (JSON)</div>',
-                        unsafe_allow_html=True,
-                    )
-                    restored_file = st.file_uploader(
-                        "Import work_order (JSON)",
-                        type=["json"],
-                        key=restore_uploader_key,
-                        label_visibility="collapsed",
-                    )
-
-                if restored_file is None:
-                    st.session_state["_agr_last_uploaded_json_token"] = ""
-                else:
-                    _cur_json_upload_token = f"{restore_uploader_key}:{restored_file.name}:{restored_file.size}"
-                    if st.session_state.get("_agr_last_uploaded_json_token") != _cur_json_upload_token:
-                        st.session_state["_agr_last_uploaded_json_token"] = _cur_json_upload_token
-                        play_warning_sound(force=True)
-                    parsed_recs, parsed_projs, parse_err = parse_wo_backup_json_with_projects(
-                        restored_file.getvalue()
-                    )
-                    if parse_err:
-                        st.error(f"⚠️ {parse_err}")
-                    else:
-                        _safe_fname = html.escape(str(restored_file.name or "backup.json"))
-                        st.markdown(
-                            f'<div class="bk-upload-summary" dir="auto">'
-                            f'<span>📄 Ready to import: <strong>{_safe_fname}</strong></span>'
-                            f'<span>📦 {len(parsed_recs)} Work Order(s) • 🏗️ {len(parsed_projs)} Project(s)</span>'
-                            f'</div>',
-                            unsafe_allow_html=True,
-                        )
-                        rc1, rc2 = st.columns(2, gap="small", vertical_alignment="center")
-                        with rc1:
-                            btn_merge_backup = st.button(
-                                "🔀 Merge Backup",
-                                key="agr_wo_mgr_restore_merge_btn",
-                                type="primary",
-                                help="Keep existing Work Orders & Projects. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
-                                **_BTN_STRETCH_KWARGS,
-                            )
-                        with rc2:
-                            btn_replace_backup = st.button(
-                                "♻️ Replace All",
-                                key="agr_wo_mgr_restore_replace_btn",
-                                help="Overwrite all currently saved Work Orders & Projects on this device with the uploaded JSON backup.",
-                                **_BTN_STRETCH_KWARGS,
-                            )
-
-                        if btn_merge_backup or btn_replace_backup:
-                            st.session_state["agr_wo_mgr_pending_import"] = {
-                                "mode": "replace" if btn_replace_backup else "merge",
-                                "parsed_recs": parsed_recs,
-                                "parsed_projs": parsed_projs,
-                                "file_name": str(restored_file.name or "backup.json"),
-                                "uploader_ver": restore_uploader_ver,
-                            }
-                            st.session_state["play_import_confirm_beep"] = True
-                            st.rerun()
 
     # ── 7. Standalone Collapsible Section: Detailed Estimated Cost for Projects ──
     _dc_saved_projects_count = len(get_projects_list())
@@ -7932,6 +8137,107 @@ def render_agreement_wo_section() -> None:
                     else:
                         st.info("ℹ️ No line items found for the selected Project / Site.")
 
+    # ── 8. Standalone Collapsible Section (Last Section): Backup and Restore Work Orders (JSON) ──
+    bk_exp_kwargs: Dict[str, Any] = {"expanded": False}
+    if _EXPANDER_SUPPORTS_ON_CHANGE:
+        bk_exp_kwargs["key"] = "agr_backup_restore_exp"
+        bk_exp_kwargs["on_change"] = "rerun"
+    with st.expander(
+        "💼 Backup and restore work orders packages (JSON)",
+        **bk_exp_kwargs,
+    ):
+        if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_backup_restore_exp", False):
+            st.caption("💡 Click to export a JSON backup of your Work Orders & Projects or import/restore an existing backup file.")
+        else:
+            with st.container(key="agr_wo_backup_restore_card"):
+                cur_projs_bk = get_projects_list()
+                bk_bytes = build_wo_backup_json(history, cur_projs_bk)
+                bk_date = datetime.date.today().strftime("%Y-%m-%d")
+
+                restore_uploader_ver = int(st.session_state.get("agr_wo_mgr_restore_uploader_ver", 0))
+                restore_uploader_key = (
+                    "agr_wo_mgr_restore_uploader"
+                    if restore_uploader_ver == 0
+                    else f"agr_wo_mgr_restore_uploader_{restore_uploader_ver}"
+                )
+
+                bk_c1, bk_c2 = st.columns([1.25, 1.95], gap="small", vertical_alignment="bottom")
+                with bk_c1:
+                    st.markdown(
+                        '<div class="bk-col-lbl" dir="auto">📤 Export work orders JSON file</div>',
+                        unsafe_allow_html=True,
+                    )
+                    if st.download_button(
+                        label=f"💾 Backup JSON ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
+                        data=bk_bytes,
+                        file_name=f"Petromaint_WO_Backup_{bk_date}.json",
+                        mime="application/json",
+                        key="agr_wo_mgr_backup_dl_btn",
+                        disabled=(len(history) == 0 and len(cur_projs_bk) == 0),
+                        **_BTN_STRETCH_KWARGS,
+                    ):
+                        show_success_banner("تم تصدير ملف النسخة الاحتياطية (JSON) بنجاح", scope="screen")
+                with bk_c2:
+                    st.markdown(
+                        '<div class="bk-col-lbl" dir="auto">📥 Import work_order (JSON)</div>',
+                        unsafe_allow_html=True,
+                    )
+                    restored_file = st.file_uploader(
+                        "Import work_order (JSON)",
+                        type=["json"],
+                        key=restore_uploader_key,
+                        label_visibility="collapsed",
+                    )
+
+                if restored_file is None:
+                    st.session_state["_agr_last_uploaded_json_token"] = ""
+                else:
+                    _cur_json_upload_token = f"{restore_uploader_key}:{restored_file.name}:{restored_file.size}"
+                    if st.session_state.get("_agr_last_uploaded_json_token") != _cur_json_upload_token:
+                        st.session_state["_agr_last_uploaded_json_token"] = _cur_json_upload_token
+                        play_warning_sound(force=True)
+                    parsed_recs, parsed_projs, parse_err = parse_wo_backup_json_with_projects(
+                        restored_file.getvalue()
+                    )
+                    if parse_err:
+                        st.error(f"⚠️ {parse_err}")
+                    else:
+                        _safe_fname = html.escape(str(restored_file.name or "backup.json"))
+                        st.markdown(
+                            f'<div class="bk-upload-summary" dir="auto">'
+                            f'<span>📄 Ready to import: <strong>{_safe_fname}</strong></span>'
+                            f'<span>📦 {len(parsed_recs)} Work Order(s) • 🏗️ {len(parsed_projs)} Project(s)</span>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+                        rc1, rc2 = st.columns(2, gap="small", vertical_alignment="center")
+                        with rc1:
+                            btn_merge_backup = st.button(
+                                "🔀 Merge Backup",
+                                key="agr_wo_mgr_restore_merge_btn",
+                                type="primary",
+                                help="Keep existing Work Orders & Projects. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
+                                **_BTN_STRETCH_KWARGS,
+                            )
+                        with rc2:
+                            btn_replace_backup = st.button(
+                                "♻️ Replace All",
+                                key="agr_wo_mgr_restore_replace_btn",
+                                help="Overwrite all currently saved Work Orders & Projects on this device with the uploaded JSON backup.",
+                                **_BTN_STRETCH_KWARGS,
+                            )
+
+                        if btn_merge_backup or btn_replace_backup:
+                            st.session_state["agr_wo_mgr_pending_import"] = {
+                                "mode": "replace" if btn_replace_backup else "merge",
+                                "parsed_recs": parsed_recs,
+                                "parsed_projs": parsed_projs,
+                                "file_name": str(restored_file.name or "backup.json"),
+                                "uploader_ver": restore_uploader_ver,
+                            }
+                            st.session_state["play_import_confirm_beep"] = True
+                            st.rerun()
+
     # Open Projects Manager modal, Delete Work Order warning modal (with whistle sound), or Work Order Preview modal
     if not _dialog_opened_this_run:
         if st.session_state.get("agr_projects_mgr_open", False):
@@ -7955,6 +8261,32 @@ def render_agreement_wo_section() -> None:
         elif st.session_state.get("show_wo_names_preview", False):
             _show_wo_names_preview_dialog()
             _dialog_opened_this_run = True
+
+    _scroll_target = str(st.session_state.pop("_agr_scroll_target", "") or "").strip()
+    if _scroll_target in ("wo_gen_form", "wo_mgr"):
+        _scroll_selector = (
+            ".st-key-wo_gen_form_hdr_row, .st-key-wo_combined_outer_frame"
+            if _scroll_target == "wo_gen_form"
+            else ".st-key-agr_hist_exp"
+        )
+        _scroll_nonce = time.time_ns()
+        render_html_iframe(
+            f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- scroll-{_scroll_target}-{_scroll_nonce} --><script>
+            (function() {{
+              try {{
+                var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+                var el = pDoc.querySelector({json.dumps(_scroll_selector)});
+                if (el && typeof el.scrollIntoView === 'function') {{
+                  setTimeout(function() {{
+                    try {{ el.scrollIntoView({{ behavior: 'smooth', block: 'start' }}); }} catch (e) {{}}
+                  }}, 120);
+                }}
+              }} catch (e) {{}}
+            }})();
+            </script></body></html>""",
+            height=1,
+            hidden=True,
+        )
 
     _render_toast_banner("screen")
 
