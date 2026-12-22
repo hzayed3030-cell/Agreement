@@ -507,6 +507,70 @@
         </div>
       </details>
     </div>
+
+    <!-- RULE_08 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_08: تصدير إكسيل ديناميكي (Dynamic Excel Export)</h2>
+          <p>
+            أي زر تصدير لملف Excel يكتب معادلات إكسيل ديناميكية مثل <code>=E2*F2</code> و<code>=SUM(G2:G10)</code>
+            (وليس أرقاماً ثابتة) للمجاميع والعمليات الحسابية، وعند اكتمال التصدير تُستدعى <code>RULE_01</code> تلقائياً.
+          </p>
+        </div>
+        <div class="rule-action">
+          <button class="btn" onclick="showSuccess('تم تصدير ملف الإكسل بمعادلات ديناميكية بنجاح')">تجربة RULE_08 (تصدير إكسيل)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULE_09 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_09: فصل أدوات المطور عن المستخدم النهائي (Developer Tools Isolation)</h2>
+          <p>
+            إخفاء أزرار GitHub (<code>Push</code>، <code>Pull</code>، <code>Explore GitHub</code>) والتحكم في الإصدارات وعرض <code>ui_rules.index</code> تماماً عن المستخدم النهائي،
+            وإظهارها فقط في وضع المطور المحلي (<code>IS_LOCAL_DEV</code>).
+          </p>
+        </div>
+        <div class="rule-action">
+          <button id="r09-toggle-btn" class="btn" onclick="toggleRule09()">تبديل الوضع: مستخدم نهائي</button>
+        </div>
+      </div>
+      <div id="r09-dev-bar" style="
+        display: none;
+        margin-top: 12px;
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: rgba(234, 88, 12, 0.16);
+        border: 1.5px solid rgba(251, 146, 60, 0.60);
+        color: #fed7aa;
+        font-size: 0.88rem;
+        font-weight: 800;
+      ">
+        🛠️ شريط أدوات المطور المحلي (IS_LOCAL_DEV = True): [⬆️ Push GitHub] • [🌐 Explore GitHub] • [⬇️ Pull GitHub] • [📘 ui_rules.index]
+      </div>
+    </div>
+
+    <!-- RULE_10 -->
+    <div class="rule-card">
+      <div class="rule-info">
+        <h2>RULE_10: توحيد القوائم المنسدلة للوحدات (Unified Units Dropdown)</h2>
+        <p>
+          خانة الوحدة في أي جدول بنود أو أعمال تكون قائمة منسدلة موحدة بدلاً من الكتابة اليدوية الحرة لمنع أخطاء الإملاء في الحسابات.
+        </p>
+        <label class="r04-label" for="r10-unit-select">تجربة RULE_10 (اختر وحدة القياس الموحدة)</label>
+        <select id="r10-unit-select" class="r04-select">
+          <option>متر مربع (m2)</option>
+          <option>متر مكعب (m3)</option>
+          <option>م.ط (L.M)</option>
+          <option>عدد (Num)</option>
+          <option>مقطوعية (Lot)</option>
+          <option>كجم (KG)</option>
+        </select>
+      </div>
+    </div>
   </div>
 
   <!-- RULE_01 Success Overlay -->
@@ -554,6 +618,7 @@
     var audioCtx = null;
     var successTimer = null;
     var r05Active = false;
+    var r09DevMode = false;
 
     function playNote(ctx, freq, startTime, duration, volume, wave) {
       var osc = ctx.createOscillator();
@@ -644,6 +709,19 @@
       } else {
         btn.className = 'btn btn-r05-red';
         status.textContent = 'الحالة الحالية: قبل التنفيذ (أحمر)';
+      }
+    }
+
+    function toggleRule09() {
+      r09DevMode = !r09DevMode;
+      var btn = document.getElementById('r09-toggle-btn');
+      var bar = document.getElementById('r09-dev-bar');
+      if (r09DevMode) {
+        btn.textContent = 'تبديل الوضع: مطور محلي (DEV)';
+        bar.style.display = 'block';
+      } else {
+        btn.textContent = 'تبديل الوضع: مستخدم نهائي';
+        bar.style.display = 'none';
       }
     }
   </script>

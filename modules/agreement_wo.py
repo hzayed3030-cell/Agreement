@@ -5998,7 +5998,75 @@ def render_agreement_wo_section() -> None:
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="section-center-wrap"><div class="section-center-title section-center-title-agr">📋 Agreement Items</div></div>',
+        """<div dir="rtl" style="
+            width: 100%;
+            box-sizing: border-box;
+            margin: 0 0 12px 0;
+            padding: 10px 18px;
+            border-radius: 12px;
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.94) 0%, rgba(30, 41, 59, 0.90) 100%);
+            border: 1.5px solid rgba(251, 191, 36, 0.50);
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        ">
+            <div style="
+                font-size: 0.92rem;
+                font-weight: 900;
+                color: #fbbf24;
+                margin-bottom: 8px;
+                text-align: center;
+            ">
+                🧭 خطوات إنشاء أمر شغل
+            </div>
+            <div style="
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: center;
+                gap: 10px;
+            ">
+                <span style="
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 6px 14px;
+                    border-radius: 9px;
+                    background: rgba(16, 185, 129, 0.16);
+                    border: 1px solid rgba(74, 222, 128, 0.50);
+                    color: #ecfdf5;
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                ">1- إضافة بنود من 📋 Agreement Items</span>
+                <span style="
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 6px 14px;
+                    border-radius: 9px;
+                    background: rgba(16, 185, 129, 0.16);
+                    border: 1px solid rgba(74, 222, 128, 0.50);
+                    color: #ecfdf5;
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                ">2- إضافة بنود من ➕ Cost Plus Items</span>
+                <span style="
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 6px 14px;
+                    border-radius: 9px;
+                    background: rgba(245, 158, 11, 0.18);
+                    border: 1px solid rgba(251, 191, 36, 0.55);
+                    color: #fef3c7;
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                ">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</span>
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="section-center-wrap"><div class="section-center-title section-center-title-agr">1- 📋 Agreement Items</div></div>',
         unsafe_allow_html=True,
     )
     with st.container(key="agr_items_panel"):
@@ -7027,7 +7095,7 @@ def render_agreement_wo_section() -> None:
     )
 
     st.markdown(
-        '<div class="section-center-wrap"><div class="section-center-title section-center-title-cp">➕ Cost Plus Items</div></div>',
+        '<div class="section-center-wrap"><div class="section-center-title section-center-title-cp">2- ➕ Cost Plus Items</div></div>',
         unsafe_allow_html=True,
     )
     with st.container(key="cost_plus_panel"):
@@ -7379,7 +7447,7 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_gemini_model"] = GEMINI_WO_MODELS[0]
 
     st.markdown(
-        '<div class="section-center-wrap"><div class="section-center-title section-center-title-wo">📦 Work Order Items Unified Agreement + Cost Plus</div></div>',
+        '<div class="section-center-wrap"><div class="section-center-title section-center-title-wo">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</div></div>',
         unsafe_allow_html=True,
     )
     with st.container(key="wo_combined_outer_frame"):

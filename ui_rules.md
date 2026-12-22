@@ -1,7 +1,7 @@
 # Shared UI/UX Rules (Apply to ALL Projects)
 
-> **قاعدة إلزامية للتزامن (Mandatory Index Sync Rule):**
-> أي إضافة أو تعديل أو حذف لأي قاعدة في هذا الملف (`ui_rules.md`) **يجب** أن يتبعه تحديث تلقائي وفوري لملف الفهرس المرافق [`ui_rules.index`](./ui_rules.index) ليبقى متطابقاً معه دائماً دون استثناء.
+> **قاعدة إلزامية للتزامن (Mandatory Index & Preview Sync Rule):**
+> أي إضافة أو تعديل أو حذف لأي قاعدة في هذا الملف (`ui_rules.md`) **يجب** أن يتبعه تحديث تلقائي وفوري لكلٍ من ملف الفهرس [`ui_rules.index`](./ui_rules.index) وصفحة المعاينة التفاعلية [`ui_rules_preview.html`](./ui_rules_preview.html) ليبقيا متطابقين معه دائماً دون استثناء.
 
 ---
 
@@ -146,3 +146,25 @@ Never ask the user which file contains the rule or ask them to rewrite the ID in
   - Border Radius: `12px`
   - Padding: `0.75rem 0.95rem 0.85rem 0.95rem`
   - Margin Top: `0.25rem`
+
+---
+
+## RULE_08: Dynamic Excel Export
+
+- **Trigger:** Any Excel export button (such as quantity survey tables, BOQs, or Work Orders).
+- **Behavior:** Must write dynamic Excel formulas (not hardcoded static numbers) for all totals, subtotals, and arithmetic calculations.
+- **Flow:** Upon completing the export, immediately trigger `RULE_01` (Success Message).
+
+---
+
+## RULE_09: Developer Tools Isolation (Local Dev Only)
+
+- **Trigger:** Any developer-facing controls (version control / GitHub sync buttons including `Push`, `Pull`, and `Explore GitHub`, or viewing `ui_rules.index`).
+- **Behavior:** Must be completely hidden from the end-user production interface and shown ONLY when running in local developer mode (`IS_LOCAL_DEV`).
+
+---
+
+## RULE_10: Unified Units Dropdown
+
+- **Trigger:** Any items or works table (such as Cost Plus or quantity survey / BOQ tables).
+- **UI:** The Unit field must be a unified dropdown (`st.selectbox`) with standardized options (`متر مربع`, `متر مكعب`, `م.ط`, `عدد`, `مقطوعية`, `كجم` / `m2`, `m3`, `L.M`, `Num`, `Lot`, `KG`) instead of free-text manual entry, to prevent spelling errors in calculations.
