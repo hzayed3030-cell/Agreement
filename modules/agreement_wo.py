@@ -44,6 +44,7 @@ from utils.excel_sync import (
     compute_file_md5,
     ensure_data_dir,
     export_wo_to_excel,
+    export_wo_to_pdf,
     is_uploaded_file_synced,
     load_upload_meta,
     resolve_column_roles,
@@ -7816,7 +7817,7 @@ def render_agreement_wo_section() -> None:
         **hist_exp_kwargs,
     ):
         if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
-            st.caption("💡 Click to manage your locally saved Work Orders (Edit, Download Excel, إغلاق, Delete).")
+            st.caption("💡 Click to manage your locally saved Work Orders (Edit, Download Excel, Download PDF, إغلاق, Delete).")
         else:
             # Local Storage Status Pill
             ls_ok = bool(st.session_state.get("agr_wo_ls_available", True))
@@ -7887,59 +7888,8 @@ def render_agreement_wo_section() -> None:
                     sel_no = str(sel_rec.get("wo_number") or "WorkOrder")
                     sel_df = pd.DataFrame(sel_rec.get("items", []))
                     sel_df = sel_df[[c for c in _WO_DISPLAY_COLS if c in sel_df.columns]] if not sel_df.empty else pd.DataFrame(columns=_WO_DISPLAY_COLS)
-                    sel_xlsx = export_wo_to_excel(sel_rec, sel_df)
-                    sel_safe_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", sel_no)
 
-                    act_c1, act_c2, act_c3, act_c4 = st.columns([1.0, 1.35, 0.95, 1.0])
-                    with act_c1:
-                        if st.button(
-                            "✏️ Edit",
-                            key=f"agr_wo_mgr_edit_{sel_id}",
-                            type="primary",
-                            help="Load this saved Work Order into Work Order Generation Form for editing",
-                            **_BTN_STRETCH_KWARGS,
-                        ):
-                            st.session_state["_agr_pending_wo_load"] = copy.deepcopy(sel_rec)
-                            st.session_state["wo_edit_mode"] = True
-                            st.session_state["editing_wo_original_key"] = sel_id
-                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
-                            st.session_state["agr_wo_mgr_preview_rec"] = None
-                            st.session_state["_agr_scroll_target"] = "wo_gen_form"
-                            st.rerun()
-                    with act_c2:
-                        if st.download_button(
-                            label="📥 Download Excel",
-                            data=sel_xlsx,
-                            file_name=f"{sel_safe_fn}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            key=f"agr_wo_mgr_dl_{sel_id}",
-                            **_BTN_STRETCH_KWARGS,
-                        ):
-                            show_success_banner(f"تم تصدير ملف الإكسل ({sel_safe_fn}.xlsx) بنجاح", scope="screen")
-                    with act_c3:
-                        if st.button(
-                            "✖️ إغلاق",
-                            key=f"agr_wo_mgr_close_{sel_id}",
-                            help="إغلاق المعاينة وإعادة القائمة إلى لم يتم اختيار Work Order",
-                            **_BTN_STRETCH_KWARGS,
-                        ):
-                            st.session_state["agr_wo_mgr_preview_rec"] = None
-                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
-                            st.session_state["opened_wo_key"] = None
-                            st.session_state["_agr_reset_wo_mgr_select"] = True
-                            st.rerun()
-                    with act_c4:
-                        if st.button(
-                            "🗑️ Delete",
-                            key=f"agr_wo_mgr_del_{sel_id}",
-                            **_BTN_STRETCH_KWARGS,
-                        ):
-                            st.session_state["agr_wo_mgr_pending_del_rec"] = sel_rec
-                            st.session_state["play_delete_wo_beep"] = True
-                            st.session_state["agr_wo_mgr_preview_rec"] = None
-                            st.rerun()
-
-                    # Display selected Work Order details directly below the dropdown & action buttons
+                    # Display selected Work Order details directly below the dropdown
                     sel_issue_dt = str(sel_rec.get("issue_date") or "—")
                     sel_site = str(sel_rec.get("project_site") or "—").strip() or "—"
                     sel_contractor = str(sel_rec.get("contractor") or "—").strip() or "—"
@@ -8035,6 +7985,70 @@ def render_agreement_wo_section() -> None:
                             '</table></div>'
                         )
                         st.markdown(_sel_tbl_html, unsafe_allow_html=True)
+
+                    # Action Buttons (placed below Selected Work Order Details)
+                    sel_xlsx = export_wo_to_excel(sel_rec, sel_df)
+                    sel_pdf = export_wo_to_pdf(sel_rec, sel_df)
+                    sel_safe_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", sel_no)
+
+                    act_c1, act_c2, act_c2b, act_c3, act_c4 = st.columns([0.95, 1.30, 1.25, 0.90, 0.95])
+                    with act_c1:
+                        if st.button(
+                            "✏️ Edit",
+                            key=f"agr_wo_mgr_edit_{sel_id}",
+                            type="primary",
+                            help="Load this saved Work Order into Work Order Generation Form for editing",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["_agr_pending_wo_load"] = copy.deepcopy(sel_rec)
+                            st.session_state["wo_edit_mode"] = True
+                            st.session_state["editing_wo_original_key"] = sel_id
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                            st.session_state["agr_wo_mgr_preview_rec"] = None
+                            st.session_state["_agr_scroll_target"] = "wo_gen_form"
+                            st.rerun()
+                    with act_c2:
+                        if st.download_button(
+                            label="📥 Download Excel",
+                            data=sel_xlsx,
+                            file_name=f"{sel_safe_fn}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key=f"agr_wo_mgr_dl_{sel_id}",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            show_success_banner(f"تم تصدير ملف الإكسل ({sel_safe_fn}.xlsx) بنجاح", scope="screen")
+                    with act_c2b:
+                        if st.download_button(
+                            label="📄 Download PDF",
+                            data=sel_pdf,
+                            file_name=f"{sel_safe_fn}.pdf",
+                            mime="application/pdf",
+                            key=f"agr_wo_mgr_dl_pdf_{sel_id}",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            show_success_banner(f"تم تصدير ملف الـ PDF ({sel_safe_fn}.pdf) بنجاح", scope="screen")
+                    with act_c3:
+                        if st.button(
+                            "✖️ إغلاق",
+                            key=f"agr_wo_mgr_close_{sel_id}",
+                            help="إغلاق المعاينة وإعادة القائمة إلى لم يتم اختيار Work Order",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["agr_wo_mgr_preview_rec"] = None
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                            st.session_state["opened_wo_key"] = None
+                            st.session_state["_agr_reset_wo_mgr_select"] = True
+                            st.rerun()
+                    with act_c4:
+                        if st.button(
+                            "🗑️ Delete",
+                            key=f"agr_wo_mgr_del_{sel_id}",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["agr_wo_mgr_pending_del_rec"] = sel_rec
+                            st.session_state["play_delete_wo_beep"] = True
+                            st.session_state["agr_wo_mgr_preview_rec"] = None
+                            st.rerun()
 
     # ── 7. Standalone Collapsible Section: Detailed Estimated Cost for Projects ──
     _dc_saved_projects_count = len(get_projects_list())

@@ -1262,3 +1262,485 @@ def export_wo_to_excel(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+_PDF_FONT_CACHE: Optional[Tuple[str, str]] = None
+
+
+def _register_wo_pdf_fonts() -> Tuple[str, str]:
+    """
+    Register a Unicode TTF font pair (Regular, Bold) with full Arabic + Latin
+    glyph coverage for ReportLab, cached across calls.
+    """
+    global _PDF_FONT_CACHE
+    if _PDF_FONT_CACHE is not None:
+        return _PDF_FONT_CACHE
+
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    candidates: List[Tuple[str, str, str, str]] = [
+        (
+            "WOArabicSans",
+            "WOArabicSans-Bold",
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+        ),
+        (
+            "WOArabicSans",
+            "WOArabicSans-Bold",
+            r"C:\Windows\Fonts\tahoma.ttf",
+            r"C:\Windows\Fonts\tahomabd.ttf",
+        ),
+        (
+            "WOArabicSans",
+            "WOArabicSans-Bold",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ),
+        (
+            "WOArabicSans",
+            "WOArabicSans-Bold",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        ),
+    ]
+
+    # Add matplotlib's bundled DejaVuSans as a reliable cross-platform fallback
+    try:
+        import matplotlib
+
+        mpl_ttf_dir = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
+        candidates.append(
+            (
+                "WOArabicSans",
+                "WOArabicSans-Bold",
+                os.path.join(mpl_ttf_dir, "DejaVuSans.ttf"),
+                os.path.join(mpl_ttf_dir, "DejaVuSans-Bold.ttf"),
+            )
+        )
+    except Exception:
+        pass
+
+    for reg_name, bold_name, reg_path, bold_path in candidates:
+        if os.path.isfile(reg_path):
+            try:
+                if reg_name not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+                if os.path.isfile(bold_path):
+                    if bold_name not in pdfmetrics.getRegisteredFontNames():
+                        pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+                    _PDF_FONT_CACHE = (reg_name, bold_name)
+                else:
+                    _PDF_FONT_CACHE = (reg_name, reg_name)
+                return _PDF_FONT_CACHE
+            except Exception:
+                continue
+
+    _PDF_FONT_CACHE = ("Helvetica", "Helvetica-Bold")
+    return _PDF_FONT_CACHE
+
+
+def _contains_arabic(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if (
+            0x0600 <= code <= 0x06FF
+            or 0x0750 <= code <= 0x077F
+            or 0x08A0 <= code <= 0x08FF
+            or 0xFB50 <= code <= 0xFDFF
+            or 0xFE70 <= code <= 0xFEFF
+        ):
+            return True
+    return False
+
+
+def _format_pdf_text(
+    text: str,
+    font_name: str,
+    font_size: float,
+    max_width: float,
+) -> str:
+    """
+    Prepare text for ReportLab Paragraph with proper Arabic ligature shaping,
+    bidirectional display ordering, and line-by-line wrapping so multi-line
+    Arabic/mixed sentences never invert their line order.
+    """
+    from xml.sax.saxutils import escape as _xml_escape
+    from reportlab.pdfbase import pdfmetrics
+
+    raw = str(text or "")
+    if not raw:
+        return ""
+
+    if not _contains_arabic(raw):
+        return _xml_escape(raw).replace("\n", "<br/>")
+
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+    except Exception:
+        return _xml_escape(raw).replace("\n", "<br/>")
+
+    safe_width = max(24.0, float(max_width))
+    visual_lines: List[str] = []
+
+    for logical_line in raw.splitlines() or [""]:
+        stripped = logical_line.strip()
+        if not stripped:
+            visual_lines.append("")
+            continue
+
+        words = stripped.split(" ")
+        cur_words: List[str] = []
+        for word in words:
+            trial = (" ".join(cur_words + [word])) if cur_words else word
+            trial_shaped = get_display(arabic_reshaper.reshape(trial))
+            if cur_words and pdfmetrics.stringWidth(trial_shaped, font_name, font_size) > safe_width:
+                line_shaped = get_display(arabic_reshaper.reshape(" ".join(cur_words)))
+                visual_lines.append(_xml_escape(line_shaped))
+                cur_words = [word]
+            else:
+                cur_words.append(word)
+        if cur_words:
+            line_shaped = get_display(arabic_reshaper.reshape(" ".join(cur_words)))
+            visual_lines.append(_xml_escape(line_shaped))
+
+    return "<br/>".join(visual_lines)
+
+
+def export_wo_to_pdf(
+    metadata: Dict[str, Any],
+    items_df: pd.DataFrame,
+) -> bytes:
+    """
+    Generate a professionally formatted Landscape A4 PDF Work Order matching
+    the structure, metadata, items table, Grand Total, and signature blocks
+    of export_wo_to_excel, with full Arabic + English Unicode support.
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        KeepTogether,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
+
+    reg_font, bold_font = _register_wo_pdf_fonts()
+
+    page_w, page_h = landscape(A4)
+    margin_x = 12 * mm
+    margin_top = 12 * mm
+    margin_bottom = 14 * mm
+    usable_w = page_w - 2 * margin_x
+
+    navy_bg = colors.HexColor("#0F172A")
+    sub_bg = colors.HexColor("#1E3A8A")
+    meta_lbl_bg = colors.HexColor("#E2E8F0")
+    meta_val_bg = colors.HexColor("#F8FAFC")
+    zebra_bg = colors.HexColor("#F1F5F9")
+    total_bg = colors.HexColor("#D1FAE5")
+    sig_bg = colors.HexColor("#F8FAFC")
+    border_clr = colors.HexColor("#94A3B8")
+    dark_text = colors.HexColor("#0F172A")
+    total_text = colors.HexColor("#065F46")
+    sig_text = colors.HexColor("#1E293B")
+
+    def _p(
+        text: str,
+        *,
+        font: str = reg_font,
+        size: float = 8.5,
+        color: Any = dark_text,
+        align: int = TA_LEFT,
+        col_w: float = 120.0,
+        leading: Optional[float] = None,
+    ) -> Paragraph:
+        style = ParagraphStyle(
+            name="wo_cell",
+            fontName=font,
+            fontSize=size,
+            leading=leading if leading is not None else (size * 1.35),
+            textColor=color,
+            alignment=align,
+            wordWrap="CJK" if _contains_arabic(str(text or "")) else "LTR",
+        )
+        formatted = _format_pdf_text(str(text or ""), font, size, col_w - 8.0)
+        return Paragraph(formatted, style)
+
+    # Column widths across usable_w (8 columns matching Excel)
+    # [#, Item Code, Description, Unit, Rate Type, W.O Qty, Unit Price, Total Price]
+    col_ratios = [0.04, 0.11, 0.36, 0.07, 0.11, 0.09, 0.10, 0.12]
+    col_widths = [usable_w * r for r in col_ratios]
+
+    story: List[Any] = []
+
+    # 1. Title Banner
+    title_tbl = Table(
+        [[_p(
+            "Petromaint Agreement and Work Orders {CSA}",
+            font=bold_font,
+            size=13,
+            color=colors.white,
+            align=TA_CENTER,
+            col_w=usable_w,
+        )]],
+        colWidths=[usable_w],
+    )
+    title_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), navy_bg),
+                ("TOPPADDING", (0, 0), (-1, -1), 8),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    story.append(title_tbl)
+    story.append(Spacer(1, 5 * mm))
+
+    # 2. Metadata Block
+    wo_no_str = _sanitize_excel_text(metadata.get("wo_number", "")) or "—"
+    issue_dt_str = _sanitize_excel_text(metadata.get("issue_date", "")) or "—"
+    site_str = _sanitize_excel_text(metadata.get("project_site", "")) or "—"
+    dur_str = _sanitize_excel_text(metadata.get("duration", "")) or "—"
+    contractor_str = _sanitize_excel_text(metadata.get("contractor", "")) or "—"
+    items_cnt_str = str(len(items_df))
+    wdesc_str = _sanitize_excel_text(metadata.get("work_description", "")) or "—"
+    notes_str = _sanitize_excel_text(metadata.get("notes", "")) or "—"
+
+    meta_col_w = [usable_w * 0.21, usable_w * 0.36, usable_w * 0.21, usable_w * 0.22]
+    full_val_w = meta_col_w[1] + meta_col_w[2] + meta_col_w[3]
+
+    def _val_align(s: str) -> int:
+        return TA_RIGHT if _contains_arabic(s) else TA_LEFT
+
+    meta_rows = [
+        [
+            _p("رقم أمر الشغل (W.O No.):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(wo_no_str, font=bold_font, size=8.5, align=_val_align(wo_no_str), col_w=meta_col_w[1]),
+            _p("تاريخ الإصدار (Issue Date):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p(issue_dt_str, font=reg_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p("المشروع / الموقع (Project / Site):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(site_str, font=reg_font, size=8.5, align=_val_align(site_str), col_w=meta_col_w[1]),
+            _p("مدة التنفيذ (Duration):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p(dur_str, font=reg_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p("اسم الشركة / المقاول (Contractor):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(contractor_str, font=reg_font, size=8.5, align=_val_align(contractor_str), col_w=meta_col_w[1]),
+            _p("عدد البنود (Items Count):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p(items_cnt_str, font=bold_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p("وصف الأعمال (Work Description):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(wdesc_str, font=reg_font, size=8.5, align=_val_align(wdesc_str), col_w=full_val_w),
+            "",
+            "",
+        ],
+        [
+            _p("ملاحظات (Notes):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(notes_str, font=reg_font, size=8.5, align=_val_align(notes_str), col_w=full_val_w),
+            "",
+            "",
+        ],
+    ]
+
+    meta_tbl = Table(meta_rows, colWidths=meta_col_w)
+    meta_tbl.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.6, border_clr),
+                ("BACKGROUND", (0, 0), (0, -1), meta_lbl_bg),
+                ("BACKGROUND", (2, 0), (2, 2), meta_lbl_bg),
+                ("BACKGROUND", (1, 0), (1, -1), meta_val_bg),
+                ("BACKGROUND", (3, 0), (3, 2), meta_val_bg),
+                ("SPAN", (1, 3), (3, 3)),
+                ("SPAN", (1, 4), (3, 4)),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(meta_tbl)
+    story.append(Spacer(1, 5 * mm))
+
+    # 3. Items Table
+    headers = [
+        "م",
+        "رقم البند\n(Item Code)",
+        "توصيف البند\n(Description)",
+        "الوحدة\n(Unit)",
+        "نوع السعر\n(Rate Type)",
+        "الكمية المطلوبة\n(W.O Qty)",
+        "سعر الوحدة\n(Unit Price)",
+        "الإجمالي\n(Total Price)",
+    ]
+    tbl_data: List[List[Any]] = [
+        [
+            _p(h, font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_widths[i])
+            for i, h in enumerate(headers)
+        ]
+    ]
+
+    grand_total = 0.0
+    for seq_idx, (_, r) in enumerate(items_df.iterrows(), start=1):
+        qty = round(clean_float(r.get("W.O Qty", 0.0)), 2)
+        u_price = round(clean_float(r.get("Unit_Price", 0.0)), 2)
+        tot = round(qty * u_price, 2)
+        grand_total += tot
+
+        ic_str = _sanitize_excel_text(clean_cell_str(r.get("Item_Code", ""))) or "—"
+        desc_str = _sanitize_excel_text(clean_cell_str(r.get("Description", ""))) or "—"
+        unit_str = _sanitize_excel_text(clean_cell_str(r.get("Unit", ""))) or "—"
+        rt_str = _sanitize_excel_text(clean_cell_str(r.get("Rate_Type", ""))) or "—"
+
+        tbl_data.append(
+            [
+                _p(str(seq_idx), font=reg_font, size=8.0, align=TA_CENTER, col_w=col_widths[0]),
+                _p(ic_str, font=bold_font, size=8.0, align=TA_CENTER, col_w=col_widths[1]),
+                _p(desc_str, font=reg_font, size=8.0, align=_val_align(desc_str), col_w=col_widths[2]),
+                _p(unit_str, font=reg_font, size=8.0, align=TA_CENTER, col_w=col_widths[3]),
+                _p(rt_str, font=reg_font, size=8.0, align=TA_CENTER, col_w=col_widths[4]),
+                _p(f"{qty:,.2f}", font=reg_font, size=8.0, align=TA_CENTER, col_w=col_widths[5]),
+                _p(f"{u_price:,.2f}", font=reg_font, size=8.0, align=TA_CENTER, col_w=col_widths[6]),
+                _p(f"{tot:,.2f}", font=bold_font, size=8.0, align=TA_CENTER, col_w=col_widths[7]),
+            ]
+        )
+
+    # Grand Total Row
+    total_row_idx = len(tbl_data)
+    tbl_data.append(
+        [
+            _p(
+                "الإجمالي العام لقيمة أمر الشغل (Grand Total Cost — EGP)",
+                font=bold_font,
+                size=9.0,
+                color=total_text,
+                align=TA_CENTER,
+                col_w=sum(col_widths[:7]),
+            ),
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            _p(
+                f"{grand_total:,.2f}",
+                font=bold_font,
+                size=9.5,
+                color=total_text,
+                align=TA_CENTER,
+                col_w=col_widths[7],
+            ),
+        ]
+    )
+
+    items_tbl = Table(tbl_data, colWidths=col_widths, repeatRows=1)
+    tbl_style_cmds: List[Any] = [
+        ("GRID", (0, 0), (-1, -1), 0.5, border_clr),
+        ("BACKGROUND", (0, 0), (-1, 0), sub_bg),
+        ("LINEBELOW", (0, 0), (-1, 0), 1.2, sub_bg),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, 0), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("TOPPADDING", (0, 1), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        # Grand Total row styling
+        ("SPAN", (0, total_row_idx), (6, total_row_idx)),
+        ("BACKGROUND", (0, total_row_idx), (-1, total_row_idx), total_bg),
+        ("LINEABOVE", (0, total_row_idx), (-1, total_row_idx), 1.2, sub_bg),
+        ("LINEBELOW", (0, total_row_idx), (-1, total_row_idx), 1.5, total_text),
+        ("TOPPADDING", (0, total_row_idx), (-1, total_row_idx), 6),
+        ("BOTTOMPADDING", (0, total_row_idx), (-1, total_row_idx), 6),
+    ]
+    for r_idx in range(1, total_row_idx):
+        if r_idx % 2 == 0:
+            tbl_style_cmds.append(("BACKGROUND", (0, r_idx), (-1, r_idx), zebra_bg))
+
+    items_tbl.setStyle(TableStyle(tbl_style_cmds))
+    story.append(items_tbl)
+    story.append(Spacer(1, 8 * mm))
+
+    # 4. Signature Blocks (kept together so they don't split across pages)
+    sig_col_w = [usable_w / 3.0] * 3
+    sig_titles = [
+        "المهندس المختص\n(Site / QS Engineer)",
+        "مدير المشروع\n(Project Manager)",
+        "المقاول / الشركة المنفذة\n(Contractor Approval)",
+    ]
+    sig_tbl = Table(
+        [
+            [
+                _p(t, font=bold_font, size=8.5, color=sig_text, align=TA_CENTER, col_w=sig_col_w[i])
+                for i, t in enumerate(sig_titles)
+            ],
+            [
+                _p(
+                    "الاسم / التوقيع: ___________________",
+                    font=reg_font,
+                    size=8.5,
+                    color=dark_text,
+                    align=TA_CENTER,
+                    col_w=sig_col_w[i],
+                )
+                for i in range(3)
+            ],
+        ],
+        colWidths=sig_col_w,
+        rowHeights=[None, 28],
+    )
+    sig_tbl.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.6, border_clr),
+                ("BACKGROUND", (0, 0), (-1, 0), meta_lbl_bg),
+                ("BACKGROUND", (0, 1), (-1, 1), sig_bg),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(KeepTogether([sig_tbl]))
+
+    def _draw_footer(canvas_obj: Any, doc_obj: Any) -> None:
+        canvas_obj.saveState()
+        canvas_obj.setFont(reg_font, 7.5)
+        canvas_obj.setFillColor(colors.HexColor("#64748B"))
+        footer_left = f"Work Order: {wo_no_str}"
+        footer_right = f"Page {doc_obj.page}"
+        canvas_obj.drawString(margin_x, 7 * mm, footer_left)
+        canvas_obj.drawRightString(page_w - margin_x, 7 * mm, footer_right)
+        canvas_obj.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=margin_x,
+        rightMargin=margin_x,
+        topMargin=margin_top,
+        bottomMargin=margin_bottom,
+        title=f"Work Order - {wo_no_str}",
+        author="Petromaint Agreement and Work Orders {CSA}",
+    )
+    doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
+    return buf.getvalue()

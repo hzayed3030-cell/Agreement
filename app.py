@@ -185,7 +185,9 @@ def _inject_global_styles() -> None:
             font-family: Consolas, monospace;
             font-size: 0.76rem;
         }
+        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@1,600;1,700&display=swap');
         .agr-app-header {
+            position: relative;
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(234, 88, 12, 0.22) 100%);
             border: 1.5px solid rgba(251, 146, 60, 0.55);
             border-radius: 12px;
@@ -195,6 +197,31 @@ def _inject_global_styles() -> None:
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
             direction: ltr;
             text-align: center;
+        }
+        .agr-app-header .agr-designer-sig {
+            position: absolute;
+            top: 12px;
+            right: 18px;
+            font-family: 'Playfair Display', 'Segoe Script', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+            font-style: italic;
+            font-weight: 700;
+            font-size: 0.98rem;
+            letter-spacing: 0.03em;
+            color: #fde68a;
+            background: rgba(15, 23, 42, 0.58);
+            border: 1px solid rgba(251, 191, 36, 0.45);
+            border-radius: 999px;
+            padding: 4px 14px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(254, 243, 199, 0.22);
+            text-shadow: 0 1px 10px rgba(251, 191, 36, 0.32);
+            white-space: nowrap;
+        }
+        @media (max-width: 1120px) {
+            .agr-app-header .agr-designer-sig {
+                position: static;
+                display: inline-block;
+                margin-top: 8px;
+            }
         }
         .agr-app-header h1 {
             margin: 0;
@@ -895,6 +922,7 @@ def main() -> None:
     st.markdown(
         """
         <div class="agr-app-header">
+            <span class="agr-designer-sig">Designer / Eng. Hesham Zayed.</span>
             <h1>📋 Petromaint Agreement and Work Orders {CSA}</h1>
             <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; Local W.O Manager</p>
         </div>
