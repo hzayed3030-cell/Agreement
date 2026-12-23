@@ -329,6 +329,101 @@ def _process_agr_cart_sync() -> None:
                 st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
             return
 
+        if action == "update_woi_qty_draft":
+            edits_in = payload.get("edits")
+            snap_rows = st.session_state.get("wo_items_snapshot") or []
+            if isinstance(edits_in, dict) and isinstance(snap_rows, list):
+                new_draft: List[Dict[str, Any]] = []
+                for s_row in snap_rows:
+                    d_copy = copy.deepcopy(s_row)
+                    rid = str(d_copy.get("_row_id", ""))
+                    if rid in edits_in and edits_in[rid] is not None:
+                        d_qty = round(max(0.0, clean_float(edits_in[rid], d_copy.get("Quantity", 0.0))), 2)
+                    else:
+                        d_qty = round(clean_float(d_copy.get("Quantity", 0.0), 0.0), 2)
+                    u_price = round(clean_float(d_copy.get("Unit Price", 0.0), 0.0), 2)
+                    d_copy["Quantity"] = d_qty
+                    d_copy["Total Price"] = round(d_qty * u_price, 2)
+                    new_draft.append(d_copy)
+                st.session_state["wo_items_draft"] = new_draft
+                has_edits, _ = _detect_pending_qty_edits(snap_rows, new_draft)
+                st.session_state["has_pending_qty_edits"] = has_edits
+                st.session_state["show_woi_qty_confirm_popup"] = bool(has_edits)
+                st.session_state["play_woi_qty_confirm_beep"] = bool(has_edits)
+            return
+
+        if action == "commit_woi_qty_edits":
+            edits_in = payload.get("edits")
+            snap_rows = st.session_state.get("wo_items_snapshot") or []
+            if isinstance(snap_rows, list) and snap_rows:
+                draft_to_commit: List[Dict[str, Any]] = []
+                for s_row in snap_rows:
+                    d_copy = copy.deepcopy(s_row)
+                    rid = str(d_copy.get("_row_id", ""))
+                    if isinstance(edits_in, dict) and rid in edits_in and edits_in[rid] is not None:
+                        d_qty = round(max(0.0, clean_float(edits_in[rid], d_copy.get("Quantity", 0.0))), 2)
+                    else:
+                        d_qty = round(clean_float(d_copy.get("Quantity", 0.0), 0.0), 2)
+                    u_price = round(clean_float(d_copy.get("Unit Price", 0.0), 0.0), 2)
+                    d_copy["Quantity"] = d_qty
+                    d_copy["Total Price"] = round(d_qty * u_price, 2)
+                    draft_to_commit.append(d_copy)
+                changed_cnt = _commit_wo_items_draft_quantities(draft_to_commit)
+                if changed_cnt > 0:
+                    show_success_banner("تم حفظ تعديلات الكميات في بنود أمر العمل بنجاح", scope="screen")
+            return
+
+        if action == "cancel_woi_qty_edits":
+            _cancel_wo_items_draft_quantities()
+            return
+
+        if action == "update_mgr_qty_draft":
+            edits_in = payload.get("edits")
+            snap_items = st.session_state.get("manager_qty_snapshot") or []
+            if isinstance(edits_in, dict) and isinstance(snap_items, list):
+                new_draft: List[Dict[str, Any]] = []
+                for idx_m, s_it in enumerate(snap_items):
+                    d_it = copy.deepcopy(s_it)
+                    k_str = str(idx_m)
+                    if k_str in edits_in and edits_in[k_str] is not None:
+                        d_q = round(max(0.0, clean_float(edits_in[k_str], d_it.get("W.O Qty", 0.0))), 2)
+                    else:
+                        d_q = round(clean_float(d_it.get("W.O Qty", 0.0), 0.0), 2)
+                    u_p = round(clean_float(d_it.get("Unit_Price", 0.0), 0.0), 2)
+                    d_it["W.O Qty"] = d_q
+                    d_it["Total_Price"] = round(d_q * u_p, 2)
+                    new_draft.append(d_it)
+                st.session_state["manager_qty_draft"] = new_draft
+            return
+
+        if action == "open_mgr_qty_confirm_popup":
+            edits_in = payload.get("edits")
+            snap_items = st.session_state.get("manager_qty_snapshot") or []
+            if isinstance(snap_items, list) and snap_items:
+                new_draft: List[Dict[str, Any]] = []
+                for idx_m, s_it in enumerate(snap_items):
+                    d_it = copy.deepcopy(s_it)
+                    k_str = str(idx_m)
+                    if isinstance(edits_in, dict) and k_str in edits_in and edits_in[k_str] is not None:
+                        d_q = round(max(0.0, clean_float(edits_in[k_str], d_it.get("W.O Qty", 0.0))), 2)
+                    else:
+                        d_q = round(clean_float(d_it.get("W.O Qty", 0.0), 0.0), 2)
+                    u_p = round(clean_float(d_it.get("Unit_Price", 0.0), 0.0), 2)
+                    d_it["W.O Qty"] = d_q
+                    d_it["Total_Price"] = round(d_q * u_p, 2)
+                    new_draft.append(d_it)
+                st.session_state["manager_qty_draft"] = new_draft
+                has_ed, _ = _detect_manager_qty_edits(snap_items, new_draft)
+                if has_ed:
+                    st.session_state["show_mgr_qty_confirm_popup"] = True
+                    st.session_state["play_mgr_qty_confirm_beep"] = True
+                    st.session_state["_agr_pin_wo_mgr_scroll"] = True
+            return
+
+        if action == "exit_mgr_qty_edit":
+            _exit_manager_qty_edit_mode()
+            return
+
         # Merge any in-progress draft inputs from other rows so user entries persist across reruns
         drafts_in = payload.get("drafts")
         if isinstance(drafts_in, dict):
@@ -1209,6 +1304,7 @@ def _build_agreement_resizable_table_html(
     draft: Optional[Dict[str, Dict[str, Any]]] = None,
     cart_ver: int = 0,
     selected_section: str = "Show all",
+    preview_only: bool = False,
 ) -> str:
     """
     Build an LTR, English-only, non-sortable HTML table inside iframe with:
@@ -1401,22 +1497,24 @@ def _build_agreement_resizable_table_html(
                     p_col_name = spec["price_col"]
                     p_col_esc = html.escape(p_col_name, quote=True)
                     p_val_num = round(clean_float(r[p_col_name], 0.0), 2) if p_col_name in r else 0.0
-                    chk_attr = " checked" if (cur_sel_pcol == p_col_name) else ""
+                    chk_attr = "" if preview_only else (" checked" if (cur_sel_pcol == p_col_name) else "")
+                    dis_attr = ' disabled style="opacity:0.42; pointer-events:none; cursor:not-allowed;"' if preview_only else ""
                     div_cls = " price-group-divider-r" if ((col_i + 1 < n_cols) and col_specs[col_i + 1]["kind"] in ("price", "est_cost")) else ""
                     tds.append(
                         f'<td class="agr-td cell-sel-ml{div_cls}">'
                         f'<div class="cell-center-wrap">'
-                        f'<input type="checkbox" class="agr-price-chk" data-rk="{rk_esc}" data-pcol="{p_col_esc}" data-price="{p_val_num:.2f}"{chk_attr} />'
+                        f'<input type="checkbox" class="agr-price-chk" data-rk="{rk_esc}" data-pcol="{p_col_esc}" data-price="{p_val_num:.2f}"{chk_attr}{dis_attr} />'
                         f'</div>'
                         f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
                         f'</td>'
                     )
                 elif k == "qty":
                     div_cls = " price-group-divider-r" if ((col_i + 1 < n_cols) and col_specs[col_i + 1]["kind"] in ("price", "est_cost")) else ""
+                    dis_q_attr = ' disabled readonly style="opacity:0.48; pointer-events:none; cursor:not-allowed;"' if preview_only else ""
                     tds.append(
                         f'<td class="agr-td cell-qty{div_cls}">'
                         f'<div class="cell-center-wrap">'
-                        f'<input type="number" class="agr-qty-input" min="0" step="1" value="{qty_str}" data-rk="{rk_esc}" />'
+                        f'<input type="number" class="agr-qty-input" min="0" step="1" value="{"0" if preview_only else qty_str}" data-rk="{rk_esc}"{dis_q_attr} />'
                         f'</div>'
                         f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
                         f'</td>'
@@ -1424,28 +1522,40 @@ def _build_agreement_resizable_table_html(
                 elif k == "est_cost":
                     tds.append(
                         f'<td class="agr-td cell-est-cost">'
-                        f'<div class="cell-center-wrap"><span class="agr-est-val" data-rk="{rk_esc}">{est_cost_str}</span></div>'
+                        f'<div class="cell-center-wrap"><span class="agr-est-val" data-rk="{rk_esc}">{"—" if preview_only else est_cost_str}</span></div>'
                         f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
                         f'</td>'
                     )
                 elif k == "add_action":
-                    btn_state_cls = "agr-add-btn-added" if in_cart else "agr-add-btn-pending"
-                    btn_title = (
-                        "Added to Work Order Items (change rate/quantity and click again to update)"
-                        if in_cart
-                        else "Add item to Work Order Items (requires Rate Selection and Quantity > 0)"
-                    )
-                    tds.append(
-                        f'<td class="agr-td cell-add-action">'
-                        f'<div class="cell-center-wrap">'
-                        f'<button type="button" class="agr-add-btn {btn_state_cls}" '
-                        f'data-rk="{rk_esc}" data-added="{"1" if in_cart else "0"}" '
-                        f'data-added-pcol="{added_pcol_esc}" data-added-qty="{added_qty_str}" '
-                        f'title="{html.escape(btn_title, quote=True)}" aria-label="إضافة">✓</button>'
-                        f'</div>'
-                        f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
-                        f'</td>'
-                    )
+                    if preview_only:
+                        tds.append(
+                            f'<td class="agr-td cell-add-action">'
+                            f'<div class="cell-center-wrap">'
+                            f'<button type="button" class="agr-add-btn agr-add-btn-pending" disabled '
+                            f'style="opacity:0.38; pointer-events:none; cursor:not-allowed;" '
+                            f'title="Preview mode only — selection disabled" aria-label="إضافة">✓</button>'
+                            f'</div>'
+                            f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
+                            f'</td>'
+                        )
+                    else:
+                        btn_state_cls = "agr-add-btn-added" if in_cart else "agr-add-btn-pending"
+                        btn_title = (
+                            "Added to Work Order Items (change rate/quantity and click again to update)"
+                            if in_cart
+                            else "Add item to Work Order Items (requires Rate Selection and Quantity > 0)"
+                        )
+                        tds.append(
+                            f'<td class="agr-td cell-add-action">'
+                            f'<div class="cell-center-wrap">'
+                            f'<button type="button" class="agr-add-btn {btn_state_cls}" '
+                            f'data-rk="{rk_esc}" data-added="{"1" if in_cart else "0"}" '
+                            f'data-added-pcol="{added_pcol_esc}" data-added-qty="{added_qty_str}" '
+                            f'title="{html.escape(btn_title, quote=True)}" aria-label="إضافة">✓</button>'
+                            f'</div>'
+                            f'<div class="row-resizer" data-row="{row_idx}" title="Drag with mouse to resize row height"></div>'
+                            f'</td>'
+                        )
                 else:
                     tds.append(
                         f'<td class="agr-td cell-unit">'
@@ -2742,12 +2852,15 @@ def _build_agreement_resizable_table_html(
     try {{
       if (!window.parent || !window.parent.document) return;
       const pDoc = window.parent.document;
-      const sInp = (
-        pDoc.querySelector('.st-key-agr_search_query input')
-        || pDoc.querySelector('input[aria-label="🔎 Search (Item, Description, Unit...) and create W.O"]')
-        || pDoc.querySelector('input[aria-label*="Search (Item"]')
-        || pDoc.querySelector('input[placeholder*="C.009"]')
-      );
+      const IS_PREVIEW_ONLY = {"true" if preview_only else "false"};
+      const sInp = IS_PREVIEW_ONLY
+        ? pDoc.querySelector('.st-key-agr_prev_search_query input')
+        : (
+          pDoc.querySelector('.st-key-agr_search_query input')
+          || pDoc.querySelector('input[aria-label="🔎 Search (Item, Description, Unit...) and create W.O"]')
+          || pDoc.querySelector('input[aria-label*="Search (Item"]')
+          || pDoc.querySelector('input[placeholder*="C.009"]')
+        );
       if (!sInp) return;
       // Prevent browser autofill history (such as W.O names) from popping up in Agreement Search box
       if (!window.parent._agrSearchNameNonce) {{
@@ -2845,15 +2958,22 @@ def _build_agreement_resizable_table_html(
 def _build_work_order_items_table_html(
     cart: Dict[str, Dict[str, Any]],
     cost_plus_items: Optional[List[Dict[str, Any]]] = None,
+    draft_qty_map: Optional[Dict[str, float]] = None,
+    editor_ver: int = 0,
+    allow_qty_edit: bool = True,
 ) -> str:
     """
     Build the unified 'Work Order Items' table rendered below both 'Agreement Items Table'
     and 'Cost Plus Items'. Combines validated Agreement items and active Cost Plus items
-    with clear Source badges, subtotals, combined Grand Total, and synchronized Remove/Clear actions.
+    with original RULE_06 colors/headers, no sorting/reordering, direct inline Quantity editing
+    (strictly gated to Stage 1 'create' mode via `allow_qty_edit`), live Total (EGP) recalculation,
+    and synced draft/snapshot state.
     """
     rows_html: List[str] = []
     agr_subtotal = 0.0
     cp_subtotal = 0.0
+    pending_modified_count = 0
+    draft_map = draft_qty_map if (allow_qty_edit and isinstance(draft_qty_map, dict)) else {}
 
     valid_agr_entries = [
         (rk, it) for rk, it in cart.items()
@@ -2885,6 +3005,8 @@ def _build_work_order_items_table_html(
             )
             for rk, it in valid_agr_entries:
                 seq_idx += 1
+                row_id = f"agr::{rk}"
+                row_id_esc = html.escape(row_id, quote=True)
                 rk_esc = html.escape(str(rk), quote=True)
                 code_val = html.escape(clean_cell_str(it.get("Item_Code", "")) or "—")
                 desc_val = html.escape(clean_cell_str(it.get("Description", "")))
@@ -2895,20 +3017,33 @@ def _build_work_order_items_table_html(
                 badge_cls = "woi-rate-badge woi-rate-manpower" if is_manpower else "woi-rate-badge woi-rate-supply"
 
                 u_price = round(clean_float(it.get("Unit_Price", 0.0), 0.0), 2)
-                qty = round(clean_float(it.get("qty", 0.0), 0.0), 2)
-                tot = round(qty * u_price, 2)
+                orig_qty = round(clean_float(it.get("qty", 0.0), 0.0), 2)
+                eff_qty = round(max(0.0, clean_float(draft_map.get(row_id, orig_qty), orig_qty)), 2)
+                is_mod = abs(eff_qty - orig_qty) >= 0.005
+                if is_mod:
+                    pending_modified_count += 1
+                tot = round(eff_qty * u_price, 2)
                 agr_subtotal += tot
 
                 zebra_cls = "woi-even-row" if (seq_idx % 2 == 1) else "woi-odd-row"
+                mod_cls = " woi-qty-modified" if is_mod else ""
+                qty_cell_inner = (
+                    f'<input type="number" class="woi-qty-input{mod_cls}" value="{eff_qty:.2f}" '
+                    f'data-orig-qty="{orig_qty:.2f}" data-unit-price="{u_price:.2f}" '
+                    f'data-source="agreement" data-row-id="{row_id_esc}" min="0" step="0.01" '
+                    f'aria-label="Quantity for {code_val}" title="Edit Quantity directly" />'
+                    if allow_qty_edit
+                    else f'{orig_qty:,.2f}'
+                )
                 rows_html.append(
-                    f'<tr class="woi-row {zebra_cls}" data-source="agreement" data-rk="{rk_esc}">'
+                    f'<tr class="woi-row {zebra_cls}" data-source="agreement" data-rk="{rk_esc}" data-row-id="{row_id_esc}">'
                     f'<td class="woi-td woi-td-idx">{seq_idx}</td>'
                     f'<td class="woi-td woi-td-code">{code_val}</td>'
                     f'<td class="woi-td woi-td-desc"><div class="woi-desc-wrap" dir="auto">{desc_val}</div></td>'
                     f'<td class="woi-td woi-td-unit">{unit_val}</td>'
                     f'<td class="woi-td woi-td-rate-type"><span class="{badge_cls}">{rate_type_esc}</span></td>'
                     f'<td class="woi-td woi-td-price">{u_price:,.2f}</td>'
-                    f'<td class="woi-td woi-td-qty">{qty:,.2f}</td>'
+                    f'<td class="woi-td woi-td-qty">{qty_cell_inner}</td>'
                     f'<td class="woi-td woi-td-total">{tot:,.2f}</td>'
                     f'<td class="woi-td woi-td-rm">'
                     f'<button type="button" class="woi-rm-btn" data-source="agreement" data-rk="{rk_esc}" '
@@ -2934,26 +3069,41 @@ def _build_work_order_items_table_html(
             for cp in active_cp_entries:
                 seq_idx += 1
                 cp_idx = int(cp.get("index") or 0)
+                row_id = f"cp::{cp_idx}"
+                row_id_esc = html.escape(row_id, quote=True)
                 code_val = html.escape(f"CP-{cp_idx}" if cp_idx > 0 else "Cost Plus")
                 desc_raw = clean_cell_str(cp.get("Description", "")) or f"Cost Plus Item #{cp_idx}"
                 desc_val = html.escape(desc_raw)
                 unit_val = html.escape(clean_cell_str(cp.get("Unit", "")) or "—")
 
                 u_price = round(clean_float(cp.get("Unit_Cost", 0.0), 0.0), 2)
-                qty = round(clean_float(cp.get("Quantity", 0.0), 0.0), 2)
-                tot = round(qty * u_price, 2)
+                orig_qty = round(clean_float(cp.get("Quantity", 0.0), 0.0), 2)
+                eff_qty = round(max(0.0, clean_float(draft_map.get(row_id, orig_qty), orig_qty)), 2)
+                is_mod = abs(eff_qty - orig_qty) >= 0.005
+                if is_mod:
+                    pending_modified_count += 1
+                tot = round(eff_qty * u_price, 2)
                 cp_subtotal += tot
 
                 zebra_cls = "woi-even-row" if (seq_idx % 2 == 1) else "woi-odd-row"
+                mod_cls = " woi-qty-modified" if is_mod else ""
+                cp_qty_cell_inner = (
+                    f'<input type="number" class="woi-qty-input{mod_cls}" value="{eff_qty:.2f}" '
+                    f'data-orig-qty="{orig_qty:.2f}" data-unit-price="{u_price:.2f}" '
+                    f'data-source="cost_plus" data-row-id="{row_id_esc}" min="0" step="0.01" '
+                    f'aria-label="Quantity for {code_val}" title="Edit Quantity directly" />'
+                    if allow_qty_edit
+                    else f'{orig_qty:,.2f}'
+                )
                 rows_html.append(
-                    f'<tr class="woi-row woi-row-costplus {zebra_cls}" data-source="cost_plus" data-cp-idx="{cp_idx}">'
+                    f'<tr class="woi-row woi-row-costplus {zebra_cls}" data-source="cost_plus" data-cp-idx="{cp_idx}" data-row-id="{row_id_esc}">'
                     f'<td class="woi-td woi-td-idx">{seq_idx}</td>'
                     f'<td class="woi-td woi-td-code woi-td-code-cp">{code_val}</td>'
                     f'<td class="woi-td woi-td-desc"><div class="woi-desc-wrap" dir="auto">{desc_val}</div></td>'
                     f'<td class="woi-td woi-td-unit">{unit_val}</td>'
                     f'<td class="woi-td woi-td-rate-type"><span class="woi-rate-badge woi-rate-costplus">Cost Plus</span></td>'
                     f'<td class="woi-td woi-td-price">{u_price:,.2f}</td>'
-                    f'<td class="woi-td woi-td-qty">{qty:,.2f}</td>'
+                    f'<td class="woi-td woi-td-qty">{cp_qty_cell_inner}</td>'
                     f'<td class="woi-td woi-td-total">{tot:,.2f}</td>'
                     f'<td class="woi-td woi-td-rm">'
                     f'<button type="button" class="woi-rm-btn" data-source="cost_plus" data-cp-idx="{cp_idx}" '
@@ -2973,12 +3123,12 @@ def _build_work_order_items_table_html(
             sub_rows = (
                 '<tr class="woi-subtotal-row">'
                 f'<td colspan="7" class="woi-subtotal-lbl">Agreement Items Subtotal ({agr_count} item{"s" if agr_count != 1 else ""})</td>'
-                f'<td class="woi-subtotal-val woi-subtotal-agr">{agr_subtotal:,.2f}</td>'
+                f'<td id="woi-tfoot-agr" class="woi-subtotal-val woi-subtotal-agr">{agr_subtotal:,.2f}</td>'
                 '<td class="woi-total-spacer"></td>'
                 '</tr>'
                 '<tr class="woi-subtotal-row">'
                 f'<td colspan="7" class="woi-subtotal-lbl">Cost Plus Items Subtotal ({cp_count} item{"s" if cp_count != 1 else ""})</td>'
-                f'<td class="woi-subtotal-val woi-subtotal-cp">{cp_subtotal:,.2f}</td>'
+                f'<td id="woi-tfoot-cp" class="woi-subtotal-val woi-subtotal-cp">{cp_subtotal:,.2f}</td>'
                 '<td class="woi-total-spacer"></td>'
                 '</tr>'
             )
@@ -2987,12 +3137,27 @@ def _build_work_order_items_table_html(
             f'{sub_rows}'
             '<tr class="woi-total-row">'
             '<td colspan="7" class="woi-total-lbl">Combined Grand Total (EGP)</td>'
-            f'<td class="woi-total-val">{grand_total:,.2f}</td>'
+            f'<td id="woi-tfoot-grand" class="woi-total-val">{grand_total:,.2f}</td>'
             '<td class="woi-total-spacer"></td>'
             '</tr></tfoot>'
         )
 
     tbody_joined = "".join(rows_html)
+    confirm_bar_display = "flex" if pending_modified_count > 0 else "none"
+    draft_badge_display = "inline-block" if pending_modified_count > 0 else "none"
+    confirm_count_text = f"{pending_modified_count} item{'s' if pending_modified_count != 1 else ''} modified"
+
+    note_banner_html = (
+        '<div class="woi-qty-note">'
+        '<span>✏️</span>'
+        '<span><strong>Note (Pre-Creation Draft):</strong> The <strong>Quantity</strong> column is editable directly inside this table while creating a new Work Order (all other columns are read-only, and <strong>Total (EGP)</strong> recalculates automatically). &nbsp;|&nbsp; <span dir="rtl">ملاحظة: عمود <strong>Quantity</strong> قابل للتعديل المباشر أثناء إنشاء أمر العمل الجديد.</span></span>'
+        '</div>'
+        if allow_qty_edit
+        else '<div class="woi-qty-note" style="background:rgba(245,158,11,0.14); border-color:rgba(251,191,36,0.52); color:#fef3c7;">'
+        '<span>🔒</span>'
+        '<span><strong>Read-Only (Manager Edit Active):</strong> Editing a saved Work Order is active inside <strong>Work Orders Manager</strong> below. Pre-creation Quantity editing is paused until Manager Edit finishes.</span>'
+        '</div>'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en" dir="ltr">
@@ -3216,7 +3381,106 @@ def _build_work_order_items_table_html(
     color: #fed7aa;
   }}
   td.woi-td-price {{ font-weight: 900; color: #38bdf8; }}
-  td.woi-td-qty {{ font-weight: 900; color: #ffffff; }}
+  td.woi-td-qty {{ font-weight: 900; color: #ffffff; padding: 4px 4px; }}
+  .woi-qty-input {{
+    width: 100%;
+    min-width: 62px;
+    padding: 4px 5px;
+    border-radius: 6px;
+    border: 1.5px solid rgba(56, 189, 248, 0.55);
+    background: rgba(15, 23, 42, 0.90);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 900;
+    text-align: center;
+    outline: none;
+    transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  }}
+  .woi-qty-input:focus {{
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+  }}
+  .woi-qty-input.woi-qty-modified {{
+    border-color: #fbbf24;
+    background: rgba(120, 53, 15, 0.45);
+    color: #fef3c7;
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.24);
+  }}
+  .woi-pill-draft {{
+    background: rgba(245, 158, 11, 0.24);
+    border: 1.5px solid rgba(251, 191, 36, 0.80);
+    color: #fde68a;
+  }}
+  .woi-qty-note {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    background: rgba(14, 165, 233, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.48);
+    color: #e0f2fe;
+    font-size: 0.76rem;
+    font-weight: 700;
+    line-height: 1.4;
+  }}
+  .woi-confirm-bar {{
+    margin-top: 8px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, rgba(120, 53, 15, 0.78) 0%, rgba(146, 64, 14, 0.56) 100%);
+    border: 1.5px solid rgba(251, 191, 36, 0.80);
+    color: #fef3c7;
+    font-size: 0.79rem;
+    font-weight: 800;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }}
+  .woi-confirm-actions {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }}
+  .woi-save-btn {{
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1.5px solid #86efac;
+    background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 900;
+    cursor: pointer;
+    box-shadow: 0 3px 10px rgba(22, 163, 74, 0.35);
+    transition: all 0.14s ease;
+  }}
+  .woi-save-btn:hover:not(:disabled) {{
+    filter: brightness(1.10);
+    transform: translateY(-1px);
+  }}
+  .woi-cancel-btn {{
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1.5px solid rgba(148, 163, 184, 0.70);
+    background: rgba(30, 41, 59, 0.92);
+    color: #f1f5f9;
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }}
+  .woi-cancel-btn:hover:not(:disabled) {{
+    background: rgba(51, 65, 85, 0.96);
+    border-color: #cbd5e1;
+    color: #ffffff;
+  }}
   td.woi-td-total {{
     font-weight: 900;
     color: #34d399;
@@ -3290,7 +3554,7 @@ def _build_work_order_items_table_html(
 </style>
 </head>
 <body>
-<div id="woi-root-container" dir="ltr">
+<div id="woi-root-container" dir="ltr" data-editor-ver="{editor_ver}">
   <div class="woi-top-banner">
     <div class="woi-title-group">
       <span class="woi-main-title">📦 Work Order Items (Unified: Agreement + Cost Plus)</span>
@@ -3298,14 +3562,17 @@ def _build_work_order_items_table_html(
     </div>
     <div class="woi-actions-group">
       <span class="woi-pill">Items: {total_count} (Agr: {agr_count} + CP: {cp_count})</span>
-      <span class="woi-pill woi-pill-agr">Agreement: {agr_subtotal:,.2f} EGP</span>
-      <span class="woi-pill woi-pill-cp">Cost Plus: {cp_subtotal:,.2f} EGP</span>
-      <span class="woi-pill woi-pill-grand">Grand Total: {grand_total:,.2f} EGP</span>
+      <span id="woi-pill-agr" class="woi-pill woi-pill-agr">Agreement: {agr_subtotal:,.2f} EGP</span>
+      <span id="woi-pill-cp" class="woi-pill woi-pill-cp">Cost Plus: {cp_subtotal:,.2f} EGP</span>
+      <span id="woi-pill-grand" class="woi-pill woi-pill-grand">Grand Total: {grand_total:,.2f} EGP</span>
+      <span id="woi-pill-draft" class="woi-pill woi-pill-draft" style="display:{draft_badge_display};">✏️ Unsaved Quantity Draft</span>
       <button type="button" id="woi-clear-all-btn" class="woi-clear-btn" title="Remove all Agreement &amp; Cost Plus items from Work Order Items"{' disabled' if total_count == 0 else ''}>
         🗑️ Clear All
       </button>
     </div>
   </div>
+
+  {note_banner_html}
 
   <div class="woi-table-wrapper">
     <table id="woi-items-table" dir="ltr">
@@ -3328,7 +3595,7 @@ def _build_work_order_items_table_html(
           <th class="woi-th woi-th-orange">Unit</th>
           <th class="woi-th woi-th-orange">Rate Type</th>
           <th class="woi-th woi-th-orange">Unit Rate</th>
-          <th class="woi-th woi-th-orange">Quantity</th>
+          <th class="woi-th woi-th-orange" style="color: #ffffff;">Quantity</th>
           <th class="woi-th woi-th-green">Total (EGP)</th>
           <th class="woi-th woi-th-orange">Remove</th>
         </tr>
@@ -3447,6 +3714,131 @@ def _build_work_order_items_table_html(
     }});
   }}
 
+  function fmtNum(val) {{
+    const n = Number.isFinite(val) ? val : 0;
+    return n.toLocaleString('en-US', {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
+  }}
+
+  function collectQtyEdits() {{
+    const edits = {{}};
+    document.querySelectorAll('.woi-qty-input').forEach(inp => {{
+      const rid = inp.getAttribute('data-row-id');
+      if (!rid) return;
+      let q = parseFloat(inp.value);
+      if (!Number.isFinite(q) || q < 0) q = 0;
+      edits[rid] = Math.round(q * 100) / 100;
+    }});
+    return edits;
+  }}
+
+  function recalcAllTotals() {{
+    let agrSub = 0;
+    let cpSub = 0;
+    let modCount = 0;
+
+    document.querySelectorAll('.woi-qty-input').forEach(inp => {{
+      const origQ = parseFloat(inp.getAttribute('data-orig-qty') || '0') || 0;
+      const uPrice = parseFloat(inp.getAttribute('data-unit-price') || '0') || 0;
+      const src = inp.getAttribute('data-source') || 'agreement';
+      let curQ = parseFloat(inp.value);
+      if (!Number.isFinite(curQ) || curQ < 0) curQ = 0;
+      curQ = Math.round(curQ * 100) / 100;
+
+      const rowTot = Math.round(curQ * uPrice * 100) / 100;
+      const tr = inp.closest('tr');
+      if (tr) {{
+        const totCell = tr.querySelector('.woi-td-total');
+        if (totCell) totCell.textContent = fmtNum(rowTot);
+      }}
+
+      if (Math.abs(curQ - origQ) >= 0.005) {{
+        inp.classList.add('woi-qty-modified');
+        modCount++;
+      }} else {{
+        inp.classList.remove('woi-qty-modified');
+      }}
+
+      if (src === 'cost_plus') cpSub += rowTot;
+      else agrSub += rowTot;
+    }});
+
+    agrSub = Math.round(agrSub * 100) / 100;
+    cpSub = Math.round(cpSub * 100) / 100;
+    const grand = Math.round((agrSub + cpSub) * 100) / 100;
+
+    const pillAgr = document.getElementById('woi-pill-agr');
+    const pillCp = document.getElementById('woi-pill-cp');
+    const pillGrand = document.getElementById('woi-pill-grand');
+    const pillDraft = document.getElementById('woi-pill-draft');
+    const tfAgr = document.getElementById('woi-tfoot-agr');
+    const tfCp = document.getElementById('woi-tfoot-cp');
+    const tfGrand = document.getElementById('woi-tfoot-grand');
+    const confirmBar = document.getElementById('woi-qty-confirm-bar');
+    const confirmCount = document.getElementById('woi-confirm-count');
+
+    if (pillAgr) pillAgr.textContent = 'Agreement: ' + fmtNum(agrSub) + ' EGP';
+    if (pillCp) pillCp.textContent = 'Cost Plus: ' + fmtNum(cpSub) + ' EGP';
+    if (pillGrand) pillGrand.textContent = 'Grand Total: ' + fmtNum(grand) + ' EGP';
+    if (tfAgr) tfAgr.textContent = fmtNum(agrSub);
+    if (tfCp) tfCp.textContent = fmtNum(cpSub);
+    if (tfGrand) tfGrand.textContent = fmtNum(grand);
+
+    if (modCount > 0) {{
+      if (pillDraft) pillDraft.style.display = 'inline-block';
+      if (confirmBar) confirmBar.style.display = 'flex';
+      if (confirmCount) confirmCount.textContent = modCount + ' item' + (modCount === 1 ? '' : 's') + ' modified';
+    }} else {{
+      if (pillDraft) pillDraft.style.display = 'none';
+      if (confirmBar) confirmBar.style.display = 'none';
+    }}
+    updateIframeHeight();
+  }}
+
+  document.querySelectorAll('.woi-qty-input').forEach(inp => {{
+    inp.addEventListener('input', recalcAllTotals);
+    inp.addEventListener('change', function() {{
+      let q = parseFloat(inp.value);
+      if (!Number.isFinite(q) || q < 0) q = 0;
+      inp.value = (Math.round(q * 100) / 100).toFixed(2);
+      recalcAllTotals();
+      dispatchCartPayload({{
+        ts: Date.now(),
+        action: 'update_woi_qty_draft',
+        edits: collectQtyEdits(),
+      }});
+    }});
+  }});
+
+  const saveQtyBtn = document.getElementById('woi-save-qty-btn');
+  if (saveQtyBtn) {{
+    saveQtyBtn.addEventListener('click', function() {{
+      if (saveQtyBtn.disabled) return;
+      saveQtyBtn.disabled = true;
+      dispatchCartPayload({{
+        ts: Date.now(),
+        action: 'commit_woi_qty_edits',
+        edits: collectQtyEdits(),
+      }});
+    }});
+  }}
+
+  const cancelQtyBtn = document.getElementById('woi-cancel-qty-btn');
+  if (cancelQtyBtn) {{
+    cancelQtyBtn.addEventListener('click', function() {{
+      if (cancelQtyBtn.disabled) return;
+      cancelQtyBtn.disabled = true;
+      document.querySelectorAll('.woi-qty-input').forEach(inp => {{
+        const origQ = parseFloat(inp.getAttribute('data-orig-qty') || '0') || 0;
+        inp.value = origQ.toFixed(2);
+      }});
+      recalcAllTotals();
+      dispatchCartPayload({{
+        ts: Date.now(),
+        action: 'cancel_woi_qty_edits',
+      }});
+    }});
+  }}
+
   window.addEventListener('load', updateIframeHeight);
   window.addEventListener('resize', updateIframeHeight);
   setTimeout(updateIframeHeight, 60);
@@ -3455,6 +3847,1172 @@ def _build_work_order_items_table_html(
 </script>
 </body>
 </html>"""
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Work Order Items — Inline Quantity Editing (Draft / Snapshot / Confirm Helpers)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _build_wo_items_records(
+    cart: Dict[str, Dict[str, Any]],
+    cost_plus_items: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Build canonical ordered Work Order Items records combining Agreement and Cost Plus items."""
+    records: List[Dict[str, Any]] = []
+    seq = 0
+
+    for rk, it in cart.items():
+        if not isinstance(it, dict):
+            continue
+        qty = round(clean_float(it.get("qty", 0.0), 0.0), 2)
+        if qty <= 0.0:
+            continue
+        seq += 1
+        u_price = round(clean_float(it.get("Unit_Price", 0.0), 0.0), 2)
+        records.append({
+            "_row_id": f"agr::{rk}",
+            "_source": "Agreement",
+            "_rk": str(rk),
+            "_cp_idx": 0,
+            "#": seq,
+            "Source": "Agreement",
+            "Item Code": clean_cell_str(it.get("Item_Code", "")) or "—",
+            "Description": clean_cell_str(it.get("Description", "")),
+            "Unit": clean_cell_str(it.get("Unit", "")) or "—",
+            "Rate Type": clean_cell_str(it.get("selected_price_col", "")) or "—",
+            "Unit Price": u_price,
+            "Quantity": qty,
+            "Total Price": round(qty * u_price, 2),
+        })
+
+    for cp in _get_active_cost_plus_items(cost_plus_items):
+        seq += 1
+        cp_idx = int(cp.get("index") or 0)
+        u_price = round(clean_float(cp.get("Unit_Cost", 0.0), 0.0), 2)
+        qty = round(clean_float(cp.get("Quantity", 0.0), 0.0), 2)
+        records.append({
+            "_row_id": f"cp::{cp_idx}",
+            "_source": "Cost Plus",
+            "_rk": "",
+            "_cp_idx": cp_idx,
+            "#": seq,
+            "Source": "Cost Plus",
+            "Item Code": f"CP-{cp_idx}" if cp_idx > 0 else "Cost Plus",
+            "Description": clean_cell_str(cp.get("Description", "")) or f"Cost Plus Item #{cp_idx}",
+            "Unit": clean_cell_str(cp.get("Unit", "")) or "—",
+            "Rate Type": "Cost Plus",
+            "Unit Price": u_price,
+            "Quantity": qty,
+            "Total Price": round(qty * u_price, 2),
+        })
+
+    return records
+
+
+def _compute_wo_items_signature(rows: List[Dict[str, Any]]) -> str:
+    """Compute a stable signature of committed Work Order Items to detect external state changes."""
+    parts: List[str] = []
+    for r in rows:
+        parts.append(
+            "|".join([
+                str(r.get("_row_id", "")),
+                str(r.get("Item Code", "")),
+                str(r.get("Description", "")),
+                str(r.get("Unit", "")),
+                str(r.get("Rate Type", "")),
+                f"{round(clean_float(r.get('Unit Price', 0.0), 0.0), 2):.2f}",
+                f"{round(clean_float(r.get('Quantity', 0.0), 0.0), 2):.2f}",
+            ])
+        )
+    return hashlib.md5("||".join(parts).encode("utf-8")).hexdigest()
+
+
+def _sync_wo_items_state(committed_rows: List[Dict[str, Any]]) -> None:
+    """Sync `wo_items_snapshot` and `wo_items_draft` whenever the underlying committed items change."""
+    new_sig = _compute_wo_items_signature(committed_rows)
+    prev_sig = str(st.session_state.get("wo_items_source_sig", "") or "")
+    snap = st.session_state.get("wo_items_snapshot")
+    if (
+        prev_sig != new_sig
+        or not isinstance(snap, list)
+        or len(snap) != len(committed_rows)
+    ):
+        st.session_state["wo_items_snapshot"] = copy.deepcopy(committed_rows)
+        st.session_state["wo_items_draft"] = copy.deepcopy(committed_rows)
+        st.session_state["wo_items_source_sig"] = new_sig
+        st.session_state["has_pending_qty_edits"] = False
+        st.session_state["show_woi_qty_confirm_popup"] = False
+        st.session_state["play_woi_qty_confirm_beep"] = False
+        st.session_state["wo_items_editor_ver"] = int(st.session_state.get("wo_items_editor_ver", 0)) + 1
+
+
+def _detect_pending_qty_edits(
+    snapshot_rows: List[Dict[str, Any]],
+    draft_rows: List[Dict[str, Any]],
+) -> tuple[bool, int]:
+    """Return (has_pending_qty_edits, modified_count) comparing draft vs snapshot quantities."""
+    if len(snapshot_rows) != len(draft_rows):
+        return (False, 0)
+    modified_count = 0
+    for s_row, d_row in zip(snapshot_rows, draft_rows):
+        s_qty = round(clean_float(s_row.get("Quantity", 0.0), 0.0), 2)
+        d_qty = round(clean_float(d_row.get("Quantity", 0.0), 0.0), 2)
+        if abs(d_qty - s_qty) >= 0.005:
+            modified_count += 1
+    return (modified_count > 0, modified_count)
+
+
+def _commit_wo_items_draft_quantities(draft_rows: List[Dict[str, Any]]) -> int:
+    """Commit edited Quantity values from `wo_items_draft` into Agreement cart and Cost Plus state."""
+    snapshot_rows: List[Dict[str, Any]] = st.session_state.get("wo_items_snapshot") or []
+    cart: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_cart", {}))
+    agr_draft: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_draft", {}))
+    cp_items: List[Dict[str, Any]] = list(st.session_state.get("agr_cost_plus_items", []))
+    pending_cp_updates: Dict[int, float] = dict(st.session_state.get("_agr_pending_cp_qty_updates") or {})
+
+    agr_changed = False
+    changed_count = 0
+
+    for idx_r, d_row in enumerate(draft_rows):
+        s_qty = (
+            round(clean_float(snapshot_rows[idx_r].get("Quantity", 0.0), 0.0), 2)
+            if idx_r < len(snapshot_rows)
+            else 0.0
+        )
+        new_qty = round(max(0.0, clean_float(d_row.get("Quantity", 0.0), 0.0)), 2)
+        if abs(new_qty - s_qty) < 0.005:
+            continue
+
+        changed_count += 1
+        src = str(d_row.get("_source", ""))
+        if src == "Agreement":
+            rk = str(d_row.get("_rk", ""))
+            if rk and rk in cart and isinstance(cart[rk], dict):
+                if new_qty <= 0.0:
+                    cart.pop(rk, None)
+                    agr_draft.pop(rk, None)
+                else:
+                    u_price = round(clean_float(cart[rk].get("Unit_Price", 0.0), 0.0), 2)
+                    cart[rk]["qty"] = new_qty
+                    cart[rk]["Total_Price"] = round(new_qty * u_price, 2)
+                    if rk in agr_draft and isinstance(agr_draft[rk], dict):
+                        agr_draft[rk]["qty"] = new_qty
+                    else:
+                        agr_draft[rk] = {
+                            "selected_price_col": str(cart[rk].get("selected_price_col") or ""),
+                            "qty": new_qty,
+                        }
+                agr_changed = True
+        elif src == "Cost Plus":
+            cp_idx = int(d_row.get("_cp_idx") or 0)
+            if cp_idx >= 1:
+                pending_cp_updates[cp_idx] = new_qty
+                for cp_it in cp_items:
+                    if isinstance(cp_it, dict) and int(cp_it.get("index") or 0) == cp_idx:
+                        u_cost = round(clean_float(cp_it.get("Unit_Cost", 0.0), 0.0), 2)
+                        cp_it["Quantity"] = new_qty
+                        cp_it["Total"] = round(new_qty * u_cost, 2)
+                        break
+
+    if agr_changed:
+        st.session_state["agr_cart"] = cart
+        st.session_state["agr_draft"] = agr_draft
+        st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+
+    if pending_cp_updates:
+        st.session_state["_agr_pending_cp_qty_updates"] = pending_cp_updates
+        st.session_state["agr_cost_plus_items"] = cp_items
+
+    refreshed_rows = _build_wo_items_records(cart, cp_items)
+    st.session_state["wo_items_snapshot"] = copy.deepcopy(refreshed_rows)
+    st.session_state["wo_items_draft"] = copy.deepcopy(refreshed_rows)
+    st.session_state["wo_items_source_sig"] = _compute_wo_items_signature(refreshed_rows)
+    st.session_state["has_pending_qty_edits"] = False
+    st.session_state["show_woi_qty_confirm_popup"] = False
+    st.session_state["play_woi_qty_confirm_beep"] = False
+    st.session_state["wo_items_editor_ver"] = int(st.session_state.get("wo_items_editor_ver", 0)) + 1
+    return changed_count
+
+
+def _cancel_wo_items_draft_quantities() -> None:
+    """Discard pending Quantity edits and restore the snapshot values cleanly."""
+    snap = st.session_state.get("wo_items_snapshot")
+    st.session_state["wo_items_draft"] = copy.deepcopy(snap if isinstance(snap, list) else [])
+    st.session_state["has_pending_qty_edits"] = False
+    st.session_state["show_woi_qty_confirm_popup"] = False
+    st.session_state["play_woi_qty_confirm_beep"] = False
+    st.session_state["wo_items_editor_ver"] = int(st.session_state.get("wo_items_editor_ver", 0)) + 1
+
+
+@st.dialog(
+    "⚠️ تأكيد تعديل الكميات — Unsaved Quantity Changes",
+    width="small",
+    dismissible=False,
+)
+def _show_woi_qty_confirm_dialog() -> None:
+    """Centered confirmation pop-up modal (with warning beep) for saving or canceling Quantity edits."""
+    snap_rows: List[Dict[str, Any]] = st.session_state.get("wo_items_snapshot") or []
+    draft_rows: List[Dict[str, Any]] = st.session_state.get("wo_items_draft") or []
+    has_edits, mod_cnt = _detect_pending_qty_edits(snap_rows, draft_rows)
+    if not has_edits:
+        st.session_state["show_woi_qty_confirm_popup"] = False
+        st.session_state["play_woi_qty_confirm_beep"] = False
+        return
+
+    changed_items_html: List[str] = []
+    for s_row, d_row in zip(snap_rows, draft_rows):
+        s_q = round(clean_float(s_row.get("Quantity", 0.0), 0.0), 2)
+        d_q = round(clean_float(d_row.get("Quantity", 0.0), 0.0), 2)
+        if abs(d_q - s_q) >= 0.005:
+            code_txt = html.escape(str(d_row.get("Item Code", "—")))
+            changed_items_html.append(
+                f'<div style="display:flex; justify-content:space-between; gap:10px; padding:4px 10px; '
+                f'border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid rgba(254,243,199,0.28); '
+                f'font-size:0.86rem; font-weight:800; color:#fef3c7;">'
+                f'<span>{code_txt}</span>'
+                f'<span dir="ltr">{s_q:,.2f} &rarr; <strong style="color:#4ade80;">{d_q:,.2f}</strong></span>'
+                f'</div>'
+            )
+
+    summary_list_html = (
+        '<div style="display:flex; flex-direction:column; gap:5px; margin:10px 0 14px 0; max-height:150px; overflow-y:auto;">'
+        + "".join(changed_items_html)
+        + "</div>"
+    )
+    item_word = "item" if mod_cnt == 1 else "items"
+
+    st.markdown(
+        (
+            '<div class="woi-qty-dialog-marker" style="display:none;"></div>'
+            '<div style="text-align:center; padding:4px 4px 10px 4px; color:#ffffff;">'
+            f'<div dir="ltr" style="font-size:0.96rem; font-weight:800; line-height:1.55; color:#fef3c7;">'
+            f'⚠️ Unsaved <strong>Quantity</strong> changes ({mod_cnt} {item_word} modified). '
+            f'Click <strong>Save</strong> to commit or <strong>Cancel</strong> to restore previous values.'
+            f'</div>'
+            '<div dir="rtl" style="font-size:1.02rem; font-weight:900; line-height:1.65; color:#ffffff; margin-top:8px;">'
+            'توجد تعديلات غير محفوظة في الكميات — اضغط <strong>حفظ</strong> للتأكيد أو <strong>إلغاء</strong> للاستعادة.'
+            '</div>'
+            f'{summary_list_html}'
+            '</div>'
+        ),
+        unsafe_allow_html=True,
+    )
+
+    c_save, c_cancel = st.columns(2, gap="medium")
+    with c_save:
+        if st.button("💾 Save (حفظ التعديلات)", key="woi_popup_save_btn", width="stretch"):
+            changed_cnt = _commit_wo_items_draft_quantities(draft_rows)
+            if changed_cnt > 0:
+                show_success_banner("تم حفظ تعديلات الكميات في بنود أمر العمل بنجاح", scope="screen")
+            st.rerun()
+    with c_cancel:
+        if st.button("✖️ Cancel (إلغاء)", key="woi_popup_cancel_btn", width="stretch"):
+            _cancel_wo_items_draft_quantities()
+            st.rerun()
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Stage 2 — Post-Creation Work Orders Manager Quantity Editing & Centered Modal
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _enter_manager_qty_edit_mode(sel_rec: Dict[str, Any]) -> None:
+    """Enter Stage 2 ('manage_edit') for a saved Work Order inside Work Orders Manager."""
+    wo_id = str(sel_rec.get("id") or "").strip()
+    raw_items = sel_rec.get("items") or []
+    staged_items: List[Dict[str, Any]] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        it_copy = copy.deepcopy(it)
+        q_v = round(max(0.0, clean_float(it_copy.get("W.O Qty", 0.0), 0.0)), 2)
+        up_v = round(clean_float(it_copy.get("Unit_Price", 0.0), 0.0), 2)
+        it_copy["W.O Qty"] = q_v
+        it_copy["Unit_Price"] = up_v
+        it_copy["Total_Price"] = round(q_v * up_v, 2)
+        staged_items.append(it_copy)
+
+    meta_snap: Dict[str, Any] = {
+        "wo_number": str(sel_rec.get("wo_number") or "").strip(),
+        "issue_date": str(sel_rec.get("issue_date") or "").strip(),
+        "site": str(sel_rec.get("site") or "").strip(),
+        "project_site": str(sel_rec.get("project_site") or "").strip(),
+        "contractor": str(sel_rec.get("contractor") or "").strip(),
+        "work_description": str(sel_rec.get("work_description") or "").strip(),
+        "items": copy.deepcopy(staged_items),
+    }
+
+    next_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
+    st.session_state["wo_lifecycle_mode"] = "manage_edit"
+    st.session_state["manager_edit_wo_id"] = wo_id
+    st.session_state["manager_edit_snapshot"] = copy.deepcopy(meta_snap)
+    st.session_state["manager_edit_draft"] = copy.deepcopy(meta_snap)
+    st.session_state["manager_qty_snapshot"] = copy.deepcopy(staged_items)
+    st.session_state["manager_qty_draft"] = copy.deepcopy(staged_items)
+    st.session_state["show_mgr_qty_confirm_popup"] = False
+    st.session_state["play_mgr_qty_confirm_beep"] = False
+    st.session_state["show_woi_qty_confirm_popup"] = False
+    st.session_state["play_woi_qty_confirm_beep"] = False
+    st.session_state["manager_edit_version"] = next_ver
+    st.session_state["manager_qty_editor_ver"] = next_ver
+
+
+def _exit_manager_qty_edit_mode() -> None:
+    """Exit Stage 2 ('manage_edit') and return to Stage 1 ('create') cleanly."""
+    next_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
+    st.session_state["wo_lifecycle_mode"] = "create"
+    st.session_state["manager_edit_wo_id"] = ""
+    st.session_state["manager_edit_snapshot"] = {}
+    st.session_state["manager_edit_draft"] = {}
+    st.session_state["manager_qty_snapshot"] = []
+    st.session_state["manager_qty_draft"] = []
+    st.session_state["show_mgr_qty_confirm_popup"] = False
+    st.session_state["play_mgr_qty_confirm_beep"] = False
+    st.session_state["manager_edit_version"] = next_ver
+    st.session_state["manager_qty_editor_ver"] = next_ver
+
+
+def _detect_manager_qty_edits(
+    snap_items: List[Dict[str, Any]],
+    draft_items: List[Dict[str, Any]],
+) -> tuple[bool, int]:
+    """Return (has_edits, modified_count) comparing manager_qty_draft vs manager_qty_snapshot."""
+    if len(snap_items) != len(draft_items):
+        return (False, 0)
+    mod_count = 0
+    for s_it, d_it in zip(snap_items, draft_items):
+        s_q = round(clean_float(s_it.get("W.O Qty", 0.0), 0.0), 2)
+        d_q = round(clean_float(d_it.get("W.O Qty", 0.0), 0.0), 2)
+        if abs(d_q - s_q) >= 0.005:
+            mod_count += 1
+    return (mod_count > 0, mod_count)
+
+
+_MGR_META_FIELDS: List[tuple[str, str]] = [
+    ("wo_number", "Work Order Number"),
+    ("issue_date", "Issue Date"),
+    ("site", "Site"),
+    ("project_site", "Project Site"),
+    ("contractor", "Contractor"),
+    ("work_description", "Work Description"),
+]
+
+
+def _detect_manager_all_edits(
+    edit_snap: Dict[str, Any],
+    edit_draft: Dict[str, Any],
+    qty_snap: List[Dict[str, Any]],
+    qty_draft: List[Dict[str, Any]],
+) -> tuple[bool, List[tuple[str, str, str]], int]:
+    """
+    Detect all diffs across metadata, Work Description, and Required Quantity.
+    Returns (has_any_diff, meta_diffs[(label, old_val, new_val)], qty_mod_count).
+    """
+    meta_diffs: List[tuple[str, str, str]] = []
+    if isinstance(edit_snap, dict) and isinstance(edit_draft, dict):
+        for f_key, f_lbl in _MGR_META_FIELDS:
+            old_v = str(edit_snap.get(f_key, "") or "").strip()
+            new_v = str(edit_draft.get(f_key, "") or "").strip()
+            if old_v != new_v:
+                meta_diffs.append((f_lbl, old_v, new_v))
+    has_qty, qty_cnt = _detect_manager_qty_edits(qty_snap, qty_draft)
+    return (bool(meta_diffs) or has_qty, meta_diffs, qty_cnt)
+
+
+def _commit_manager_qty_edits(
+    wo_id: str,
+    draft_items: List[Dict[str, Any]],
+    edit_draft: Optional[Dict[str, Any]] = None,
+) -> tuple[bool, str, str]:
+    """
+    Commit staged Stage 2 metadata, Work Description, and Quantity edits to the saved Work Order in history.
+    Returns (ok, saved_wo_no, error_msg).
+    """
+    history = get_wo_history()
+    target_idx = -1
+    for idx_h, rec_h in enumerate(history):
+        if isinstance(rec_h, dict) and str(rec_h.get("id", "")).strip() == str(wo_id).strip():
+            target_idx = idx_h
+            break
+    if target_idx < 0:
+        return (False, "", "Work Order record not found.")
+
+    rec = copy.deepcopy(history[target_idx])
+    meta = edit_draft if isinstance(edit_draft, dict) else {}
+
+    new_wo_no = str(meta.get("wo_number") if "wo_number" in meta else rec.get("wo_number", "")).strip()
+    if not new_wo_no:
+        return (False, "", "رقم أمر العمل (Work Order Number) مطلوب ولا يمكن تركه فارغاً.")
+
+    # Prevent duplicate Work Order Number collision with any other saved Work Order
+    for idx_h, rec_h in enumerate(history):
+        if idx_h == target_idx or not isinstance(rec_h, dict):
+            continue
+        other_no = str(rec_h.get("wo_number", "")).strip()
+        if other_no and other_no.lower() == new_wo_no.lower():
+            return (False, "", f"رقم أمر العمل '{new_wo_no}' مستخدم بالفعل في أمر عمل آخر — يرجى اختيار رقم مختلف.")
+
+    if "wo_number" in meta:
+        rec["wo_number"] = new_wo_no
+    if "issue_date" in meta:
+        rec["issue_date"] = str(meta.get("issue_date") or "").strip()
+    if "site" in meta:
+        rec["site"] = str(meta.get("site") or "").strip()
+    if "project_site" in meta:
+        rec["project_site"] = str(meta.get("project_site") or "").strip()
+    if "contractor" in meta:
+        rec["contractor"] = str(meta.get("contractor") or "").strip()
+    if "work_description" in meta:
+        rec["work_description"] = str(meta.get("work_description") or "").strip()
+
+    updated_items: List[Dict[str, Any]] = []
+    agr_sum = 0.0
+    cp_sum = 0.0
+    for it in draft_items:
+        if not isinstance(it, dict):
+            continue
+        it_c = copy.deepcopy(it)
+        q_v = round(max(0.0, clean_float(it_c.get("W.O Qty", 0.0), 0.0)), 2)
+        up_v = round(clean_float(it_c.get("Unit_Price", 0.0), 0.0), 2)
+        tp_v = round(q_v * up_v, 2)
+        it_c["W.O Qty"] = q_v
+        it_c["Unit_Price"] = up_v
+        it_c["Total_Price"] = tp_v
+        updated_items.append(it_c)
+        if str(it_c.get("Source", "")).strip().lower() == "cost plus":
+            cp_sum += tp_v
+        else:
+            agr_sum += tp_v
+
+    agr_sum = round(agr_sum, 2)
+    cp_sum = round(cp_sum, 2)
+    grand_tot = round(agr_sum + cp_sum, 2)
+    rec["items"] = updated_items
+    rec["items_count"] = len(updated_items)
+    rec["agreement_total"] = agr_sum
+    rec["cost_plus_total"] = cp_sum
+    rec["grand_total"] = grand_tot
+    rec["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rec = migrate_wo_record(rec) or rec
+
+    history[target_idx] = rec
+    persist_wo_history(history)
+    wo_no = str(rec.get("wo_number") or wo_id)
+    st.session_state["_agr_reselect_wo_id"] = str(rec.get("id") or wo_id)
+
+    # Refresh snapshot & draft from the newly saved record while staying in Edit Mode
+    refreshed_snap: Dict[str, Any] = {
+        "wo_number": str(rec.get("wo_number") or "").strip(),
+        "issue_date": str(rec.get("issue_date") or "").strip(),
+        "site": str(rec.get("site") or "").strip(),
+        "project_site": str(rec.get("project_site") or "").strip(),
+        "contractor": str(rec.get("contractor") or "").strip(),
+        "work_description": str(rec.get("work_description") or "").strip(),
+        "items": copy.deepcopy(updated_items),
+    }
+    next_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
+    st.session_state["wo_lifecycle_mode"] = "manage_edit"
+    st.session_state["manager_edit_wo_id"] = str(rec.get("id") or wo_id)
+    st.session_state["manager_edit_snapshot"] = copy.deepcopy(refreshed_snap)
+    st.session_state["manager_edit_draft"] = copy.deepcopy(refreshed_snap)
+    st.session_state["manager_qty_snapshot"] = copy.deepcopy(updated_items)
+    st.session_state["manager_qty_draft"] = copy.deepcopy(updated_items)
+    st.session_state["show_mgr_qty_confirm_popup"] = False
+    st.session_state["play_mgr_qty_confirm_beep"] = False
+    st.session_state["manager_edit_version"] = next_ver
+    st.session_state["manager_qty_editor_ver"] = next_ver
+    st.session_state["_agr_pin_wo_mgr_scroll"] = True
+    return (True, wo_no, "")
+
+
+@st.dialog(
+    "⚠️ تأكيد تحديث أمر العمل — Confirm Work Order Update",
+    width="small",
+    dismissible=False,
+)
+def _show_manager_qty_confirm_dialog() -> None:
+    """Stage 2 centered confirmation pop-up modal (with warning beep) for metadata, Work Description & Quantity edits."""
+    wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+    edit_snap: Dict[str, Any] = st.session_state.get("manager_edit_snapshot") or {}
+    edit_draft: Dict[str, Any] = st.session_state.get("manager_edit_draft") or {}
+    snap_items: List[Dict[str, Any]] = st.session_state.get("manager_qty_snapshot") or []
+    draft_items: List[Dict[str, Any]] = st.session_state.get("manager_qty_draft") or []
+
+    has_any, meta_diffs, qty_mod_cnt = _detect_manager_all_edits(edit_snap, edit_draft, snap_items, draft_items)
+    if not wo_id or not has_any:
+        st.session_state["show_mgr_qty_confirm_popup"] = False
+        st.session_state["play_mgr_qty_confirm_beep"] = False
+        return
+
+    wo_no_display = str(edit_snap.get("wo_number") or wo_id)
+    new_wo_no = str(edit_draft.get("wo_number") or "").strip()
+
+    # Check for empty or duplicate Work Order Number collision
+    dup_err_msg = ""
+    if not new_wo_no:
+        dup_err_msg = "⚠️ رقم أمر العمل (Work Order Number) لا يمكن أن يكون فارغاً."
+    else:
+        for rec_h in get_wo_history():
+            if not isinstance(rec_h, dict):
+                continue
+            if str(rec_h.get("id", "")).strip() == wo_id:
+                continue
+            if str(rec_h.get("wo_number", "")).strip().lower() == new_wo_no.lower():
+                dup_err_msg = f"⚠️ رقم أمر العمل '{new_wo_no}' موجود بالفعل في أمر عمل آخر — لا يمكن التكرار."
+                break
+
+    old_grand = round(sum(round(clean_float(r.get("Total_Price", 0.0), 0.0), 2) for r in snap_items), 2)
+    new_grand = round(sum(round(clean_float(r.get("Total_Price", 0.0), 0.0), 2) for r in draft_items), 2)
+
+    changed_rows_html: List[str] = []
+    for f_lbl, old_v, new_v in meta_diffs:
+        old_disp = html.escape((old_v[:38] + "…") if len(old_v) > 38 else (old_v or "—"))
+        new_disp = html.escape((new_v[:38] + "…") if len(new_v) > 38 else (new_v or "—"))
+        changed_rows_html.append(
+            f'<div style="display:flex; flex-direction:column; gap:2px; padding:5px 10px; '
+            f'border-radius:6px; background:rgba(15,23,42,0.48); border:1px solid rgba(254,243,199,0.28); '
+            f'font-size:0.82rem; font-weight:800; color:#fef3c7; text-align:left;">'
+            f'<span style="color:#fbbf24;">✏️ {html.escape(f_lbl)}</span>'
+            f'<span dir="auto">{old_disp} &rarr; <strong style="color:#4ade80;">{new_disp}</strong></span>'
+            f'</div>'
+        )
+    for s_it, d_it in zip(snap_items, draft_items):
+        s_q = round(clean_float(s_it.get("W.O Qty", 0.0), 0.0), 2)
+        d_q = round(clean_float(d_it.get("W.O Qty", 0.0), 0.0), 2)
+        if abs(d_q - s_q) >= 0.005:
+            ic_txt = html.escape(clean_cell_str(d_it.get("Item_Code", "")) or "—")
+            changed_rows_html.append(
+                f'<div style="display:flex; justify-content:space-between; gap:10px; padding:4px 10px; '
+                f'border-radius:6px; background:rgba(15,23,42,0.48); border:1px solid rgba(254,243,199,0.28); '
+                f'font-size:0.84rem; font-weight:800; color:#fef3c7;">'
+                f'<span>Qty ({ic_txt})</span>'
+                f'<span dir="ltr">{s_q:,.2f} &rarr; <strong style="color:#4ade80;">{d_q:,.2f}</strong></span>'
+                f'</div>'
+            )
+
+    summary_html = (
+        '<div style="display:flex; flex-direction:column; gap:5px; margin:10px 0 10px 0; max-height:175px; overflow-y:auto;">'
+        + "".join(changed_rows_html)
+        + "</div>"
+    )
+    total_changes = len(meta_diffs) + qty_mod_cnt
+    change_word = "change" if total_changes == 1 else "changes"
+    grand_html = (
+        f'<div dir="ltr" style="font-size:0.88rem; font-weight:900; color:#d1fae5; margin-top:4px;">'
+        f'Grand Total: {old_grand:,.2f} &rarr; <span style="color:#4ade80;">{new_grand:,.2f} EGP</span>'
+        f'</div>'
+        if qty_mod_cnt > 0
+        else ""
+    )
+    dup_html = (
+        f'<div dir="rtl" style="margin-top:8px; padding:7px 10px; border-radius:8px; '
+        f'background:rgba(220,38,38,0.38); border:1.5px solid #fca5a5; color:#ffffff; '
+        f'font-size:0.86rem; font-weight:900;">{html.escape(dup_err_msg)}</div>'
+        if dup_err_msg
+        else ""
+    )
+
+    st.markdown(
+        (
+            '<div class="woi-qty-dialog-marker" style="display:none;"></div>'
+            '<div style="text-align:center; padding:4px 4px 10px 4px; color:#ffffff;">'
+            f'<div dir="ltr" style="font-size:0.95rem; font-weight:900; color:#fde68a; margin-bottom:6px;">'
+            f'📋 Work Order: {html.escape(wo_no_display)}'
+            f'</div>'
+            f'<div dir="ltr" style="font-size:0.90rem; font-weight:800; line-height:1.5; color:#fef3c7;">'
+            f'Confirm saving <strong>{total_changes} {change_word}</strong> to this saved Work Order?'
+            f'</div>'
+            '<div dir="rtl" style="font-size:0.96rem; font-weight:900; line-height:1.6; color:#ffffff; margin-top:6px;">'
+            'هل تريد تأكيد حفظ التعديلات في أمر العمل المحفوظ؟'
+            '</div>'
+            f'{summary_html}'
+            f'{grand_html}'
+            f'{dup_html}'
+            '</div>'
+        ),
+        unsafe_allow_html=True,
+    )
+
+    mc_ok, mc_cancel = st.columns(2, gap="medium")
+    with mc_ok:
+        if st.button(
+            "✅ Confirm Update (تأكيد التحديث)",
+            key="mgr_qty_popup_confirm_btn",
+            disabled=bool(dup_err_msg),
+            width="stretch",
+        ):
+            ok_saved, saved_wo_no, err_msg = _commit_manager_qty_edits(wo_id, draft_items, edit_draft)
+            if ok_saved:
+                show_success_banner(f"تم حفظ تحديثات أمر العمل '{saved_wo_no}' بنجاح", scope="screen")
+            elif err_msg:
+                st.session_state["agr_wo_mgr_error"] = err_msg
+            st.rerun()
+    with mc_cancel:
+        if st.button("✖️ Cancel (إلغاء)", key="mgr_qty_popup_cancel_btn", width="stretch"):
+            next_v = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
+            st.session_state["manager_edit_draft"] = copy.deepcopy(edit_snap)
+            st.session_state["manager_qty_draft"] = copy.deepcopy(snap_items)
+            st.session_state["show_mgr_qty_confirm_popup"] = False
+            st.session_state["play_mgr_qty_confirm_beep"] = False
+            st.session_state["manager_edit_version"] = next_v
+            st.session_state["manager_qty_editor_ver"] = next_v
+            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+            st.rerun()
+
+
+@st.dialog(
+    "⚠️ تأكيد إلغاء إنشاء أمر الشغل — Cancel Work Order Creation",
+    width="small",
+    dismissible=False,
+)
+def _show_cancel_wo_creation_dialog() -> None:
+    """Centered red confirmation modal (RULE_02 style) to confirm cancelling current Work Order creation or continuing."""
+    if not st.session_state.get("show_cancel_wo_creation_modal", False):
+        return
+
+    st.markdown(
+        (
+            '<div class="cp-del-dialog-marker" style="display:none;"></div>'
+            '<div dir="rtl" style="text-align:center; padding:8px 6px 18px 6px; color:#ffffff;">'
+            '<div style="font-size:1.12rem; font-weight:900; line-height:1.7; text-shadow:0 1px 3px rgba(0,0,0,0.35);">'
+            'هل أنت متأكد من إلغاء إنشاء أمر الشغل الحالي؟'
+            '</div>'
+            '<div dir="ltr" style="font-size:0.90rem; font-weight:800; color:#fef2f2; margin-top:6px;">'
+            'Are you sure you want to cancel the current Work Order creation?'
+            '</div>'
+            '<div style="font-size:0.86rem; font-weight:700; color:#fee2e2; margin-top:10px; line-height:1.55;">'
+            '⚠️ تحذير: سيتم مسح جميع البنود والبيانات المدخلة في أمر الشغل الحالي والعودة إلى الشاشة الرئيسية.'
+            '</div>'
+            '</div>'
+        ),
+        unsafe_allow_html=True,
+    )
+
+    cc_cont, cc_confirm = st.columns(2, gap="medium")
+    with cc_cont:
+        if st.button("استمرار (Continue)", key="cancel_wo_create_continue_btn", width="stretch"):
+            st.session_state["show_cancel_wo_creation_modal"] = False
+            st.session_state["play_cancel_wo_creation_beep"] = False
+            st.rerun()
+    with cc_confirm:
+        if st.button("تأكيد الإلغاء (Confirm Cancel)", key="cancel_wo_create_confirm_btn", width="stretch"):
+            st.session_state["show_cancel_wo_creation_modal"] = False
+            st.session_state["play_cancel_wo_creation_beep"] = False
+            st.session_state["wo_package_panel_open"] = False
+            st.session_state["_agr_pending_wo_reset_after_save"] = True
+            show_success_banner("تم إلغاء إنشاء أمر الشغل ومسح البيانات بنجاح", scope="screen")
+            st.rerun()
+
+
+def _build_manager_edit_items_table_html(
+    wo_no: str,
+    snap_items: List[Dict[str, Any]],
+    draft_items: List[Dict[str, Any]],
+    editor_ver: int = 0,
+) -> str:
+    """
+    Build the Stage 2 Work Orders Manager editable Quantity table as pure HTML (zero three-dots
+    column menus, zero sort/statistics/format/autosize controls), preserving exact `.wo-sel-items-table`
+    formatting, highlighting the editable Quantity column in warm amber/gold, recalculating Total Price
+    and Grand Total live (#,##0.00), and opening the centered confirmation Pop-up modal on Save.
+    """
+    rows_html: List[str] = []
+    grand_total = 0.0
+    mod_count = 0
+
+    for idx_m, s_it in enumerate(snap_items):
+        d_it = draft_items[idx_m] if idx_m < len(draft_items) else s_it
+        src_val = clean_cell_str(s_it.get("Source", "")) or "Agreement"
+        ic_val = clean_cell_str(s_it.get("Item_Code", "")) or "—"
+        desc_val = clean_cell_str(s_it.get("Description", "")) or "—"
+        unit_val = clean_cell_str(s_it.get("Unit", "")) or "—"
+        rt_val = clean_cell_str(s_it.get("Rate_Type", "")) or "—"
+
+        orig_q = round(clean_float(s_it.get("W.O Qty", 0.0), 0.0), 2)
+        eff_q = round(max(0.0, clean_float(d_it.get("W.O Qty", orig_q), orig_q)), 2)
+        u_price = round(clean_float(s_it.get("Unit_Price", 0.0), 0.0), 2)
+        tot_p = round(eff_q * u_price, 2)
+        grand_total += tot_p
+
+        is_mod = abs(eff_q - orig_q) >= 0.005
+        if is_mod:
+            mod_count += 1
+
+        src_badge = (
+            '<span class="mgr-badge mgr-badge-cp">Cost Plus</span>'
+            if src_val.lower() == "cost plus"
+            else '<span class="mgr-badge mgr-badge-agr">Agreement</span>'
+        )
+        mod_cls = " mgr-qty-modified" if is_mod else ""
+        rows_html.append(
+            "<tr>"
+            f'<td class="sel-compact">{src_badge}</td>'
+            f'<td class="sel-compact" dir="auto">{html.escape(ic_val)}</td>'
+            f'<td class="sel-desc" dir="auto">{html.escape(desc_val).replace(chr(10), "<br/>")}</td>'
+            f'<td class="sel-compact" dir="auto">{html.escape(unit_val)}</td>'
+            f'<td class="sel-compact" dir="auto">{html.escape(rt_val)}</td>'
+            f'<td class="mgr-qty-td">'
+            f'<input type="number" class="mgr-qty-input{mod_cls}" value="{eff_q:.2f}" '
+            f'data-idx="{idx_m}" data-orig-qty="{orig_q:.2f}" data-unit-price="{u_price:.2f}" '
+            f'min="0" step="0.01" aria-label="Required Quantity row {idx_m + 1}" title="Edit Quantity directly" />'
+            f'</td>'
+            f'<td class="sel-num">{u_price:,.2f}</td>'
+            f'<td class="sel-num mgr-tot-cell">{tot_p:,.2f}</td>'
+            "</tr>"
+        )
+
+    grand_total = round(grand_total, 2)
+    save_disabled = "" if mod_count > 0 else " disabled"
+    mod_badge_txt = f" ({mod_count} modified — unsaved)" if mod_count > 0 else ""
+    wo_no_esc = html.escape(str(wo_no or ""))
+
+    return f"""<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    background: transparent;
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    color: #f1f5f9;
+    direction: ltr;
+    overflow: hidden;
+  }}
+  #mgr-edit-root {{
+    width: 100%;
+    padding: 2px 0;
+  }}
+  .mgr-edit-note {{
+    padding: 8px 12px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1.5px solid rgba(251, 191, 36, 0.70);
+    color: #fef3c7;
+    font-size: 0.82rem;
+    font-weight: 800;
+    line-height: 1.45;
+  }}
+  .mgr-tbl-wrap {{
+    width: 100%;
+    overflow-x: auto;
+    border-radius: 10px;
+    border: 1.5px solid rgba(56, 189, 248, 0.45);
+    background: rgba(15, 23, 42, 0.88);
+  }}
+  table.mgr-tbl {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+    color: #f1f5f9;
+  }}
+  table.mgr-tbl thead th {{
+    background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);
+    color: #f8fafc;
+    font-weight: 800;
+    font-size: 0.80rem;
+    padding: 8px 9px;
+    border-bottom: 2px solid #38bdf8;
+    text-align: center;
+    white-space: normal;
+    line-height: 1.25;
+  }}
+  table.mgr-tbl thead th.mgr-th-qty {{
+    background: linear-gradient(135deg, #b45309 0%, #78350f 100%);
+    color: #ffffff;
+    border-bottom: 2px solid #fbbf24;
+  }}
+  table.mgr-tbl tbody tr td {{
+    padding: 7px 9px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    vertical-align: top;
+    line-height: 1.45;
+  }}
+  table.mgr-tbl tbody tr:nth-child(even) {{
+    background: rgba(30, 41, 59, 0.44);
+  }}
+  table.mgr-tbl tbody tr:hover {{
+    background: rgba(56, 189, 248, 0.12);
+  }}
+  td.sel-compact {{
+    text-align: center;
+    white-space: nowrap;
+  }}
+  td.sel-desc {{
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    text-align: start;
+    min-width: 240px;
+    max-width: 460px;
+  }}
+  td.sel-num {{
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    font-weight: 700;
+  }}
+  td.mgr-tot-cell {{
+    color: #34d399;
+    font-weight: 900;
+  }}
+  td.mgr-qty-td {{
+    background: rgba(245, 158, 11, 0.16) !important;
+    text-align: center;
+    padding: 5px 6px !important;
+    min-width: 105px;
+  }}
+  .mgr-qty-input {{
+    width: 96px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    border: 2px solid #f59e0b;
+    background: #fef3c7;
+    color: #1e293b;
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 900;
+    text-align: center;
+    outline: none;
+    transition: all 0.14s ease;
+  }}
+  .mgr-qty-input:focus {{
+    border-color: #d97706;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35);
+  }}
+  .mgr-qty-input.mgr-qty-modified {{
+    border-color: #22c55e;
+    background: #dcfce7;
+    color: #14532d;
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.32);
+  }}
+  .mgr-badge {{
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 0.74rem;
+    font-weight: 800;
+  }}
+  .mgr-badge-agr {{
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid #38bdf8;
+    color: #bae6fd;
+  }}
+  .mgr-badge-cp {{
+    background: rgba(16, 185, 129, 0.22);
+    border: 1px solid #34d399;
+    color: #6ee7b7;
+  }}
+  .mgr-totals-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 13px;
+    margin-top: 8px;
+    border-radius: 8px;
+    background: rgba(6, 78, 59, 0.65);
+    border: 1.5px solid #28a745;
+    color: #d1fae5;
+    font-size: 0.86rem;
+    font-weight: 900;
+  }}
+  .mgr-actions-row {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 8px;
+  }}
+  .mgr-btn-save {{
+    flex: 1.4;
+    min-width: 220px;
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: 9px;
+    border: 1.5px solid #86efac;
+    background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.88rem;
+    font-weight: 900;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(22, 163, 74, 0.35);
+    transition: all 0.14s ease;
+  }}
+  .mgr-btn-save:hover:not(:disabled) {{
+    filter: brightness(1.10);
+    transform: translateY(-1px);
+  }}
+  .mgr-btn-save:disabled {{
+    opacity: 0.45;
+    cursor: not-allowed;
+    filter: grayscale(0.35);
+  }}
+  .mgr-btn-cancel {{
+    flex: 1.0;
+    min-width: 170px;
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: 9px;
+    border: 1.5px solid rgba(148, 163, 184, 0.65);
+    background: rgba(30, 41, 59, 0.92);
+    color: #f1f5f9;
+    font-family: inherit;
+    font-size: 0.86rem;
+    font-weight: 800;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }}
+  .mgr-btn-cancel:hover:not(:disabled) {{
+    background: rgba(51, 65, 85, 0.96);
+    border-color: #cbd5e1;
+    color: #ffffff;
+  }}
+</style>
+</head>
+<body>
+<div id="mgr-edit-root" data-ver="{editor_ver}">
+  <div class="mgr-edit-note" dir="auto">
+    ✏️ <strong>Manager Edit Mode — {wo_no_esc}:</strong>
+    Edit <strong>Required Quantity</strong> directly in the highlighted amber cells below (all other columns are read-only; <strong>Total Price</strong> recalculates automatically). Press <strong>Enter</strong> or click outside the cell to confirm via the centered pop-up.
+    &nbsp;|&nbsp; <span dir="rtl">وضع تعديل الكميات: الخانة المظللة باللون الذهبي قابلة للتعديل، وعند الانتهاء من تعديل الرقم ستظهر نافذة التأكيد في منتصف الشاشة.</span>
+  </div>
+
+  <div class="mgr-tbl-wrap">
+    <table class="mgr-tbl">
+      <thead>
+        <tr>
+          <th>Source</th>
+          <th>Item Code</th>
+          <th>Description</th>
+          <th>Unit</th>
+          <th>Rate Type</th>
+          <th class="mgr-th-qty">✏️ Required Quantity</th>
+          <th>Unit Price</th>
+          <th>Total Price</th>
+        </tr>
+      </thead>
+      <tbody>
+        {"".join(rows_html)}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="mgr-totals-bar">
+    <span>Staged Items: {len(snap_items)}<span id="mgr-mod-badge" style="color:#fde68a;">{mod_badge_txt}</span></span>
+    <span style="color:#4ade80;">Recalculated Grand Total: <span id="mgr-grand-val">{grand_total:,.2f}</span> EGP</span>
+  </div>
+</div>
+
+<script>
+(function() {{
+  const root = document.getElementById('mgr-edit-root');
+  function updateHeight() {{
+    try {{
+      if (!root || !window.frameElement) return;
+      const h = Math.ceil(root.getBoundingClientRect().height || root.scrollHeight || 0) + 4;
+      if (h < 80) return;
+      window.frameElement.style.height = h + 'px';
+      window.frameElement.style.minHeight = h + 'px';
+      window.frameElement.style.maxHeight = h + 'px';
+      window.frameElement.setAttribute('height', String(h));
+      let p = window.frameElement.parentElement;
+      let d = 0;
+      while (p && d < 5) {{
+        const tid = (p.getAttribute && p.getAttribute('data-testid')) || '';
+        if (tid === 'stVerticalBlock' || tid === 'stExpanderDetails' || tid === 'stColumn' || p.tagName === 'DETAILS' || p.tagName === 'SECTION') break;
+        p.style.height = h + 'px';
+        p.style.minHeight = h + 'px';
+        p.style.maxHeight = h + 'px';
+        p = p.parentElement;
+        d++;
+      }}
+    }} catch (e) {{}}
+  }}
+  if (typeof ResizeObserver !== 'undefined' && root) {{
+    new ResizeObserver(updateHeight).observe(root);
+  }}
+
+  function getParentScroller() {{
+    try {{
+      const pWin = window.parent || window;
+      const pDoc = (pWin && pWin.document) ? pWin.document : document;
+      const sc = pDoc.querySelector('section[data-testid="stMain"]')
+        || pDoc.querySelector('[data-testid="stAppViewContainer"]')
+        || pDoc.scrollingElement
+        || pDoc.documentElement;
+      return {{ pWin, pDoc, sc }};
+    }} catch (e) {{
+      return null;
+    }}
+  }}
+
+  function saveParentScrollTop() {{
+    const info = getParentScroller();
+    if (!info) return;
+    try {{
+      const pWin = info.pWin;
+      const pDoc = info.pDoc;
+      const sc = info.sc;
+      if (pDoc.querySelector('div[data-testid="stDialog"]')) return;
+      const top = (sc && sc !== pDoc.documentElement && sc !== pDoc.body)
+        ? sc.scrollTop
+        : (pWin.scrollY || pDoc.documentElement.scrollTop || 0);
+      pWin.__agrMgrEditScrollTop = top;
+    }} catch (e) {{}}
+  }}
+
+  (function bindScrollTracker() {{
+    const info = getParentScroller();
+    if (!info) return;
+    try {{
+      const pWin = info.pWin;
+      const pDoc = info.pDoc;
+      const sc = info.sc;
+      const target = (sc && sc !== pDoc.documentElement && sc !== pDoc.body) ? sc : pWin;
+      if (target && !target.__agrMgrScrollTracked) {{
+        target.__agrMgrScrollTracked = true;
+        target.addEventListener('scroll', function() {{
+          try {{
+            if (pDoc.querySelector('div[data-testid="stDialog"]')) return;
+            const curTop = (sc && sc !== pDoc.documentElement && sc !== pDoc.body)
+              ? sc.scrollTop
+              : (pWin.scrollY || pDoc.documentElement.scrollTop || 0);
+            pWin.__agrMgrEditScrollTop = curTop;
+          }} catch (e) {{}}
+        }}, {{ passive: true }});
+      }}
+      saveParentScrollTop();
+    }} catch (e) {{}}
+  }})();
+
+  function dispatchPayload(payload) {{
+    saveParentScrollTop();
+    try {{
+      if (window.parent && window.parent.document) {{
+        const input = window.parent.document.querySelector('input[aria-label="agr_cart_sync_payload"]');
+        if (input) {{
+          const proto = (window.parent.HTMLInputElement || window.HTMLInputElement).prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          const jsonStr = JSON.stringify(payload);
+          if (desc && desc.set) desc.set.call(input, jsonStr);
+          else input.value = jsonStr;
+          if (input._valueTracker) input._valueTracker.setValue('');
+          input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          input.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }}));
+          input.dispatchEvent(new KeyboardEvent('keyup', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }}));
+          input.dispatchEvent(new Event('blur', {{ bubbles: true }}));
+        }}
+      }}
+    }} catch (err) {{}}
+  }}
+
+  function fmtNum(v) {{
+    return (Number.isFinite(v) ? v : 0).toLocaleString('en-US', {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
+  }}
+
+  function collectEdits() {{
+    const edits = {{}};
+    document.querySelectorAll('.mgr-qty-input').forEach(inp => {{
+      const idx = inp.getAttribute('data-idx');
+      let q = parseFloat(inp.value);
+      if (!Number.isFinite(q) || q < 0) q = 0;
+      edits[idx] = Math.round(q * 100) / 100;
+    }});
+    return edits;
+  }}
+
+  function recalc() {{
+    let grand = 0;
+    let modCnt = 0;
+    document.querySelectorAll('.mgr-qty-input').forEach(inp => {{
+      const origQ = parseFloat(inp.getAttribute('data-orig-qty') || '0') || 0;
+      const uPrice = parseFloat(inp.getAttribute('data-unit-price') || '0') || 0;
+      let curQ = parseFloat(inp.value);
+      if (!Number.isFinite(curQ) || curQ < 0) curQ = 0;
+      curQ = Math.round(curQ * 100) / 100;
+      const tot = Math.round(curQ * uPrice * 100) / 100;
+      grand += tot;
+      const tr = inp.closest('tr');
+      if (tr) {{
+        const tc = tr.querySelector('.mgr-tot-cell');
+        if (tc) tc.textContent = fmtNum(tot);
+      }}
+      if (Math.abs(curQ - origQ) >= 0.005) {{
+        inp.classList.add('mgr-qty-modified');
+        modCnt++;
+      }} else {{
+        inp.classList.remove('mgr-qty-modified');
+      }}
+    }});
+    grand = Math.round(grand * 100) / 100;
+    const gEl = document.getElementById('mgr-grand-val');
+    if (gEl) gEl.textContent = fmtNum(grand);
+    const bEl = document.getElementById('mgr-mod-badge');
+    if (bEl) bEl.textContent = modCnt > 0 ? (' (' + modCnt + ' modified — unsaved)') : '';
+    updateHeight();
+    return modCnt;
+  }}
+
+  document.querySelectorAll('.mgr-qty-input').forEach(inp => {{
+    inp.addEventListener('input', recalc);
+    inp.addEventListener('change', function() {{
+      let q = parseFloat(inp.value);
+      if (!Number.isFinite(q) || q < 0) q = 0;
+      inp.value = (Math.round(q * 100) / 100).toFixed(2);
+      const modCnt = recalc();
+      if (modCnt > 0) {{
+        dispatchPayload({{
+          ts: Date.now(),
+          action: 'open_mgr_qty_confirm_popup',
+          edits: collectEdits(),
+        }});
+      }} else {{
+        dispatchPayload({{
+          ts: Date.now(),
+          action: 'update_mgr_qty_draft',
+          edits: collectEdits(),
+        }});
+      }}
+    }});
+  }});
+
+  window.addEventListener('load', updateHeight);
+  window.addEventListener('resize', updateHeight);
+  setTimeout(updateHeight, 60);
+  setTimeout(updateHeight, 220);
+}})();
+</script>
+</body>
+</html>"""
+
+
+def _handle_woi_row_remove(btn_key: str) -> None:
+    """Handle per-row Remove button clicks from `st.data_editor` ButtonColumn (triggers RULE_02 modal)."""
+    click_info = st.session_state.get(btn_key)
+    if not isinstance(click_info, dict) or "row" not in click_info:
+        return
+    try:
+        row_idx = int(click_info["row"])
+    except (TypeError, ValueError):
+        return
+    snap = st.session_state.get("wo_items_snapshot") or []
+    if not (0 <= row_idx < len(snap)):
+        return
+    row_meta = snap[row_idx]
+    if str(row_meta.get("_source", "")) == "Cost Plus":
+        cp_idx = int(row_meta.get("_cp_idx") or 0)
+        if cp_idx >= 1:
+            _request_delete_cost_plus(cp_idx)
+    else:
+        rk = str(row_meta.get("_rk") or "").strip()
+        if rk:
+            st.session_state["pending_delete_agr_rk"] = rk
+            st.session_state["pending_delete_cost_plus_idx"] = None
+            st.session_state["pending_delete_action"] = None
+            st.session_state["play_delete_cost_plus_beep"] = True
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -5325,6 +6883,57 @@ def render_agreement_wo_section() -> None:
         st.session_state["wo_form_hydration_ver"] = 0
     if "agr_wo_notes_input" not in st.session_state:
         st.session_state["agr_wo_notes_input"] = ""
+    if "wo_items_snapshot" not in st.session_state:
+        st.session_state["wo_items_snapshot"] = []
+    if "wo_items_draft" not in st.session_state:
+        st.session_state["wo_items_draft"] = []
+    if "wo_items_editor_ver" not in st.session_state:
+        st.session_state["wo_items_editor_ver"] = 0
+    if "wo_items_source_sig" not in st.session_state:
+        st.session_state["wo_items_source_sig"] = ""
+    if "has_pending_qty_edits" not in st.session_state:
+        st.session_state["has_pending_qty_edits"] = False
+    if "wo_lifecycle_mode" not in st.session_state:
+        st.session_state["wo_lifecycle_mode"] = "create"
+    if "manager_edit_wo_id" not in st.session_state:
+        st.session_state["manager_edit_wo_id"] = ""
+    if "manager_qty_snapshot" not in st.session_state:
+        st.session_state["manager_qty_snapshot"] = []
+    if "manager_qty_draft" not in st.session_state:
+        st.session_state["manager_qty_draft"] = []
+    if "manager_qty_editor_ver" not in st.session_state:
+        st.session_state["manager_qty_editor_ver"] = 0
+    if "manager_edit_snapshot" not in st.session_state:
+        st.session_state["manager_edit_snapshot"] = {}
+    if "manager_edit_draft" not in st.session_state:
+        st.session_state["manager_edit_draft"] = {}
+    if "manager_edit_version" not in st.session_state:
+        st.session_state["manager_edit_version"] = 0
+    if "show_mgr_qty_confirm_popup" not in st.session_state:
+        st.session_state["show_mgr_qty_confirm_popup"] = False
+    if "play_mgr_qty_confirm_beep" not in st.session_state:
+        st.session_state["play_mgr_qty_confirm_beep"] = False
+    if "wo_manager_expanded" not in st.session_state:
+        st.session_state["wo_manager_expanded"] = False
+    if "prev_wo_manager_expanded" not in st.session_state:
+        st.session_state["prev_wo_manager_expanded"] = False
+    if "wo_package_panel_open" not in st.session_state:
+        st.session_state["wo_package_panel_open"] = False
+    if "show_cancel_wo_creation_modal" not in st.session_state:
+        st.session_state["show_cancel_wo_creation_modal"] = False
+    if "play_cancel_wo_creation_beep" not in st.session_state:
+        st.session_state["play_cancel_wo_creation_beep"] = False
+
+    # Apply any committed Cost Plus quantity edits from Work Order Items BEFORE number_input widgets render
+    _pending_cp_qty_updates = st.session_state.pop("_agr_pending_cp_qty_updates", None)
+    if isinstance(_pending_cp_qty_updates, dict):
+        for _cp_k, _cp_q in _pending_cp_qty_updates.items():
+            try:
+                _cp_idx_u = int(_cp_k)
+                if _cp_idx_u >= 1:
+                    st.session_state[f"agr_cp_qty_{_cp_idx_u}"] = round(max(0.0, clean_float(_cp_q, 0.0)), 2)
+            except (TypeError, ValueError):
+                pass
 
     if st.session_state.pop("_agr_reset_wo_mgr_select", False):
         st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
@@ -5457,6 +7066,11 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_draft"] = {}
         st.session_state["agr_cart_sync_payload"] = ""
         st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+        st.session_state["wo_items_snapshot"] = []
+        st.session_state["wo_items_draft"] = []
+        st.session_state["wo_items_source_sig"] = ""
+        st.session_state["has_pending_qty_edits"] = False
+        st.session_state["wo_items_editor_ver"] = int(st.session_state.get("wo_items_editor_ver", 0)) + 1
         _execute_clear_all_cost_plus()
         st.session_state["agr_wo_number_input"] = suggest_next_wo_number(get_wo_history())
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
@@ -5480,6 +7094,14 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_section_filter"] = "Show all"
         st.session_state["agr_page"] = 1
         st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+        st.session_state["wo_items_snapshot"] = []
+        st.session_state["wo_items_draft"] = []
+        st.session_state["wo_items_source_sig"] = ""
+        st.session_state["has_pending_qty_edits"] = False
+        st.session_state["show_woi_qty_confirm_popup"] = False
+        st.session_state["play_woi_qty_confirm_beep"] = False
+        st.session_state["wo_lifecycle_mode"] = "create"
+        st.session_state["wo_items_editor_ver"] = int(st.session_state.get("wo_items_editor_ver", 0)) + 1
         # Clear all Cost Plus rows & inputs
         _execute_clear_all_cost_plus()
         # Reset Work Order Generation Form inputs for a new Work Order
@@ -6029,6 +7651,204 @@ def render_agreement_wo_section() -> None:
             margin: 0 0 14px 0 !important;
             box-shadow: 0 10px 26px rgba(16, 185, 129, 0.20), inset 0 1px 0 rgba(110, 231, 183, 0.24) !important;
         }
+        .woi-native-banner {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(6, 78, 59, 0.48) 100%);
+            border: 1.5px solid rgba(40, 167, 69, 0.72);
+            border-radius: 10px;
+            padding: 9px 13px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            direction: ltr;
+        }
+        .woi-native-title {
+            font-size: 0.96rem;
+            font-weight: 900;
+            color: #4ade80;
+            letter-spacing: 0.01em;
+        }
+        .woi-native-sub {
+            font-size: 0.74rem;
+            font-weight: 700;
+            color: #cbd5e1;
+        }
+        .woi-native-pills {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+        }
+        .woi-native-pill {
+            padding: 3px 9px;
+            border-radius: 7px;
+            background: rgba(16, 185, 129, 0.18);
+            border: 1px solid rgba(52, 211, 153, 0.55);
+            color: #a7f3d0;
+            font-size: 0.75rem;
+            font-weight: 800;
+            white-space: nowrap;
+        }
+        .woi-native-pill-agr {
+            background: rgba(14, 165, 233, 0.16);
+            border: 1px solid rgba(56, 189, 248, 0.55);
+            color: #bae6fd;
+        }
+        .woi-native-pill-cp {
+            background: rgba(234, 88, 12, 0.18);
+            border: 1px solid rgba(251, 146, 60, 0.60);
+            color: #fed7aa;
+        }
+        .woi-native-pill-grand {
+            background: rgba(22, 163, 74, 0.28);
+            border: 1.5px solid rgba(74, 222, 128, 0.75);
+            color: #4ade80;
+        }
+        .woi-native-pill-draft {
+            background: rgba(245, 158, 11, 0.24);
+            border: 1.5px solid rgba(251, 191, 36, 0.80);
+            color: #fde68a;
+        }
+        .woi-editable-qty-note {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 12px;
+            margin: 2px 0 4px 0;
+            border-radius: 8px;
+            background: rgba(14, 165, 233, 0.14);
+            border: 1px solid rgba(56, 189, 248, 0.48);
+            color: #e0f2fe;
+            font-size: 0.80rem;
+            font-weight: 700;
+            line-height: 1.45;
+            direction: ltr;
+        }
+        .woi-native-totals-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 9px 14px;
+            margin-top: 4px;
+            border-radius: 9px;
+            background: rgba(6, 78, 59, 0.62);
+            border: 1.5px solid #28a745;
+            direction: ltr;
+        }
+        .woi-native-totals-subs {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 14px;
+            font-size: 0.80rem;
+            font-weight: 800;
+            color: #cbd5e1;
+        }
+        .woi-native-grand-val {
+            font-size: 0.92rem;
+            font-weight: 900;
+            color: #4ade80;
+        }
+        .woi-qty-confirm-bar {
+            padding: 9px 13px;
+            margin-top: 6px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, rgba(120, 53, 15, 0.72) 0%, rgba(146, 64, 14, 0.52) 100%);
+            border: 1.5px solid rgba(251, 191, 36, 0.78);
+            color: #fef3c7;
+            font-size: 0.84rem;
+            font-weight: 800;
+            line-height: 1.45;
+        }
+        .st-key-woi_clear_all_native_btn button {
+            background: rgba(220, 38, 38, 0.24) !important;
+            border: 1.5px solid rgba(239, 68, 68, 0.75) !important;
+            color: #fecaca !important;
+            font-weight: 800 !important;
+            font-size: 0.80rem !important;
+            border-radius: 8px !important;
+            min-height: 38px !important;
+        }
+        .st-key-woi_clear_all_native_btn button:hover:not(:disabled) {
+            background: rgba(220, 38, 38, 0.52) !important;
+            border-color: #ef4444 !important;
+            color: #ffffff !important;
+        }
+        .st-key-woi_save_qty_edits_btn button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            border: 1.5px solid #86efac !important;
+            color: #ffffff !important;
+            font-weight: 900 !important;
+            border-radius: 9px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 14px rgba(22, 163, 74, 0.35) !important;
+        }
+        .st-key-woi_save_qty_edits_btn button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-woi_cancel_qty_edits_btn button {
+            background: rgba(30, 41, 59, 0.90) !important;
+            border: 1.5px solid rgba(148, 163, 184, 0.65) !important;
+            color: #f1f5f9 !important;
+            font-weight: 800 !important;
+            border-radius: 9px !important;
+            min-height: 40px !important;
+        }
+        .st-key-woi_cancel_qty_edits_btn button:hover {
+            background: rgba(51, 65, 85, 0.95) !important;
+            border-color: #cbd5e1 !important;
+            color: #ffffff !important;
+        }
+        /* Centered Amber/Gold Pop-up Modal for Unsaved Work Order Quantity Edits */
+        div[data-testid="stDialog"] div[role="dialog"]:has(.woi-qty-dialog-marker) {
+            background: linear-gradient(145deg, #92400e 0%, #78350f 55%, #451a03 100%) !important;
+            border: 2.5px solid #fbbf24 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(180, 83, 9, 0.58), 0 0 0 1px rgba(254, 243, 199, 0.30) !important;
+            color: #ffffff !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.woi-qty-dialog-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.woi-qty-dialog-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.woi-qty-dialog-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.woi-qty-dialog-marker) [data-testid="stDialogHeader"] {
+            color: #fef3c7 !important;
+            font-weight: 900 !important;
+        }
+        .st-key-woi_popup_save_btn button,
+        .st-key-mgr_qty_popup_confirm_btn button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            border: 1.5px solid #86efac !important;
+            color: #ffffff !important;
+            font-weight: 900 !important;
+            font-size: 0.96rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.30) !important;
+        }
+        .st-key-woi_popup_save_btn button:hover,
+        .st-key-mgr_qty_popup_confirm_btn button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-woi_popup_cancel_btn button,
+        .st-key-mgr_qty_popup_cancel_btn button {
+            background: rgba(15, 23, 42, 0.82) !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+            color: #ffffff !important;
+            font-weight: 800 !important;
+            font-size: 0.96rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+        }
+        .st-key-woi_popup_cancel_btn button:hover,
+        .st-key-mgr_qty_popup_cancel_btn button:hover {
+            background: rgba(15, 23, 42, 0.98) !important;
+            border-color: #ffffff !important;
+        }
         div[data-testid="stTextInput"]:has(input[aria-label="agr_cart_sync_payload"]) {
             position: fixed !important;
             left: -9999px !important;
@@ -6075,6 +7895,146 @@ def render_agreement_wo_section() -> None:
             sel_pc = str(c_item.get("selected_price_col") or (price_cols[0] if price_cols else ""))
             c_item["selected_price_col"] = sel_pc
             c_item["Unit_Price"] = row_lookup[rk_c]["prices"].get(sel_pc, row_lookup[rk_c]["Unit_Price"])
+
+    if st.session_state.get("show_agr_excel_preview", False):
+        st.markdown(
+            """<style>
+            .st-key-agr_preview_panel {
+                background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(12, 74, 110, 0.42) 55%, rgba(15, 23, 42, 0.96) 100%) !important;
+                border: 2px solid rgba(56, 189, 248, 0.72) !important;
+                border-radius: 14px !important;
+                padding: 14px 16px 14px 16px !important;
+                margin: 6px 0 18px 0 !important;
+                box-shadow: 0 12px 30px rgba(2, 132, 199, 0.28), inset 0 1px 0 rgba(186, 230, 253, 0.24) !important;
+            }
+            .st-key-agr_prev_close_top_btn button,
+            .st-key-agr_prev_close_bot_btn button {
+                background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+                color: #ffffff !important;
+                border: 1.5px solid #fca5a5 !important;
+                font-weight: 900 !important;
+                border-radius: 10px !important;
+                min-height: 42px !important;
+                box-shadow: 0 4px 14px rgba(220, 38, 38, 0.38) !important;
+            }
+            .st-key-agr_prev_close_top_btn button:hover,
+            .st-key-agr_prev_close_bot_btn button:hover {
+                filter: brightness(1.10) !important;
+                transform: translateY(-1px) !important;
+            }
+            .st-key-agr_prev_search_query [data-testid="stWidgetLabel"] p,
+            .st-key-agr_prev_section_filter [data-testid="stWidgetLabel"] p {
+                color: #FBBF24 !important;
+                font-weight: 800 !important;
+            }
+            .st-key-agr_prev_section_filter [data-baseweb="select"] > div {
+                background: #FEF3C7 !important;
+                color: #1E293B !important;
+                font-weight: 700 !important;
+                border: 2px solid #D97706 !important;
+                border-radius: 9px !important;
+                box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22) !important;
+            }
+            .st-key-agr_prev_section_filter [data-baseweb="select"] svg {
+                color: #B45309 !important;
+                fill: #B45309 !important;
+            }
+            </style>""",
+            unsafe_allow_html=True,
+        )
+        with st.container(key="agr_preview_panel"):
+            _pv_hdr_l, _pv_hdr_r = st.columns([4.8, 1.2], gap="small", vertical_alignment="center")
+            with _pv_hdr_l:
+                st.markdown(
+                    (
+                        '<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; '
+                        'gap:10px; padding:10px 14px; margin-bottom:4px; border-radius:11px; '
+                        'background:#15803d; border:1.5px solid #4ade80; color:#ffffff; direction:ltr; '
+                        'box-shadow:0 4px 14px rgba(21, 128, 61, 0.35);">'
+                        '<div>'
+                        '<div style="font-size:1.05rem; font-weight:900; color:#ffffff; letter-spacing:0.01em;">'
+                        '👁️ Agreement Preview — معاينة بنود الاتفاقية (Read-Only)'
+                        '</div>'
+                        '<div style="font-size:0.80rem; font-weight:700; color:#dcfce7; margin-top:2px;">'
+                        'Preview only with full search &amp; category filter — selection &amp; إضافة (✓) are disabled'
+                        '</div>'
+                        '</div>'
+                        f'<span class="agr-panel-pill" style="background:rgba(6, 78, 59, 0.85); border:1px solid #86efac; color:#ffffff;">Loaded Rows: {len(full_df)}</span>'
+                        '</div>'
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with _pv_hdr_r:
+                if st.button(
+                    "✖️ إغلاق المعاينة",
+                    key="agr_prev_close_top_btn",
+                    help="إغلاق معاينة بنود الاتفاقية",
+                    width="stretch",
+                ):
+                    st.session_state["show_agr_excel_preview"] = False
+                    st.rerun()
+
+            pv_c_srch, pv_c_flt = st.columns([2.6, 1.8], gap="small")
+            with pv_c_srch:
+                st.session_state.setdefault("agr_prev_search_query", "")
+                st.text_input(
+                    "🔎 Search (Item, Description, Unit...)",
+                    key="agr_prev_search_query",
+                    placeholder="e.g. C.009, plastering, brick, M2...",
+                    autocomplete="off",
+                )
+            with pv_c_flt:
+                pv_filter_options = ["Show all"] + section_titles
+                if st.session_state.get("agr_prev_section_filter") not in pv_filter_options:
+                    st.session_state["agr_prev_section_filter"] = "Show all"
+
+                def _on_agr_prev_section_change() -> None:
+                    st.session_state["agr_prev_search_query"] = ""
+
+                pv_selected_section = st.selectbox(
+                    "📂 Filter (Category):",
+                    options=pv_filter_options,
+                    key="agr_prev_section_filter",
+                    on_change=_on_agr_prev_section_change,
+                )
+
+            if pv_selected_section and pv_selected_section != "Show all":
+                pv_filtered_df = full_df[full_df["_section_title"] == pv_selected_section].reset_index(drop=True)
+            else:
+                pv_filtered_df = full_df.copy()
+
+            pv_sheet_sig = hashlib.md5(
+                f"prev||{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
+            ).hexdigest()[:6]
+            pv_table_html = _build_agreement_resizable_table_html(
+                filtered_df=pv_filtered_df,
+                excel_cols=excel_cols,
+                code_col=code_col,
+                desc_col=desc_col,
+                unit_col=unit_col,
+                price_cols=price_cols,
+                numeric_cols=numeric_cols,
+                cart={},
+                sheet_sig=pv_sheet_sig,
+                draft={},
+                cart_ver=0,
+                selected_section=str(pv_selected_section or "Show all"),
+                preview_only=True,
+            )
+            pv_est_h = min(700, 120 + max(1, len(pv_filtered_df)) * 42)
+            render_html_iframe(pv_table_html, height=pv_est_h, scrolling=False)
+
+            _pv_bot_l, _pv_bot_m, _pv_bot_r = st.columns([1.8, 1.4, 1.8], gap="small")
+            with _pv_bot_m:
+                if st.button(
+                    "✖️ إغلاق المعاينة (Close Preview)",
+                    key="agr_prev_close_bot_btn",
+                    width="stretch",
+                ):
+                    st.session_state["show_agr_excel_preview"] = False
+                    st.rerun()
+        _render_toast_banner("screen")
+        return
 
     st.markdown(
         """<div style="
@@ -6183,90 +8143,58 @@ def render_agreement_wo_section() -> None:
         </div>""",
         unsafe_allow_html=True,
     )
-    st.markdown(
-        '<div class="section-center-wrap"><div class="section-center-title section-center-title-agr">1- 📋 Agreement Items</div></div>',
-        unsafe_allow_html=True,
+    _is_mgr_editing_any = (
+        str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit"
+        and bool(st.session_state.get("manager_edit_wo_id"))
     )
-    with st.container(key="agr_items_panel"):
-        st.markdown(
-            f"""<div class="agr-panel-hdr">
-                <div>
-                    <div class="agr-panel-title">📋 Agreement Items</div>
-                    <div class="agr-panel-sub">Search, filter by category, choose rate type &amp; quantity, and click ✓ to add to Work Order Items</div>
-                </div>
-                <span class="agr-panel-pill">Loaded Rows: {len(full_df)}</span>
-            </div>""",
-            unsafe_allow_html=True,
-        )
-
-        c_srch, c_flt, c_cart_info = st.columns([2.4, 1.6, 1.0], gap="small")
-
-        with c_srch:
-            st.session_state.setdefault("agr_search_query", "")
-            st.text_input(
-                "🔎 Search (Item, Description, Unit...) and create W.O",
-                key="agr_search_query",
-                placeholder="e.g. C.009, plastering, brick, M2...",
-                autocomplete="off",
+    _wo_is_open = bool(st.session_state.get("wo_package_panel_open", False)) or bool(st.session_state.get("wo_edit_mode", False))
+    _agr_h_l, _agr_h_l2, _agr_h_m, _agr_h_r = st.columns([0.92, 1.08, 1.95, 0.65], gap="small", vertical_alignment="center")
+    with _agr_h_l:
+        if st.button(
+            "➕ Create new Work Order",
+            key="agr_create_new_wo_btn",
+            disabled=(_wo_is_open or _is_mgr_editing_any),
+            help=(
+                "التعديل نشط حالياً في Work Orders Manager — أنهِ التعديل أولاً"
+                if _is_mgr_editing_any
+                else (
+                    "يوجد أمر شغل مفتوح حالياً — قم بإنشائه أو إلغائه أولاً لفتح أمر شغل جديد"
+                    if _wo_is_open
+                    else "فتح بانيل إنشاء أمر شغل جديد (Agreement Items + Cost Plus + Work Order Package)"
+                )
+            ),
+            width="stretch",
+        ):
+            st.session_state["wo_package_panel_open"] = True
+            st.session_state["wo_lifecycle_mode"] = "create"
+            st.session_state["manager_edit_wo_id"] = ""
+            st.session_state["show_mgr_qty_confirm_popup"] = False
+            st.session_state["play_mgr_qty_confirm_beep"] = False
+            st.rerun()
+    with _agr_h_l2:
+        if st.button(
+            "✖️ Cancel Creation of Work Order",
+            key="agr_cancel_create_wo_btn",
+            disabled=(not _wo_is_open or _is_mgr_editing_any),
+            help=(
+                "إلغاء أمر الشغل الجاري العمل عليه ومسح الشاشة والعودة للشاشة الرئيسية"
+                if _wo_is_open
+                else "لا يوجد أمر شغل مفتوح حالياً لإلغائه"
+            ),
+            width="stretch",
+        ):
+            st.session_state["show_cancel_wo_creation_modal"] = True
+            st.session_state["play_cancel_wo_creation_beep"] = True
+            st.rerun()
+    with _agr_h_m:
+        if _wo_is_open:
+            st.markdown(
+                '<div class="section-center-wrap" style="margin:0;"><div class="section-center-title section-center-title-agr">1- 📋 Agreement Items</div></div>',
+                unsafe_allow_html=True,
             )
 
-        with c_flt:
-            filter_options = ["Show all"] + section_titles
-            if st.session_state.get("agr_section_filter") not in filter_options:
-                st.session_state["agr_section_filter"] = "Show all"
-
-            def _on_agr_section_filter_change() -> None:
-                st.session_state["agr_search_query"] = ""
-
-            selected_section = st.selectbox(
-                "📂 Filter (Category):",
-                options=filter_options,
-                key="agr_section_filter",
-                on_change=_on_agr_section_filter_change,
-            )
-
-        with c_cart_info:
-            c_cart_info_ph = st.empty()
-
-        if selected_section and selected_section != "Show all":
-            filtered_df = full_df[full_df["_section_title"] == selected_section].reset_index(drop=True)
-        else:
-            filtered_df = full_df.copy()
-
-        sheet_sig = hashlib.md5(
-            f"{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
-        ).hexdigest()[:6]
-        table_html = _build_agreement_resizable_table_html(
-            filtered_df=filtered_df,
-            excel_cols=excel_cols,
-            code_col=code_col,
-            desc_col=desc_col,
-            unit_col=unit_col,
-            price_cols=price_cols,
-            numeric_cols=numeric_cols,
-            cart=cart,
-            sheet_sig=sheet_sig,
-            draft=draft,
-            cart_ver=int(st.session_state.get("agr_cart_ver", 0)),
-            selected_section=str(selected_section or "Show all"),
-        )
-        est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
-        render_html_iframe(table_html, height=est_height, scrolling=False)
-
-    # ── 4b. Cost Plus Items Section (Directly Below Agreement Items Table) ──
-    COST_PLUS_UNIT_OPTIONS: List[str] = [
-        "m²",
-        "m³",
-        "L. M",
-        "NO",
-        "Lot",
-        "KG",
-    ]
-    _LEGACY_UNIT_MAP: Dict[str, str] = {
-        "square meter": "m²",
-        "cubic meter": "m³",
-    }
-
+    c_cart_info_ph = None
+    cp_items_live: List[Dict[str, Any]] = list(st.session_state.get("agr_cost_plus_items") or [])
     st.markdown(
         """<style>
         div[data-testid="stTextArea"]:has(textarea[aria-label^="CP_DESC_"]) {
@@ -6497,6 +8425,189 @@ def render_agreement_wo_section() -> None:
         }
         .st-key-agr_hist_exp {
             margin-bottom: 4px !important;
+            scroll-margin-top: 72px !important;
+        }
+        /* Stylish Red 'Create new Work Order' Button on Opposite Side (Left) */
+        .st-key-agr_create_new_wo_btn button {
+            background: #DC2626 !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #991B1B !important;
+            font-weight: 900 !important;
+            font-size: 0.90rem !important;
+            letter-spacing: 0.015em !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+            box-shadow: 0 6px 18px rgba(220, 38, 38, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+            transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease !important;
+        }
+        .st-key-agr_create_new_wo_btn button:hover:not(:disabled),
+        .st-key-agr_create_new_wo_btn button:focus-visible:not(:disabled) {
+            background: #B91C1C !important;
+            border-color: #FCA5A5 !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 8px 22px rgba(220, 38, 38, 0.52) !important;
+        }
+        .st-key-agr_create_new_wo_btn button:disabled {
+            background: rgba(30, 41, 59, 0.72) !important;
+            color: #94a3b8 !important;
+            border: 1.5px solid rgba(148, 163, 184, 0.35) !important;
+            box-shadow: none !important;
+            opacity: 0.62 !important;
+            cursor: not-allowed !important;
+        }
+        /* Compact 'Cancel Creation of Work Order' Button beside 'Create new Work Order' */
+        .st-key-agr_cancel_create_wo_btn button {
+            background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fca5a5 !important;
+            font-weight: 900 !important;
+            font-size: 0.84rem !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+            box-shadow: 0 5px 16px rgba(153, 27, 27, 0.36) !important;
+            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
+        }
+        .st-key-agr_cancel_create_wo_btn button:hover:not(:disabled) {
+            filter: brightness(1.12) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 7px 20px rgba(220, 38, 38, 0.50) !important;
+        }
+        .st-key-agr_cancel_create_wo_btn button:disabled {
+            background: rgba(30, 41, 59, 0.72) !important;
+            color: #94a3b8 !important;
+            border: 1.5px solid rgba(148, 163, 184, 0.35) !important;
+            box-shadow: none !important;
+            opacity: 0.52 !important;
+            cursor: not-allowed !important;
+        }
+        .st-key-cancel_wo_create_confirm_btn button {
+            background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #ffffff !important;
+            font-weight: 900 !important;
+            font-size: 0.96rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35) !important;
+        }
+        .st-key-cancel_wo_create_confirm_btn button:hover {
+            background: linear-gradient(135deg, #7f1d1d 0%, #450a0a 100%) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-cancel_wo_create_continue_btn button {
+            background: #000000 !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.78) !important;
+            font-weight: 800 !important;
+            font-size: 0.96rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.40) !important;
+        }
+        .st-key-cancel_wo_create_continue_btn button:hover {
+            background: #18181b !important;
+            border-color: #ffffff !important;
+        }
+        /* Sleek Manager Edit Mode Banner Panel + Left-Side 'إنهاء التعديل' Button */
+        .st-key-mgr_edit_mode_banner_panel {
+            background: linear-gradient(135deg, rgba(120, 53, 15, 0.45) 0%, rgba(30, 41, 59, 0.92) 60%, rgba(15, 23, 42, 0.96) 100%) !important;
+            border: 2px solid rgba(251, 191, 36, 0.78) !important;
+            border-radius: 12px !important;
+            padding: 10px 14px !important;
+            margin: 6px 0 10px 0 !important;
+            box-shadow: 0 8px 22px rgba(180, 83, 9, 0.28), inset 0 1px 0 rgba(254, 243, 199, 0.22) !important;
+        }
+        div[class*="st-key-mgr_exit_edit_hdr_btn_"] button {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fca5a5 !important;
+            font-weight: 900 !important;
+            font-size: 0.92rem !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 5px 16px rgba(220, 38, 38, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
+            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
+        }
+        div[class*="st-key-mgr_exit_edit_hdr_btn_"] button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 7px 20px rgba(220, 38, 38, 0.58) !important;
+        }
+        /* Editable Metadata & Work Description Frame Matching 'Required Quantity' Amber/Gold Style */
+        .st-key-mgr_edit_fields_frame {
+            background: rgba(245, 158, 11, 0.14) !important;
+            border: 2px solid #f59e0b !important;
+            border-radius: 10px !important;
+            padding: 12px 14px 10px 14px !important;
+            margin: 4px 0 10px 0 !important;
+            box-shadow: 0 6px 18px rgba(180, 83, 9, 0.22), inset 0 1px 0 rgba(254, 243, 199, 0.18) !important;
+        }
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] p {
+            color: #fef3c7 !important;
+            font-weight: 800 !important;
+        }
+        .st-key-mgr_edit_fields_frame [data-baseweb="input"],
+        .st-key-mgr_edit_fields_frame [data-baseweb="base-input"],
+        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"] {
+            background: #fef3c7 !important;
+            border: 2px solid #f59e0b !important;
+            border-radius: 7px !important;
+        }
+        .st-key-mgr_edit_fields_frame [data-baseweb="input"]:focus-within,
+        .st-key-mgr_edit_fields_frame [data-baseweb="base-input"]:focus-within,
+        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"]:focus-within {
+            border-color: #d97706 !important;
+            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35) !important;
+        }
+        .st-key-mgr_edit_fields_frame input,
+        .st-key-mgr_edit_fields_frame textarea {
+            background: #fef3c7 !important;
+            color: #1e293b !important;
+            font-weight: 800 !important;
+            caret-color: #b45309 !important;
+        }
+        .st-key-mgr_edit_fields_frame input::placeholder,
+        .st-key-mgr_edit_fields_frame textarea::placeholder {
+            color: #92400e !important;
+            opacity: 0.72 !important;
+        }
+        /* Project Site Dropdown in Manager Edit: Select from list only (disable typing inside box) */
+        div[class*="st-key-mgr_ed_proj_site_"] input {
+            pointer-events: none !important;
+            caret-color: transparent !important;
+            user-select: none !important;
+        }
+        div[class*="st-key-mgr_ed_proj_site_"] [data-baseweb="select"] {
+            cursor: pointer !important;
+        }
+        /* Read-Only Agreement Preview Panel + Close Buttons */
+        .st-key-agr_preview_panel {
+            background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(12, 74, 110, 0.42) 55%, rgba(15, 23, 42, 0.96) 100%) !important;
+            border: 2px solid rgba(56, 189, 248, 0.72) !important;
+            border-radius: 14px !important;
+            padding: 14px 16px 14px 16px !important;
+            margin: 6px 0 18px 0 !important;
+            box-shadow: 0 12px 30px rgba(2, 132, 199, 0.28), inset 0 1px 0 rgba(186, 230, 253, 0.24) !important;
+        }
+        .st-key-agr_prev_close_top_btn button,
+        .st-key-agr_prev_close_bot_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fca5a5 !important;
+            font-weight: 900 !important;
+            border-radius: 10px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.38) !important;
+        }
+        .st-key-agr_prev_close_top_btn button:hover,
+        .st-key-agr_prev_close_bot_btn button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_prev_search_query [data-testid="stWidgetLabel"] p {
+            color: #FBBF24 !important;
+            font-weight: 800 !important;
         }
         .st-key-agr_detailed_cost_exp {
             margin-top: 4px !important;
@@ -7217,255 +9328,337 @@ def render_agreement_wo_section() -> None:
             box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.44) !important;
             transform: translateY(-1px) !important;
         }
-</style>""",
+    </style>""",
         unsafe_allow_html=True,
     )
 
-    st.markdown(
-        '<div class="section-center-wrap"><div class="section-center-title section-center-title-cp">2- ➕ Cost Plus Items</div></div>',
-        unsafe_allow_html=True,
-    )
-    with st.container(key="cost_plus_panel"):
-        st.markdown(
-            """<div class="cp-panel-hdr">
-                <div>
-                    <div class="cp-panel-title">➕ Cost Plus Items</div>
-                    <div class="cp-panel-sub">Add custom non-agreement / Cost Plus items — automatically merged into Work Order Items below</div>
-                </div>
-                <span class="cp-panel-pill">Custom / Non-BOQ Items</span>
-            </div>""",
-            unsafe_allow_html=True,
-        )
-        with st.container(key="cp_top_controls_row"):
-            cp_lbl_col, cp_num_col, cp_tot_col = st.columns([1.25, 0.95, 2.0], gap="small", vertical_alignment="center")
-            with cp_lbl_col:
-                st.markdown(
-                    """<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
-                        justify-content:center; box-sizing:border-box; margin:0; padding:0 12px; border-radius:8px;
-                        background:#065f46; border:1.5px solid #047857;
-                        color:#ecfdf5; font-weight:900; font-size:0.88rem; white-space:nowrap;
-                        box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
-                        🔢 Number of Cost Plus Items
-                    </div>""",
-                    unsafe_allow_html=True,
-                )
-            with cp_num_col:
-                cost_plus_count = int(
-                    st.number_input(
-                        "Number of Cost Plus Items",
-                        min_value=0,
-                        max_value=50,
-                        step=1,
-                        key="agr_cost_plus_count",
-                        label_visibility="collapsed",
-                        help="Enter the number of Cost Plus items (0, 1, 2, 3...) to dynamically generate input rows below.",
-                    )
-                )
-            with cp_tot_col:
-                cp_tot_ph = st.empty()
-
-        cp_items_live: List[Dict[str, Any]] = []
-        cp_grand_total = 0.0
-
-        if cost_plus_count > 0:
-            with st.container(key="cp_items_inner_table"):
-                st.markdown(
-                    """<div dir="ltr" style="margin:0 0 8px 0; padding:7px 10px; border-radius:8px;
-                        background:linear-gradient(135deg, rgba(234,88,12,0.34) 0%, rgba(2,132,199,0.34) 100%);
-                        border:1px solid rgba(56,189,248,0.42); display:grid;
-                        grid-template-columns: 0.32fr 3.15fr 0.60fr 0.60fr 0.94fr 1.10fr 0.98fr 0.44fr;
-                        gap:8px; align-items:center; text-align:center; font-size:0.78rem; font-weight:900;">
-                        <span style="color:#fb923c;">#</span>
-                        <span style="color:#00f5ff; text-align:left; padding-left:4px;">Item Description</span>
-                        <span style="color:#c4b5fd;">T / C</span>
-                        <span style="color:#fb923c;">Unit</span>
-                        <span style="color:#fb923c;">Quantity</span>
-                        <span style="color:#fb923c;">Unit Cost / Rate</span>
-                        <span style="color:#4ade80;">Total (EGP)</span>
-                        <span style="color:#fca5a5;">✕</span>
-                    </div>""",
-                    unsafe_allow_html=True,
-                )
-
-                for cp_i in range(1, cost_plus_count + 1):
-                    r_c1, r_c2, r_cai, r_c3, r_c4, r_c5, r_c6, r_c7 = st.columns(
-                        [0.32, 3.15, 0.60, 0.60, 0.94, 1.10, 0.98, 0.44],
-                        gap="small",
-                        vertical_alignment="top",
-                    )
-                    with r_c1:
-                        st.markdown(
-                            f"""<div style="height:38px; display:flex; align-items:center; justify-content:center;
-                                font-weight:900; color:#fbbf24; font-size:0.92rem; margin:0; padding:0;">
-                                {cp_i}
-                            </div>""",
-                            unsafe_allow_html=True,
-                        )
-                    with r_c2:
-                        cp_desc = st.text_area(
-                            f"CP_DESC_{cp_i}",
-                            key=f"agr_cp_desc_{cp_i}",
-                            height=68,
-                            label_visibility="collapsed",
-                            placeholder=f"Cost Plus Item #{cp_i} description (Arabic / English)...",
-                        )
-                    with r_cai:
-                        b_t_col, b_c_col = st.columns(2, gap="small", vertical_alignment="top")
-                        with b_t_col:
-                            if st.button(
-                                "T",
-                                key=f"cp_ai_t_{cp_i}",
-                                help="Translate Arabic description to English (3 proposals)",
-                                **_BTN_STRETCH_KWARGS,
-                            ):
-                                st.session_state["_agr_trigger_cp_ai"] = (cp_i, "translate")
-                        with b_c_col:
-                            if st.button(
-                                "C",
-                                key=f"cp_ai_c_{cp_i}",
-                                help="Correct & refine description (3 proposals in the same language: Arabic or English)",
-                                **_BTN_STRETCH_KWARGS,
-                            ):
-                                st.session_state["_agr_trigger_cp_ai"] = (cp_i, "refine")
-                    with r_c3:
-                        _u_key = f"cost_plus_unit_{cp_i}"
-                        if _u_key in st.session_state and st.session_state[_u_key] in _LEGACY_UNIT_MAP:
-                            st.session_state[_u_key] = _LEGACY_UNIT_MAP[st.session_state[_u_key]]
-                        _cp_unit_opts = list(COST_PLUS_UNIT_OPTIONS)
-                        if _u_key in st.session_state and st.session_state[_u_key] not in _cp_unit_opts:
-                            _cur_u_val = clean_cell_str(st.session_state[_u_key])
-                            if _cur_u_val and _cur_u_val != "—":
-                                _cp_unit_opts.insert(0, _cur_u_val)
-                            else:
-                                st.session_state[_u_key] = _cp_unit_opts[0]
-                        cp_unit = st.selectbox(
-                            f"CP_UNIT_{cp_i}",
-                            options=_cp_unit_opts,
-                            key=_u_key,
-                            label_visibility="collapsed",
-                        )
-                    with r_c4:
-                        cp_qty = float(
-                            st.number_input(
-                                f"CP_QTY_{cp_i}",
-                                min_value=0.0,
-                                step=1.0,
-                                format="%.2f",
-                                key=f"agr_cp_qty_{cp_i}",
-                                label_visibility="collapsed",
-                            )
-                        )
-                    with r_c5:
-                        cp_rate = float(
-                            st.number_input(
-                                f"CP_RATE_{cp_i}",
-                                min_value=0.0,
-                                step=10.0,
-                                format="%.2f",
-                                key=f"agr_cp_rate_{cp_i}",
-                                label_visibility="collapsed",
-                            )
-                        )
-                    cp_row_total = round(cp_qty * cp_rate, 2)
-                    cp_grand_total += cp_row_total
-                    with r_c6:
-                        st.markdown(
-                            f"""<div dir="ltr" style="height:38px; display:flex; align-items:center; justify-content:center;
-                                box-sizing:border-box; margin:0; padding:0 6px; border-radius:7px;
-                                background:rgba(16,185,129,0.16); border:1px solid rgba(52,211,153,0.55);
-                                color:#34d399; font-weight:900; font-size:0.86rem;">
-                                {cp_row_total:,.2f}
-                            </div>""",
-                            unsafe_allow_html=True,
-                        )
-                    with r_c7:
-                        st.button(
-                            "✕",
-                            key=f"delete_cost_plus_{cp_i}",
-                            help=f"حذف البند رقم {cp_i}",
-                            on_click=_request_delete_cost_plus,
-                            args=(cp_i,),
-                            **_BTN_STRETCH_KWARGS,
-                        )
-                    cp_items_live.append(
-                        {
-                            "index": cp_i,
-                            "Description": str(cp_desc or "").strip(),
-                            "Unit": str(cp_unit or "").strip(),
-                            "Quantity": round(cp_qty, 2),
-                            "Unit_Cost": round(cp_rate, 2),
-                            "Total": cp_row_total,
-                        }
-                    )
-
-            # Bind single-line starting height (38px) + automatic vertical grow on wrap (also re-runs whenever any CP description changes, e.g. after T/C translation)
-            _cp_desc_sig = hashlib.md5(
-                "||".join(str(it.get("Description", "")) for it in cp_items_live).encode("utf-8")
-            ).hexdigest()[:10]
-            render_html_iframe(
-                f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-                <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
-                <script>
-                /* cp_desc_sig:{_cp_desc_sig} */
-                (function() {{
-                  try {{
-                    var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
-                    function resizeTA(ta) {{
-                      if (!ta) return;
-                      ta.style.minHeight = '38px';
-                      ta.style.maxHeight = 'none';
-                      ta.style.overflowY = 'hidden';
-                      ta.style.height = '0px';
-                      var nextH = Math.max(38, ta.scrollHeight + 4);
-                      ta.style.height = nextH + 'px';
-                      var wrap = ta.closest('div[data-baseweb="textarea"]');
-                      if (wrap) {{
-                        wrap.style.minHeight = '38px';
-                        wrap.style.maxHeight = 'none';
-                        wrap.style.height = 'auto';
-                      }}
-                      var baseIn = ta.closest('div[data-baseweb="base-input"]');
-                      if (baseIn) {{
-                        baseIn.style.minHeight = '38px';
-                        baseIn.style.maxHeight = 'none';
-                        baseIn.style.height = 'auto';
-                      }}
-                    }}
-                    function bindAll() {{
-                      var tas = pDoc.querySelectorAll('textarea[aria-label^="CP_DESC_"]');
-                      tas.forEach(function(ta) {{
-                        resizeTA(ta);
-                        if (!ta.dataset.cpAutogrowBound) {{
-                          ta.dataset.cpAutogrowBound = '1';
-                          ta.addEventListener('input', function() {{ resizeTA(ta); }});
-                          ta.addEventListener('change', function() {{ resizeTA(ta); }});
-                          ta.addEventListener('keyup', function() {{ resizeTA(ta); }});
-                        }}
-                      }});
-                    }}
-                    bindAll();
-                    setTimeout(bindAll, 80);
-                    setTimeout(bindAll, 240);
-                    setTimeout(bindAll, 550);
-                  }} catch (e) {{}}
-                }})();
-                </script></body></html>""",
-                height=0,
-                scrolling=False,
+    if _wo_is_open:
+        with st.container(key="agr_items_panel"):
+            st.markdown(
+                f"""<div class="agr-panel-hdr">
+                    <div>
+                        <div class="agr-panel-title">📋 Agreement Items</div>
+                        <div class="agr-panel-sub">Search, filter by category, choose rate type &amp; quantity, and click ✓ to add to Work Order Items</div>
+                    </div>
+                    <span class="agr-panel-pill">Loaded Rows: {len(full_df)}</span>
+                </div>""",
+                unsafe_allow_html=True,
             )
 
-        st.session_state["agr_cost_plus_items"] = cp_items_live
+            c_srch, c_flt, c_cart_info = st.columns([2.4, 1.6, 1.0], gap="small")
 
-        cp_tot_ph.markdown(
-            f"""<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
-                justify-content:center; box-sizing:border-box; margin:0; padding:0 14px; border-radius:8px;
-                background:#065f46; border:1.5px solid #047857;
-                color:#ecfdf5; font-weight:800; font-size:0.88rem; text-align:center;
-                box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
-                Cost Plus Total ({cost_plus_count} item{'s' if cost_plus_count != 1 else ''}): {cp_grand_total:,.2f} EGP
-            </div>""",
+            with c_srch:
+                st.session_state.setdefault("agr_search_query", "")
+                st.text_input(
+                    "🔎 Search (Item, Description, Unit...) and create W.O",
+                    key="agr_search_query",
+                    placeholder="e.g. C.009, plastering, brick, M2...",
+                    autocomplete="off",
+                )
+
+            with c_flt:
+                filter_options = ["Show all"] + section_titles
+                if st.session_state.get("agr_section_filter") not in filter_options:
+                    st.session_state["agr_section_filter"] = "Show all"
+
+                def _on_agr_section_filter_change() -> None:
+                    st.session_state["agr_search_query"] = ""
+
+                selected_section = st.selectbox(
+                    "📂 Filter (Category):",
+                    options=filter_options,
+                    key="agr_section_filter",
+                    on_change=_on_agr_section_filter_change,
+                )
+
+            with c_cart_info:
+                c_cart_info_ph = st.empty()
+
+            if selected_section and selected_section != "Show all":
+                filtered_df = full_df[full_df["_section_title"] == selected_section].reset_index(drop=True)
+            else:
+                filtered_df = full_df.copy()
+
+            sheet_sig = hashlib.md5(
+                f"{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
+            ).hexdigest()[:6]
+            table_html = _build_agreement_resizable_table_html(
+                filtered_df=filtered_df,
+                excel_cols=excel_cols,
+                code_col=code_col,
+                desc_col=desc_col,
+                unit_col=unit_col,
+                price_cols=price_cols,
+                numeric_cols=numeric_cols,
+                cart=cart,
+                sheet_sig=sheet_sig,
+                draft=draft,
+                cart_ver=int(st.session_state.get("agr_cart_ver", 0)),
+                selected_section=str(selected_section or "Show all"),
+            )
+            est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
+            render_html_iframe(table_html, height=est_height, scrolling=False)
+
+        # ── 4b. Cost Plus Items Section (Directly Below Agreement Items Table) ──
+        COST_PLUS_UNIT_OPTIONS: List[str] = [
+            "m²",
+            "m³",
+            "L. M",
+            "NO",
+            "Lot",
+            "KG",
+        ]
+        _LEGACY_UNIT_MAP: Dict[str, str] = {
+            "square meter": "m²",
+            "cubic meter": "m³",
+        }
+
+
+        st.markdown(
+            '<div class="section-center-wrap"><div class="section-center-title section-center-title-cp">2- ➕ Cost Plus Items</div></div>',
             unsafe_allow_html=True,
         )
+        with st.container(key="cost_plus_panel"):
+            st.markdown(
+                """<div class="cp-panel-hdr">
+                    <div>
+                        <div class="cp-panel-title">➕ Cost Plus Items</div>
+                        <div class="cp-panel-sub">Add custom non-agreement / Cost Plus items — automatically merged into Work Order Items below</div>
+                    </div>
+                    <span class="cp-panel-pill">Custom / Non-BOQ Items</span>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+            with st.container(key="cp_top_controls_row"):
+                cp_lbl_col, cp_num_col, cp_tot_col = st.columns([1.25, 0.95, 2.0], gap="small", vertical_alignment="center")
+                with cp_lbl_col:
+                    st.markdown(
+                        """<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
+                            justify-content:center; box-sizing:border-box; margin:0; padding:0 12px; border-radius:8px;
+                            background:#065f46; border:1.5px solid #047857;
+                            color:#ecfdf5; font-weight:900; font-size:0.88rem; white-space:nowrap;
+                            box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
+                            🔢 Number of Cost Plus Items
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                with cp_num_col:
+                    cost_plus_count = int(
+                        st.number_input(
+                            "Number of Cost Plus Items",
+                            min_value=0,
+                            max_value=50,
+                            step=1,
+                            key="agr_cost_plus_count",
+                            label_visibility="collapsed",
+                            help="Enter the number of Cost Plus items (0, 1, 2, 3...) to dynamically generate input rows below.",
+                        )
+                    )
+                with cp_tot_col:
+                    cp_tot_ph = st.empty()
+
+            cp_items_live: List[Dict[str, Any]] = []
+            cp_grand_total = 0.0
+
+            if cost_plus_count > 0:
+                with st.container(key="cp_items_inner_table"):
+                    st.markdown(
+                        """<div dir="ltr" style="margin:0 0 8px 0; padding:7px 10px; border-radius:8px;
+                            background:linear-gradient(135deg, rgba(234,88,12,0.34) 0%, rgba(2,132,199,0.34) 100%);
+                            border:1px solid rgba(56,189,248,0.42); display:grid;
+                            grid-template-columns: 0.32fr 3.15fr 0.60fr 0.60fr 0.94fr 1.10fr 0.98fr 0.44fr;
+                            gap:8px; align-items:center; text-align:center; font-size:0.78rem; font-weight:900;">
+                            <span style="color:#fb923c;">#</span>
+                            <span style="color:#00f5ff; text-align:left; padding-left:4px;">Item Description</span>
+                            <span style="color:#c4b5fd;">T / C</span>
+                            <span style="color:#fb923c;">Unit</span>
+                            <span style="color:#fb923c;">Quantity</span>
+                            <span style="color:#fb923c;">Unit Cost / Rate</span>
+                            <span style="color:#4ade80;">Total (EGP)</span>
+                            <span style="color:#fca5a5;">✕</span>
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+
+                    for cp_i in range(1, cost_plus_count + 1):
+                        r_c1, r_c2, r_cai, r_c3, r_c4, r_c5, r_c6, r_c7 = st.columns(
+                            [0.32, 3.15, 0.60, 0.60, 0.94, 1.10, 0.98, 0.44],
+                            gap="small",
+                            vertical_alignment="top",
+                        )
+                        with r_c1:
+                            st.markdown(
+                                f"""<div style="height:38px; display:flex; align-items:center; justify-content:center;
+                                    font-weight:900; color:#fbbf24; font-size:0.92rem; margin:0; padding:0;">
+                                    {cp_i}
+                                </div>""",
+                                unsafe_allow_html=True,
+                            )
+                        with r_c2:
+                            cp_desc = st.text_area(
+                                f"CP_DESC_{cp_i}",
+                                key=f"agr_cp_desc_{cp_i}",
+                                height=68,
+                                label_visibility="collapsed",
+                                placeholder=f"Cost Plus Item #{cp_i} description (Arabic / English)...",
+                            )
+                        with r_cai:
+                            b_t_col, b_c_col = st.columns(2, gap="small", vertical_alignment="top")
+                            with b_t_col:
+                                if st.button(
+                                    "T",
+                                    key=f"cp_ai_t_{cp_i}",
+                                    help="Translate Arabic description to English (3 proposals)",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    st.session_state["_agr_trigger_cp_ai"] = (cp_i, "translate")
+                            with b_c_col:
+                                if st.button(
+                                    "C",
+                                    key=f"cp_ai_c_{cp_i}",
+                                    help="Correct & refine description (3 proposals in the same language: Arabic or English)",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    st.session_state["_agr_trigger_cp_ai"] = (cp_i, "refine")
+                        with r_c3:
+                            _u_key = f"cost_plus_unit_{cp_i}"
+                            if _u_key in st.session_state and st.session_state[_u_key] in _LEGACY_UNIT_MAP:
+                                st.session_state[_u_key] = _LEGACY_UNIT_MAP[st.session_state[_u_key]]
+                            _cp_unit_opts = list(COST_PLUS_UNIT_OPTIONS)
+                            if _u_key in st.session_state and st.session_state[_u_key] not in _cp_unit_opts:
+                                _cur_u_val = clean_cell_str(st.session_state[_u_key])
+                                if _cur_u_val and _cur_u_val != "—":
+                                    _cp_unit_opts.insert(0, _cur_u_val)
+                                else:
+                                    st.session_state[_u_key] = _cp_unit_opts[0]
+                            cp_unit = st.selectbox(
+                                f"CP_UNIT_{cp_i}",
+                                options=_cp_unit_opts,
+                                key=_u_key,
+                                label_visibility="collapsed",
+                            )
+                        with r_c4:
+                            cp_qty = float(
+                                st.number_input(
+                                    f"CP_QTY_{cp_i}",
+                                    min_value=0.0,
+                                    step=1.0,
+                                    format="%.2f",
+                                    key=f"agr_cp_qty_{cp_i}",
+                                    label_visibility="collapsed",
+                                )
+                            )
+                        with r_c5:
+                            cp_rate = float(
+                                st.number_input(
+                                    f"CP_RATE_{cp_i}",
+                                    min_value=0.0,
+                                    step=10.0,
+                                    format="%.2f",
+                                    key=f"agr_cp_rate_{cp_i}",
+                                    label_visibility="collapsed",
+                                )
+                            )
+                        cp_row_total = round(cp_qty * cp_rate, 2)
+                        cp_grand_total += cp_row_total
+                        with r_c6:
+                            st.markdown(
+                                f"""<div dir="ltr" style="height:38px; display:flex; align-items:center; justify-content:center;
+                                    box-sizing:border-box; margin:0; padding:0 6px; border-radius:7px;
+                                    background:rgba(16,185,129,0.16); border:1px solid rgba(52,211,153,0.55);
+                                    color:#34d399; font-weight:900; font-size:0.86rem;">
+                                    {cp_row_total:,.2f}
+                                </div>""",
+                                unsafe_allow_html=True,
+                            )
+                        with r_c7:
+                            st.button(
+                                "✕",
+                                key=f"delete_cost_plus_{cp_i}",
+                                help=f"حذف البند رقم {cp_i}",
+                                on_click=_request_delete_cost_plus,
+                                args=(cp_i,),
+                                **_BTN_STRETCH_KWARGS,
+                            )
+                        cp_items_live.append(
+                            {
+                                "index": cp_i,
+                                "Description": str(cp_desc or "").strip(),
+                                "Unit": str(cp_unit or "").strip(),
+                                "Quantity": round(cp_qty, 2),
+                                "Unit_Cost": round(cp_rate, 2),
+                                "Total": cp_row_total,
+                            }
+                        )
+
+                # Bind single-line starting height (38px) + automatic vertical grow on wrap (also re-runs whenever any CP description changes, e.g. after T/C translation)
+                _cp_desc_sig = hashlib.md5(
+                    "||".join(str(it.get("Description", "")) for it in cp_items_live).encode("utf-8")
+                ).hexdigest()[:10]
+                render_html_iframe(
+                    f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+                    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+                    <script>
+                    /* cp_desc_sig:{_cp_desc_sig} */
+                    (function() {{
+                      try {{
+                        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+                        function resizeTA(ta) {{
+                          if (!ta) return;
+                          ta.style.minHeight = '38px';
+                          ta.style.maxHeight = 'none';
+                          ta.style.overflowY = 'hidden';
+                          ta.style.height = '0px';
+                          var nextH = Math.max(38, ta.scrollHeight + 4);
+                          ta.style.height = nextH + 'px';
+                          var wrap = ta.closest('div[data-baseweb="textarea"]');
+                          if (wrap) {{
+                            wrap.style.minHeight = '38px';
+                            wrap.style.maxHeight = 'none';
+                            wrap.style.height = 'auto';
+                          }}
+                          var baseIn = ta.closest('div[data-baseweb="base-input"]');
+                          if (baseIn) {{
+                            baseIn.style.minHeight = '38px';
+                            baseIn.style.maxHeight = 'none';
+                            baseIn.style.height = 'auto';
+                          }}
+                        }}
+                        function bindAll() {{
+                          var tas = pDoc.querySelectorAll('textarea[aria-label^="CP_DESC_"]');
+                          tas.forEach(function(ta) {{
+                            resizeTA(ta);
+                            if (!ta.dataset.cpAutogrowBound) {{
+                              ta.dataset.cpAutogrowBound = '1';
+                              ta.addEventListener('input', function() {{ resizeTA(ta); }});
+                              ta.addEventListener('change', function() {{ resizeTA(ta); }});
+                              ta.addEventListener('keyup', function() {{ resizeTA(ta); }});
+                            }}
+                          }});
+                        }}
+                        bindAll();
+                        setTimeout(bindAll, 80);
+                        setTimeout(bindAll, 240);
+                        setTimeout(bindAll, 550);
+                      }} catch (e) {{}}
+                    }})();
+                    </script></body></html>""",
+                    height=0,
+                    scrolling=False,
+                )
+
+            st.session_state["agr_cost_plus_items"] = cp_items_live
+
+            cp_tot_ph.markdown(
+                f"""<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
+                    justify-content:center; box-sizing:border-box; margin:0; padding:0 14px; border-radius:8px;
+                    background:#065f46; border:1.5px solid #047857;
+                    color:#ecfdf5; font-weight:800; font-size:0.88rem; text-align:center;
+                    box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
+                    Cost Plus Total ({cost_plus_count} item{'s' if cost_plus_count != 1 else ''}): {cp_grand_total:,.2f} EGP
+                </div>""",
+                unsafe_allow_html=True,
+            )
 
     # Trigger Cost Plus AI Translate (T) / Correct (C) floating modal when clicked
     _cp_ai_trig = st.session_state.pop("_agr_trigger_cp_ai", None)
@@ -7507,8 +9700,33 @@ def render_agreement_wo_section() -> None:
             play_warning_sound(force=True)
         _show_delete_cost_plus_dialog()
         _dialog_opened_this_run = True
+    elif st.session_state.get("show_cancel_wo_creation_modal", False):
+        if st.session_state.get("play_cancel_wo_creation_beep", False):
+            st.session_state["play_cancel_wo_creation_beep"] = False
+            play_warning_sound(force=True)
+        _show_cancel_wo_creation_dialog()
+        _dialog_opened_this_run = True
     elif st.session_state.get("cp_ai_modal_open", False):
         _show_cost_plus_ai_dialog()
+        _dialog_opened_this_run = True
+    elif (
+        st.session_state.get("show_mgr_qty_confirm_popup", False)
+        and str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit"
+    ):
+        if st.session_state.get("play_mgr_qty_confirm_beep", False):
+            st.session_state["play_mgr_qty_confirm_beep"] = False
+            play_warning_sound(force=True)
+        _show_manager_qty_confirm_dialog()
+        _dialog_opened_this_run = True
+    elif (
+        st.session_state.get("show_woi_qty_confirm_popup", False)
+        and st.session_state.get("has_pending_qty_edits", False)
+        and str(st.session_state.get("wo_lifecycle_mode", "create")) == "create"
+    ):
+        if st.session_state.get("play_woi_qty_confirm_beep", False):
+            st.session_state["play_woi_qty_confirm_beep"] = False
+            play_warning_sound(force=True)
+        _show_woi_qty_confirm_dialog()
         _dialog_opened_this_run = True
 
     # Update top live count pill with combined Agreement + active Cost Plus count
@@ -7537,14 +9755,15 @@ def render_agreement_wo_section() -> None:
         if isinstance(it, dict) and round(clean_float(it.get("qty", 0.0), 0.0), 2) > 0
     )
     unified_wo_count = valid_agr_count + len(active_cp_live)
-    c_cart_info_ph.markdown(
-        f"""<div dir="ltr" style="direction:ltr; margin-top:26px; padding:7px 10px; border-radius:8px;
-            background:#065f46; border:1.5px solid #047857; color:#ecfdf5;
-            font-weight:800; text-align:center; box-shadow:0 3px 10px rgba(6, 95, 70, 0.25);">
-            Work Order Items: {unified_wo_count}
-        </div>""",
-        unsafe_allow_html=True,
-    )
+    if c_cart_info_ph is not None:
+        c_cart_info_ph.markdown(
+            f"""<div dir="ltr" style="direction:ltr; margin-top:26px; padding:7px 10px; border-radius:8px;
+                background:#065f46; border:1.5px solid #047857; color:#ecfdf5;
+                font-weight:800; text-align:center; box-shadow:0 3px 10px rgba(6, 95, 70, 0.25);">
+                Work Order Items: {unified_wo_count}
+            </div>""",
+            unsafe_allow_html=True,
+        )
 
     # ── 4c & 5. Combined Gray Outer Frame Wrapping Both Work Order Items & Work Order Generation Form ──
     history = get_wo_history()
@@ -7573,207 +9792,248 @@ def render_agreement_wo_section() -> None:
     if "agr_wo_gemini_model" not in st.session_state:
         st.session_state["agr_wo_gemini_model"] = GEMINI_WO_MODELS[0]
 
-    st.markdown(
-        '<div class="section-center-wrap"><div class="section-center-title section-center-title-wo">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</div></div>',
-        unsafe_allow_html=True,
-    )
-    with st.container(key="wo_combined_outer_frame"):
+    submitted_wo_new = False
+    submitted_wo_update = False
+    if _wo_is_open:
         st.markdown(
-            """<div class="wo-outer-frame-hdr">
-                <span>🧾 Work Order Package — Work Order Items &amp; Generation Form</span>
-                <span style="font-size:0.78rem; color:#cbd5e1; font-weight:700;">Review combined items &amp; generate Work Order</span>
-            </div>""",
+            '<div class="section-center-wrap"><div class="section-center-title section-center-title-wo">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</div></div>',
             unsafe_allow_html=True,
         )
-
-        # ── 4c. Styled Panel 3: Unified Work Order Items (Emerald Green Theme) ──
-        with st.container(key="wo_items_unified_panel"):
-            woi_html = _build_work_order_items_table_html(cart, cp_items_live)
-            woi_est_height = min(500, 160 + max(1, unified_wo_count) * 40)
-            render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
-
-        # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
-        with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
+        with st.container(key="wo_combined_outer_frame"):
             st.markdown(
-                '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
+                """<div class="wo-outer-frame-hdr">
+                    <span>🧾 Work Order Package — Work Order Items &amp; Generation Form</span>
+                    <span style="font-size:0.78rem; color:#cbd5e1; font-weight:700;">Review combined items &amp; generate Work Order</span>
+                </div>""",
                 unsafe_allow_html=True,
-                width="content",
             )
-            st.markdown(
-                '<div class="wo-gen-hdr-spacer" aria-hidden="true"></div>',
-                unsafe_allow_html=True,
-                width="content",
-            )
-            if st.button(
-                "Preview the names of saved work orders",
-                key="agr_preview_wo_names_btn",
-                help="Preview the names of saved work orders — عرض أسماء الـ Work Orders المحفوظة لتجنب التكرار",
-            ):
-                st.session_state["show_wo_names_preview"] = True
-                st.rerun()
 
-        with st.container(border=True):
-            _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
-            _editing_wo_no = str(st.session_state.get("agr_wo_editing_number") or "").strip()
-            _is_edit_mode_active = bool(st.session_state.get("wo_edit_mode", False)) and bool(_editing_wo_id)
-            if _is_edit_mode_active:
-                eb_c1, eb_c2 = st.columns([3.4, 1.2], vertical_alignment="center")
-                with eb_c1:
-                    st.markdown(
-                        f"""<div dir="auto" style="padding:8px 12px; border-radius:8px;
-                            background:rgba(245,158,11,0.16); border:1.5px solid rgba(251,191,36,0.65);
-                            color:#fef3c7; font-size:0.9rem; font-weight:800;">
-                            ✏️ Editing Saved Work Order: <span style="color:#fbbf24;">{html.escape(_editing_wo_no or _editing_wo_id)}</span>
-                            — Modify items/details below, then click <em>Update Saved Work Order</em> or <em>إلغاء</em>.
-                        </div>""",
-                        unsafe_allow_html=True,
-                    )
-                with eb_c2:
-                    if st.button("✖️ إلغاء", key="agr_wo_cancel_edit_btn", **_BTN_STRETCH_KWARGS):
-                        st.session_state["_agr_pending_wo_cancel_edit"] = True
-                        st.rerun()
-
-            f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([1.15, 0.95, 1.55])
-            with f_r1_c1:
-                wo_number = st.text_input(
-                    "🔢 Work Order No. (W.O No.):",
-                    key="agr_wo_number_input",
+            # ── 4c. Styled Panel 3: Unified Work Order Items (Stage 1 — Pre-Creation Draft Only) ──
+            with st.container(key="wo_items_unified_panel"):
+                committed_wo_rows = _build_wo_items_records(cart, cp_items_live)
+                _sync_wo_items_state(committed_wo_rows)
+                _is_stage1_create = (
+                    str(st.session_state.get("wo_lifecycle_mode", "create")) == "create"
+                    and not bool(st.session_state.get("wo_edit_mode", False))
                 )
-            with f_r1_c2:
-                st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
-                issue_date = st.date_input(
-                    "📅 Issue Date:",
-                    key="agr_wo_issue_date_input",
+                editor_ver = int(st.session_state.get("wo_items_editor_ver", 0))
+                draft_rows_live: List[Dict[str, Any]] = st.session_state.get("wo_items_draft") or []
+                draft_qty_map = (
+                    {
+                        str(r.get("_row_id", "")): round(clean_float(r.get("Quantity", 0.0), 0.0), 2)
+                        for r in draft_rows_live
+                        if isinstance(r, dict) and r.get("_row_id")
+                    }
+                    if _is_stage1_create
+                    else {}
                 )
-            with f_r1_c3:
-                saved_projects = get_projects_list()
-                proj_options: List[str] = [_PROJECT_NONE_OPTION] + saved_projects
-                cur_proj_state = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
-                if not cur_proj_state:
-                    st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
-                elif cur_proj_state != _PROJECT_NONE_OPTION and cur_proj_state not in proj_options:
-                    # Keep legacy / deleted project name visible when editing an older Work Order
-                    proj_options.append(cur_proj_state)
-
-                proj_sel_col, proj_btn_col = st.columns([2.75, 1.7], gap="small", vertical_alignment="bottom")
-                with proj_sel_col:
-                    project_site_sel = st.selectbox(
-                        "🏗️ Project / Site:",
-                        options=proj_options,
-                        key="agr_wo_project_site_input",
-                    )
-                with proj_btn_col:
-                    if st.button(
-                        "⚙️ ادارة اسماء المشاريع",
-                        key="agr_open_projects_mgr_btn",
-                        **_BTN_STRETCH_KWARGS,
-                    ):
-                        st.session_state["agr_projects_mgr_open"] = True
-                        st.session_state["agr_proj_pending_del_name"] = ""
-                        st.rerun()
-
-                project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
-
-            f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
-            with f_r2_c1:
-                contractor_name = st.text_input(
-                    "🏢 Contractor / Company Name:",
-                    placeholder="Enter contractor or company name...",
-                    key="agr_wo_contractor_input",
+                woi_html = _build_work_order_items_table_html(
+                    cart,
+                    cp_items_live,
+                    draft_qty_map=draft_qty_map,
+                    editor_ver=editor_ver,
+                    allow_qty_edit=_is_stage1_create,
                 )
-            with f_r2_c2:
-                exec_duration = st.text_input(
-                    "⏱️ Execution Duration (Optional):",
-                    placeholder="e.g. 30 Days",
-                    key="agr_wo_duration_input",
-                )
+                woi_est_height = min(580, 210 + max(1, unified_wo_count) * 44)
+                render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
 
-            work_description = st.text_area(
-                "📋 Work Description / Scope of Work:",
-                height=110,
-                placeholder="Write scope of work in Arabic or English... (T: Translate Arabic → English | C: Correct & Refine in same language: Arabic or English)",
-                key="agr_wo_work_desc",
-            )
-            _bind_work_desc_auto_bidi(work_description)
-
-            ai_btn_c1, ai_btn_c2 = st.columns(2)
-            with ai_btn_c1:
-                btn_translate_en = st.button(
-                    "🌐 Translate to English (T)",
-                    key="agr_wo_ai_translate_btn",
-                    help="Translate Arabic description to English (3 proposals) — Arabic → English only.",
-                    **_BTN_STRETCH_KWARGS,
+            # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
+            with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
+                st.markdown(
+                    '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
+                    unsafe_allow_html=True,
+                    width="content",
                 )
-            with ai_btn_c2:
-                btn_correct_refine = st.button(
-                    "✨ Correct & Refine (C)",
-                    key="agr_wo_ai_refine_btn",
-                    help="Correct & refine description (3 proposals in the same language: Arabic or English).",
-                    **_BTN_STRETCH_KWARGS,
+                st.markdown(
+                    '<div class="wo-gen-hdr-spacer" aria-hidden="true"></div>',
+                    unsafe_allow_html=True,
+                    width="content",
                 )
+                if st.button(
+                    "Preview the names of saved work orders",
+                    key="agr_preview_wo_names_btn",
+                    help="Preview the names of saved work orders — عرض أسماء الـ Work Orders المحفوظة لتجنب التكرار",
+                ):
+                    st.session_state["show_wo_names_preview"] = True
+                    st.rerun()
 
-            if btn_translate_en or btn_correct_refine:
-                ai_mode = "translate" if btn_translate_en else "refine"
-                _wd_src_text = str(work_description or "").strip()
-                _wd_has_arabic = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", _wd_src_text))
-                if ai_mode == "translate" and not _wd_has_arabic:
-                    # Translate (T) only translates Arabic -> English; do nothing for English/non-Arabic text
-                    pass
-                else:
-                    st.session_state["agr_wo_ai_applied_notice"] = ""
-                    st.session_state["agr_wo_ai_error"] = ""
-                    st.session_state["agr_wo_ai_proposals"] = []
-                    st.session_state["cp_ai_modal_open"] = False
-                    spinner_msg = (
-                        "🌐 Translating Work Description into 3 English engineering proposals..."
-                        if ai_mode == "translate"
-                        else "✨ Proofreading & refining Work Description into 3 proposals..."
-                    )
-                    with st.spinner(spinner_msg):
-                        proposals_res, err_res = call_wo_ai_assistant(
-                            text=_wd_src_text,
-                            mode=ai_mode,
-                            model_name=st.session_state.get("agr_wo_gemini_model", GEMINI_WO_MODELS[0]),
+            with st.container(border=True):
+                _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
+                _editing_wo_no = str(st.session_state.get("agr_wo_editing_number") or "").strip()
+                _is_edit_mode_active = bool(st.session_state.get("wo_edit_mode", False)) and bool(_editing_wo_id)
+                if _is_edit_mode_active:
+                    eb_c1, eb_c2 = st.columns([3.4, 1.2], vertical_alignment="center")
+                    with eb_c1:
+                        st.markdown(
+                            f"""<div dir="auto" style="padding:8px 12px; border-radius:8px;
+                                background:rgba(245,158,11,0.16); border:1.5px solid rgba(251,191,36,0.65);
+                                color:#fef3c7; font-size:0.9rem; font-weight:800;">
+                                ✏️ Editing Saved Work Order: <span style="color:#fbbf24;">{html.escape(_editing_wo_no or _editing_wo_id)}</span>
+                                — Modify items/details below, then click <em>Update Saved Work Order</em> or <em>إلغاء</em>.
+                            </div>""",
+                            unsafe_allow_html=True,
                         )
-                    st.session_state["agr_wo_ai_proposals"] = proposals_res or []
-                    st.session_state["agr_wo_ai_mode"] = ai_mode
-                    st.session_state["agr_wo_ai_error"] = str(err_res or "")
-                    st.session_state["wo_ai_modal_open"] = True
+                    with eb_c2:
+                        if st.button("✖️ إلغاء", key="agr_wo_cancel_edit_btn", **_BTN_STRETCH_KWARGS):
+                            st.session_state["_agr_pending_wo_cancel_edit"] = True
+                            st.rerun()
 
-            if st.session_state.get("agr_wo_ai_applied_notice"):
-                st.success(st.session_state["agr_wo_ai_applied_notice"])
+                f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([1.15, 0.95, 1.55])
+                with f_r1_c1:
+                    def _on_create_wo_no_change() -> None:
+                        _cand_no = str(st.session_state.get("agr_wo_number_input") or "").strip()
+                        if not _cand_no:
+                            return
+                        _cur_ed_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
+                        for _rec_c in get_wo_history():
+                            if not isinstance(_rec_c, dict):
+                                continue
+                            if _cur_ed_id and str(_rec_c.get("id", "")).strip() == _cur_ed_id:
+                                continue
+                            if str(_rec_c.get("wo_number", "")).strip().lower() == _cand_no.lower():
+                                st.session_state["_agr_live_dup_wo_modal"] = _cand_no
+                                break
 
-            if st.session_state.get("wo_ai_modal_open", False) and not _dialog_opened_this_run:
-                _show_wo_ai_dialog()
-                _dialog_opened_this_run = True
+                    wo_number = st.text_input(
+                        "🔢 Work Order No. (W.O No.):",
+                        key="agr_wo_number_input",
+                        on_change=_on_create_wo_no_change,
+                    )
+                with f_r1_c2:
+                    st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
+                    issue_date = st.date_input(
+                        "📅 Issue Date:",
+                        key="agr_wo_issue_date_input",
+                    )
+                with f_r1_c3:
+                    saved_projects = get_projects_list()
+                    proj_options: List[str] = [_PROJECT_NONE_OPTION] + saved_projects
+                    cur_proj_state = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
+                    if not cur_proj_state:
+                        st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
+                    elif cur_proj_state != _PROJECT_NONE_OPTION and cur_proj_state not in proj_options:
+                        # Keep legacy / deleted project name visible when editing an older Work Order
+                        proj_options.append(cur_proj_state)
 
-            submitted_wo_new = False
-            submitted_wo_update = False
-            if _is_edit_mode_active:
-                sub_c1, sub_c2 = st.columns([2.2, 1.0], gap="small")
-                with sub_c1:
-                    submitted_wo_update = st.button(
-                        "💾 Update Saved Work Order",
-                        type="primary",
-                        key="agr_wo_update_submit_btn",
+                    proj_sel_col, proj_btn_col = st.columns([2.75, 1.7], gap="small", vertical_alignment="bottom")
+                    with proj_sel_col:
+                        project_site_sel = st.selectbox(
+                            "🏗️ Project / Site:",
+                            options=proj_options,
+                            key="agr_wo_project_site_input",
+                        )
+                    with proj_btn_col:
+                        if st.button(
+                            "⚙️ ادارة اسماء المشاريع",
+                            key="agr_open_projects_mgr_btn",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["agr_projects_mgr_open"] = True
+                            st.session_state["agr_proj_pending_del_name"] = ""
+                            st.rerun()
+
+                    project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
+
+                f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
+                with f_r2_c1:
+                    contractor_name = st.text_input(
+                        "🏢 Contractor / Company Name:",
+                        placeholder="Enter contractor or company name...",
+                        key="agr_wo_contractor_input",
+                    )
+                with f_r2_c2:
+                    exec_duration = st.text_input(
+                        "⏱️ Execution Duration (Optional):",
+                        placeholder="e.g. 30 Days",
+                        key="agr_wo_duration_input",
+                    )
+
+                work_description = st.text_area(
+                    "📋 Work Description / Scope of Work:",
+                    height=110,
+                    placeholder="Write scope of work in Arabic or English... (T: Translate Arabic → English | C: Correct & Refine in same language: Arabic or English)",
+                    key="agr_wo_work_desc",
+                )
+                _bind_work_desc_auto_bidi(work_description)
+
+                ai_btn_c1, ai_btn_c2 = st.columns(2)
+                with ai_btn_c1:
+                    btn_translate_en = st.button(
+                        "🌐 Translate to English (T)",
+                        key="agr_wo_ai_translate_btn",
+                        help="Translate Arabic description to English (3 proposals) — Arabic → English only.",
                         **_BTN_STRETCH_KWARGS,
                     )
-                with sub_c2:
-                    if st.button(
-                        "إلغاء",
-                        key="agr_wo_cancel_edit_bottom_btn",
-                        help="إلغاء التعديلات والعودة مباشرة إلى Work Orders Manager",
+                with ai_btn_c2:
+                    btn_correct_refine = st.button(
+                        "✨ Correct & Refine (C)",
+                        key="agr_wo_ai_refine_btn",
+                        help="Correct & refine description (3 proposals in the same language: Arabic or English).",
                         **_BTN_STRETCH_KWARGS,
-                    ):
-                        st.session_state["_agr_pending_wo_cancel_edit"] = True
-                        st.rerun()
-            else:
-                submitted_wo_new = st.button(
-                    "Generate & Review Work Order",
-                    type="primary",
-                    key="agr_wo_generate_submit_btn",
-                    **_BTN_STRETCH_KWARGS,
-                )
+                    )
+
+                if btn_translate_en or btn_correct_refine:
+                    ai_mode = "translate" if btn_translate_en else "refine"
+                    _wd_src_text = str(work_description or "").strip()
+                    _wd_has_arabic = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", _wd_src_text))
+                    if ai_mode == "translate" and not _wd_has_arabic:
+                        # Translate (T) only translates Arabic -> English; do nothing for English/non-Arabic text
+                        pass
+                    else:
+                        st.session_state["agr_wo_ai_applied_notice"] = ""
+                        st.session_state["agr_wo_ai_error"] = ""
+                        st.session_state["agr_wo_ai_proposals"] = []
+                        st.session_state["cp_ai_modal_open"] = False
+                        spinner_msg = (
+                            "🌐 Translating Work Description into 3 English engineering proposals..."
+                            if ai_mode == "translate"
+                            else "✨ Proofreading & refining Work Description into 3 proposals..."
+                        )
+                        with st.spinner(spinner_msg):
+                            proposals_res, err_res = call_wo_ai_assistant(
+                                text=_wd_src_text,
+                                mode=ai_mode,
+                                model_name=st.session_state.get("agr_wo_gemini_model", GEMINI_WO_MODELS[0]),
+                            )
+                        st.session_state["agr_wo_ai_proposals"] = proposals_res or []
+                        st.session_state["agr_wo_ai_mode"] = ai_mode
+                        st.session_state["agr_wo_ai_error"] = str(err_res or "")
+                        st.session_state["wo_ai_modal_open"] = True
+
+                if st.session_state.get("agr_wo_ai_applied_notice"):
+                    st.success(st.session_state["agr_wo_ai_applied_notice"])
+
+                if st.session_state.get("wo_ai_modal_open", False) and not _dialog_opened_this_run:
+                    _show_wo_ai_dialog()
+                    _dialog_opened_this_run = True
+
+                submitted_wo_new = False
+                submitted_wo_update = False
+                if _is_edit_mode_active:
+                    sub_c1, sub_c2 = st.columns([2.2, 1.0], gap="small")
+                    with sub_c1:
+                        submitted_wo_update = st.button(
+                            "💾 Update Saved Work Order",
+                            type="primary",
+                            key="agr_wo_update_submit_btn",
+                            **_BTN_STRETCH_KWARGS,
+                        )
+                    with sub_c2:
+                        if st.button(
+                            "إلغاء",
+                            key="agr_wo_cancel_edit_bottom_btn",
+                            help="إلغاء التعديلات والعودة مباشرة إلى Work Orders Manager",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["_agr_pending_wo_cancel_edit"] = True
+                            st.rerun()
+                else:
+                    submitted_wo_new = st.button(
+                        "Generate & Review Work Order",
+                        type="primary",
+                        key="agr_wo_generate_submit_btn",
+                        **_BTN_STRETCH_KWARGS,
+                    )
 
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
     if wo_success_msg:
@@ -7923,6 +10183,7 @@ def render_agreement_wo_section() -> None:
             st.session_state["agr_last_wo"] = wo_meta
             st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
             st.session_state["_agr_pending_wo_reset_after_save"] = True
+            st.session_state["wo_package_panel_open"] = False
 
             _clear_wo_ai_proposals()
             st.session_state["agr_wo_success_msg"] = msg_done
@@ -7942,7 +10203,14 @@ def render_agreement_wo_section() -> None:
         f"📚 Work Orders Manager ({len(history)})",
         **hist_exp_kwargs,
     ):
-        if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_hist_exp", False):
+        wo_manager_expanded = bool(st.session_state.get("agr_hist_exp", False)) if _EXPANDER_SUPPORTS_ON_CHANGE else True
+        prev_wo_manager_expanded = bool(st.session_state.get("prev_wo_manager_expanded", False))
+        st.session_state["wo_manager_expanded"] = wo_manager_expanded
+        if wo_manager_expanded and not prev_wo_manager_expanded:
+            st.session_state["_agr_scroll_target"] = "wo_mgr"
+        st.session_state["prev_wo_manager_expanded"] = wo_manager_expanded
+
+        if _EXPANDER_SUPPORTS_ON_CHANGE and not wo_manager_expanded:
             st.caption("💡 Click to manage your locally saved Work Orders (Edit, Download Excel, Download PDF, إغلاق, Delete).")
         else:
             # Local Storage Status Pill
@@ -7993,6 +10261,13 @@ def render_agreement_wo_section() -> None:
                     wo_labels.append(_lbl)
                     wo_by_label[_lbl] = _rec_r
 
+                _reselect_id = str(st.session_state.pop("_agr_reselect_wo_id", "") or "").strip()
+                if _reselect_id:
+                    for _lbl_k, _rec_v in wo_by_label.items():
+                        if str(_rec_v.get("id", "")).strip() == _reselect_id:
+                            st.session_state["agr_wo_mgr_select"] = _lbl_k
+                            break
+
                 if (
                     "agr_wo_mgr_select" in st.session_state
                     and st.session_state["agr_wo_mgr_select"] not in wo_labels
@@ -8004,65 +10279,232 @@ def render_agreement_wo_section() -> None:
                     options=wo_labels,
                     index=0,
                     key="agr_wo_mgr_select",
+                    disabled=_is_mgr_editing_any,
                 )
                 sel_rec = wo_by_label.get(selected_lbl) if selected_lbl != _WO_NONE_OPTION else None
 
                 if sel_rec is None:
                     st.session_state["opened_wo_key"] = None
+                    if str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit":
+                        _exit_manager_qty_edit_mode()
                 else:
                     sel_id = str(sel_rec.get("id") or "")
                     sel_no = str(sel_rec.get("wo_number") or "WorkOrder")
+                    if (
+                        str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit"
+                        and str(st.session_state.get("manager_edit_wo_id") or "") != sel_id
+                    ):
+                        _exit_manager_qty_edit_mode()
+
+                    _is_mgr_edit_this_wo = (
+                        str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit"
+                        and str(st.session_state.get("manager_edit_wo_id") or "") == sel_id
+                    )
                     sel_df = pd.DataFrame(sel_rec.get("items", []))
                     sel_df = sel_df[[c for c in _WO_DISPLAY_COLS if c in sel_df.columns]] if not sel_df.empty else pd.DataFrame(columns=_WO_DISPLAY_COLS)
 
                     # Display selected Work Order details directly below the dropdown
                     sel_issue_dt = str(sel_rec.get("issue_date") or "—")
+                    sel_sub_site = str(sel_rec.get("site") or "").strip()
                     sel_site = str(sel_rec.get("project_site") or "—").strip() or "—"
                     sel_contractor = str(sel_rec.get("contractor") or "—").strip() or "—"
                     sel_gt = round(clean_float(sel_rec.get("grand_total", 0.0)), 2)
                     sel_updated = str(sel_rec.get("updated_at") or sel_rec.get("created_at") or "—")
                     sel_items_cnt = int(sel_rec.get("items_count") or len(sel_df))
 
-                    sel_summary_df = pd.DataFrame([{
-                        "W.O No.": sel_no,
-                        "Issue Date": sel_issue_dt,
-                        "Project / Site": sel_site,
-                        "Contractor": sel_contractor,
-                        "Items Count": sel_items_cnt,
-                        "Grand Total (EGP)": sel_gt,
-                        "Updated At": sel_updated,
-                    }])
-                    st.markdown("**📋 Selected Work Order Details:**")
-                    st.dataframe(
-                        sel_summary_df,
-                        hide_index=True,
-                        column_config={
-                            "W.O No.": st.column_config.TextColumn("W.O No."),
-                            "Issue Date": st.column_config.TextColumn("Issue Date"),
-                            "Project / Site": st.column_config.TextColumn("Project / Site"),
-                            "Contractor": st.column_config.TextColumn("Contractor"),
-                            "Items Count": st.column_config.NumberColumn("Items Count", format="%,d"),
-                            "Grand Total (EGP)": st.column_config.NumberColumn("Grand Total (EGP)", format="%,.2f"),
-                            "Updated At": st.column_config.TextColumn("Updated At"),
-                        },
-                        **_DF_STRETCH_KWARGS,
-                    )
-
-                    if str(sel_rec.get("work_description") or "").strip():
-                        _sel_wd_raw = str(sel_rec.get("work_description", ""))
-                        _sel_wd_dir = _detect_text_dir(_sel_wd_raw)
-                        _sel_wd_align = "right" if _sel_wd_dir == "rtl" else "left"
-                        st.markdown(
-                            f"""<div style="padding:8px 12px; margin:4px 0 10px 0;
-                                border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
-                                color:#e2e8f0; font-size:0.9rem;">
-                                <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📝 Work Description / Scope of Work:</strong></div>
-                                <div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>
-                            </div>""",
-                            unsafe_allow_html=True,
+                    if not _is_mgr_edit_this_wo:
+                        st.markdown("**📋 Selected Work Order Details:**")
+                        _site_col_th = "<th>Site</th>" if sel_sub_site else ""
+                        _site_col_td = f'<td class="sel-compact" dir="auto">{html.escape(sel_sub_site)}</td>' if sel_sub_site else ""
+                        _sel_summary_html = (
+                            '<div class="wo-sel-items-table-wrap">'
+                            '<table class="wo-sel-items-table">'
+                            '<thead><tr>'
+                            '<th>W.O No.</th>'
+                            '<th>Issue Date</th>'
+                            f'{_site_col_th}'
+                            '<th>Project / Site</th>'
+                            '<th>Contractor</th>'
+                            '<th>Items Count</th>'
+                            '<th>Grand Total (EGP)</th>'
+                            '<th>Updated At</th>'
+                            '</tr></thead>'
+                            '<tbody><tr>'
+                            f'<td class="sel-compact" dir="auto"><strong>{html.escape(sel_no)}</strong></td>'
+                            f'<td class="sel-compact">{html.escape(sel_issue_dt)}</td>'
+                            f'{_site_col_td}'
+                            f'<td class="sel-compact" dir="auto">{html.escape(sel_site)}</td>'
+                            f'<td class="sel-compact" dir="auto">{html.escape(sel_contractor)}</td>'
+                            f'<td class="sel-compact">{sel_items_cnt:,d}</td>'
+                            f'<td class="sel-num" style="color:#4ade80; font-weight:900;">{sel_gt:,.2f}</td>'
+                            f'<td class="sel-compact">{html.escape(sel_updated)}</td>'
+                            '</tr></tbody>'
+                            '</table></div>'
                         )
+                        st.markdown(_sel_summary_html, unsafe_allow_html=True)
 
-                    if not sel_df.empty:
+                        if str(sel_rec.get("work_description") or "").strip():
+                            _sel_wd_raw = str(sel_rec.get("work_description", ""))
+                            _sel_wd_dir = _detect_text_dir(_sel_wd_raw)
+                            _sel_wd_align = "right" if _sel_wd_dir == "rtl" else "left"
+                            st.markdown(
+                                f"""<div style="padding:8px 12px; margin:4px 0 10px 0;
+                                    border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
+                                    color:#e2e8f0; font-size:0.9rem;">
+                                    <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📝 Work Description / Scope of Work:</strong></div>
+                                    <div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>
+                                </div>""",
+                                unsafe_allow_html=True,
+                            )
+                    else:
+                        mgr_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0)))
+                        mgr_ed_draft: Dict[str, Any] = st.session_state.get("manager_edit_draft") or {}
+
+                        def _on_mgr_meta_change(f_key: str, w_key: str) -> None:
+                            raw_v = st.session_state.get(w_key)
+                            if f_key == "issue_date" and isinstance(raw_v, (datetime.date, datetime.datetime)):
+                                val_str = raw_v.strftime("%Y-%m-%d")
+                            elif f_key == "project_site" and str(raw_v or "") == _PROJECT_NONE_OPTION:
+                                val_str = ""
+                            else:
+                                val_str = str(raw_v or "").strip()
+
+                            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+
+                            # RULE_03: Immediately validate duplicate Work Order Number against saved history
+                            if f_key == "wo_number" and val_str:
+                                cur_wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+                                for _rec_chk in get_wo_history():
+                                    if not isinstance(_rec_chk, dict):
+                                        continue
+                                    if str(_rec_chk.get("id", "")).strip() == cur_wo_id:
+                                        continue
+                                    if str(_rec_chk.get("wo_number", "")).strip().lower() == val_str.lower():
+                                        st.session_state["_agr_live_dup_wo_modal"] = val_str
+                                        next_v = int(st.session_state.get("manager_edit_version", 0)) + 1
+                                        e_snap_cur = st.session_state.get("manager_edit_snapshot") or {}
+                                        d_revert = dict(st.session_state.get("manager_edit_draft") or {})
+                                        d_revert["wo_number"] = str(e_snap_cur.get("wo_number") or "")
+                                        st.session_state["manager_edit_draft"] = d_revert
+                                        st.session_state["manager_edit_version"] = next_v
+                                        st.session_state["manager_qty_editor_ver"] = next_v
+                                        st.session_state["show_mgr_qty_confirm_popup"] = False
+                                        st.session_state["play_mgr_qty_confirm_beep"] = False
+                                        return
+
+                            d_cur = dict(st.session_state.get("manager_edit_draft") or {})
+                            d_cur[f_key] = val_str
+                            st.session_state["manager_edit_draft"] = d_cur
+                            e_snap = st.session_state.get("manager_edit_snapshot") or {}
+                            q_snap = st.session_state.get("manager_qty_snapshot") or []
+                            q_draft = st.session_state.get("manager_qty_draft") or []
+                            has_any_chg, _, _ = _detect_manager_all_edits(e_snap, d_cur, q_snap, q_draft)
+                            if has_any_chg:
+                                st.session_state["show_mgr_qty_confirm_popup"] = True
+                                st.session_state["play_mgr_qty_confirm_beep"] = True
+
+                        with st.container(key="mgr_edit_mode_banner_panel"):
+                            _ed_hdr_left, _ed_hdr_right = st.columns([1.25, 4.25], gap="medium", vertical_alignment="center")
+                            with _ed_hdr_left:
+                                if st.button(
+                                    "✖️ إنهاء التعديل",
+                                    key=f"mgr_exit_edit_hdr_btn_{sel_id}",
+                                    help="الخروج من وضع التعديل وإعادة تفعيل جميع الأزرار",
+                                    width="stretch",
+                                ):
+                                    _exit_manager_qty_edit_mode()
+                                    st.rerun()
+                            with _ed_hdr_right:
+                                st.markdown(
+                                    (
+                                        '<div style="display:flex; align-items:center; padding:2px 6px;" dir="ltr">'
+                                        f'<div style="font-size:1.02rem; font-weight:900; color:#fde68a; letter-spacing:0.01em;">'
+                                        f'✏️ Editing Saved Work Order: <span style="color:#ffffff;">{html.escape(sel_no)}</span>'
+                                        f'</div>'
+                                        '</div>'
+                                    ),
+                                    unsafe_allow_html=True,
+                                )
+
+                        _m_wo_key = f"mgr_ed_wo_no_{sel_id}_v{mgr_ver}"
+                        _m_dt_key = f"mgr_ed_issue_date_{sel_id}_v{mgr_ver}"
+                        _m_site_key = f"mgr_ed_site_{sel_id}_v{mgr_ver}"
+                        _m_proj_key = f"mgr_ed_proj_site_{sel_id}_v{mgr_ver}"
+                        _m_cont_key = f"mgr_ed_contractor_{sel_id}_v{mgr_ver}"
+                        _m_desc_key = f"mgr_ed_work_desc_{sel_id}_v{mgr_ver}"
+
+                        try:
+                            _parsed_dt = datetime.date.fromisoformat(str(mgr_ed_draft.get("issue_date") or sel_rec.get("issue_date") or "").strip()[:10])
+                        except Exception:
+                            _parsed_dt = datetime.date.today()
+
+                        _mgr_proj_list = get_projects_list()
+                        _mgr_proj_opts: List[str] = [_PROJECT_NONE_OPTION] + _mgr_proj_list
+                        _cur_mgr_proj = str(mgr_ed_draft.get("project_site") or "").strip()
+                        if _cur_mgr_proj and _cur_mgr_proj not in _mgr_proj_opts:
+                            _mgr_proj_opts.append(_cur_mgr_proj)
+                        _cur_mgr_proj_sel = _cur_mgr_proj if _cur_mgr_proj else _PROJECT_NONE_OPTION
+
+                        st.session_state.setdefault(_m_wo_key, str(mgr_ed_draft.get("wo_number") or sel_no))
+                        st.session_state.setdefault(_m_dt_key, _parsed_dt)
+                        st.session_state.setdefault(_m_site_key, str(mgr_ed_draft.get("site") or ""))
+                        st.session_state.setdefault(_m_proj_key, _cur_mgr_proj_sel)
+                        st.session_state.setdefault(_m_cont_key, str(mgr_ed_draft.get("contractor") or ""))
+                        st.session_state.setdefault(_m_desc_key, str(mgr_ed_draft.get("work_description") or ""))
+
+                        with st.container(key="mgr_edit_fields_frame"):
+                            mr1_c1, mr1_c2, mr1_c3 = st.columns([1.15, 0.95, 1.35], gap="small")
+                            with mr1_c1:
+                                st.text_input(
+                                    "🔢 Work Order Number:",
+                                    key=_m_wo_key,
+                                    on_change=_on_mgr_meta_change,
+                                    args=("wo_number", _m_wo_key),
+                                )
+                            with mr1_c2:
+                                st.date_input(
+                                    "📅 Issue Date:",
+                                    key=_m_dt_key,
+                                    on_change=_on_mgr_meta_change,
+                                    args=("issue_date", _m_dt_key),
+                                )
+                            with mr1_c3:
+                                st.selectbox(
+                                    "🏗️ Project Site:",
+                                    options=_mgr_proj_opts,
+                                    key=_m_proj_key,
+                                    on_change=_on_mgr_meta_change,
+                                    args=("project_site", _m_proj_key),
+                                )
+
+                            mr2_c1, mr2_c2 = st.columns([1.15, 1.35], gap="small")
+                            with mr2_c1:
+                                st.text_input(
+                                    "📍 Site:",
+                                    key=_m_site_key,
+                                    placeholder="Enter site / location (optional)...",
+                                    on_change=_on_mgr_meta_change,
+                                    args=("site", _m_site_key),
+                                )
+                            with mr2_c2:
+                                st.text_input(
+                                    "🏢 Contractor:",
+                                    key=_m_cont_key,
+                                    placeholder="Enter contractor or company name...",
+                                    on_change=_on_mgr_meta_change,
+                                    args=("contractor", _m_cont_key),
+                                )
+
+                            st.text_area(
+                                "📝 Work Description:",
+                                height=115,
+                                key=_m_desc_key,
+                                placeholder="Write scope of work in Arabic or English...",
+                                on_change=_on_mgr_meta_change,
+                                args=("work_description", _m_desc_key),
+                            )
+
+                    if not sel_df.empty and not _is_mgr_edit_this_wo:
                         _sel_rows_html: List[str] = []
                         for _, _r_it in sel_df.iterrows():
                             _src_val = clean_cell_str(_r_it.get("Source", "")) or "Agreement"
@@ -8111,6 +10553,18 @@ def render_agreement_wo_section() -> None:
                             '</table></div>'
                         )
                         st.markdown(_sel_tbl_html, unsafe_allow_html=True)
+                    elif _is_mgr_edit_this_wo:
+                        mgr_snap: List[Dict[str, Any]] = st.session_state.get("manager_qty_snapshot") or []
+                        mgr_draft: List[Dict[str, Any]] = st.session_state.get("manager_qty_draft") or mgr_snap
+                        mgr_ver = int(st.session_state.get("manager_qty_editor_ver", 0))
+                        mgr_edit_html = _build_manager_edit_items_table_html(
+                            wo_no=sel_no,
+                            snap_items=mgr_snap,
+                            draft_items=mgr_draft,
+                            editor_ver=mgr_ver,
+                        )
+                        mgr_est_h = min(640, 230 + max(1, len(mgr_snap)) * 46)
+                        render_html_iframe(mgr_edit_html, height=mgr_est_h, scrolling=False)
 
                     # Action Buttons (placed below Selected Work Order Details)
                     sel_xlsx = export_wo_to_excel(sel_rec, sel_df)
@@ -8123,15 +10577,13 @@ def render_agreement_wo_section() -> None:
                             "✏️ Edit",
                             key=f"agr_wo_mgr_edit_{sel_id}",
                             type="primary",
-                            help="Load this saved Work Order into Work Order Generation Form for editing",
+                            disabled=_is_mgr_edit_this_wo,
+                            help="Enable inline Quantity editing for this saved Work Order inside Work Orders Manager",
                             **_BTN_STRETCH_KWARGS,
                         ):
-                            st.session_state["_agr_pending_wo_load"] = copy.deepcopy(sel_rec)
-                            st.session_state["wo_edit_mode"] = True
-                            st.session_state["editing_wo_original_key"] = sel_id
+                            _enter_manager_qty_edit_mode(sel_rec)
                             st.session_state["agr_wo_mgr_pending_del_rec"] = None
                             st.session_state["agr_wo_mgr_preview_rec"] = None
-                            st.session_state["_agr_scroll_target"] = "wo_gen_form"
                             st.rerun()
                     with act_c2:
                         if st.download_button(
@@ -8140,6 +10592,7 @@ def render_agreement_wo_section() -> None:
                             file_name=f"{sel_safe_fn}.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key=f"agr_wo_mgr_dl_{sel_id}",
+                            disabled=_is_mgr_edit_this_wo,
                             **_BTN_STRETCH_KWARGS,
                         ):
                             show_success_banner(f"تم تصدير ملف الإكسل ({sel_safe_fn}.xlsx) بنجاح", scope="screen")
@@ -8150,6 +10603,7 @@ def render_agreement_wo_section() -> None:
                             file_name=f"{sel_safe_fn}.pdf",
                             mime="application/pdf",
                             key=f"agr_wo_mgr_dl_pdf_{sel_id}",
+                            disabled=_is_mgr_edit_this_wo,
                             **_BTN_STRETCH_KWARGS,
                         ):
                             show_success_banner(f"تم تصدير ملف الـ PDF ({sel_safe_fn}.pdf) بنجاح", scope="screen")
@@ -8157,18 +10611,21 @@ def render_agreement_wo_section() -> None:
                         if st.button(
                             "✖️ إغلاق",
                             key=f"agr_wo_mgr_close_{sel_id}",
+                            disabled=_is_mgr_edit_this_wo,
                             help="إغلاق المعاينة وإعادة القائمة إلى لم يتم اختيار Work Order",
                             **_BTN_STRETCH_KWARGS,
                         ):
                             st.session_state["agr_wo_mgr_preview_rec"] = None
                             st.session_state["agr_wo_mgr_pending_del_rec"] = None
                             st.session_state["opened_wo_key"] = None
+                            _exit_manager_qty_edit_mode()
                             st.session_state["_agr_reset_wo_mgr_select"] = True
                             st.rerun()
                     with act_c4:
                         if st.button(
                             "🗑️ Delete",
                             key=f"agr_wo_mgr_del_{sel_id}",
+                            disabled=_is_mgr_edit_this_wo,
                             **_BTN_STRETCH_KWARGS,
                         ):
                             st.session_state["agr_wo_mgr_pending_del_rec"] = sel_rec
@@ -8381,7 +10838,7 @@ def render_agreement_wo_section() -> None:
                         file_name=f"Petromaint_WO_Backup_{bk_date}.json",
                         mime="application/json",
                         key="agr_wo_mgr_backup_dl_btn",
-                        disabled=(len(history) == 0 and len(cur_projs_bk) == 0),
+                        disabled=(_is_mgr_editing_any or (len(history) == 0 and len(cur_projs_bk) == 0)),
                         **_BTN_STRETCH_KWARGS,
                     ):
                         show_success_banner("تم تصدير ملف النسخة الاحتياطية (JSON) بنجاح", scope="screen")
@@ -8394,6 +10851,7 @@ def render_agreement_wo_section() -> None:
                         "Import work_order (JSON)",
                         type=["json"],
                         key=restore_uploader_key,
+                        disabled=_is_mgr_editing_any,
                         label_visibility="collapsed",
                     )
 
@@ -8424,6 +10882,7 @@ def render_agreement_wo_section() -> None:
                                 "🔀 Merge Backup",
                                 key="agr_wo_mgr_restore_merge_btn",
                                 type="primary",
+                                disabled=_is_mgr_editing_any,
                                 help="Keep existing Work Orders & Projects. If a Work Order has the same number, the existing one is archived as '- Old 1' and the imported one takes the active number.",
                                 **_BTN_STRETCH_KWARGS,
                             )
@@ -8431,6 +10890,7 @@ def render_agreement_wo_section() -> None:
                             btn_replace_backup = st.button(
                                 "♻️ Replace All",
                                 key="agr_wo_mgr_restore_replace_btn",
+                                disabled=_is_mgr_editing_any,
                                 help="Overwrite all currently saved Work Orders & Projects on this device with the uploaded JSON backup.",
                                 **_BTN_STRETCH_KWARGS,
                             )
@@ -8470,25 +10930,71 @@ def render_agreement_wo_section() -> None:
             _show_wo_names_preview_dialog()
             _dialog_opened_this_run = True
 
+    if st.session_state.get("wo_manager_expanded", False):
+        st.markdown(
+            '<div aria-hidden="true" style="height:60vh; pointer-events:none;"></div>',
+            unsafe_allow_html=True,
+        )
+
+    _live_dup_wo = str(st.session_state.pop("_agr_live_dup_wo_modal", "") or "").strip()
+    if _live_dup_wo:
+        play_warning_sound(force=True)
+        _render_wo_duplicate_error_modal(duplicate_wo=_live_dup_wo)
+
+    _pin_mgr_scroll = bool(st.session_state.pop("_agr_pin_wo_mgr_scroll", False))
     _scroll_target = str(st.session_state.pop("_agr_scroll_target", "") or "").strip()
-    if _scroll_target in ("wo_gen_form", "wo_mgr"):
+    if _pin_mgr_scroll and not _scroll_target:
+        _scroll_target = "wo_mgr_pin"
+    if _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_pin"):
         _scroll_selector = (
             ".st-key-wo_gen_form_hdr_row, .st-key-wo_combined_outer_frame"
             if _scroll_target == "wo_gen_form"
             else ".st-key-agr_hist_exp"
         )
+        _scroll_behavior = "instant" if _scroll_target == "wo_mgr_pin" else "smooth"
         _scroll_nonce = time.time_ns()
         render_html_iframe(
             f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- scroll-{_scroll_target}-{_scroll_nonce} --><script>
             (function() {{
               try {{
-                var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
-                var el = pDoc.querySelector({json.dumps(_scroll_selector)});
-                if (el && typeof el.scrollIntoView === 'function') {{
-                  setTimeout(function() {{
-                    try {{ el.scrollIntoView({{ behavior: 'smooth', block: 'start' }}); }} catch (e) {{}}
-                  }}, 120);
+                var pWin = window.parent || window;
+                var pDoc = (pWin && pWin.document) ? pWin.document : document;
+                function scrollToTarget() {{
+                  try {{
+                    var scroller = pDoc.querySelector('section[data-testid="stMain"]')
+                      || pDoc.querySelector('[data-testid="stAppViewContainer"]')
+                      || pDoc.scrollingElement
+                      || pDoc.documentElement;
+                    var useExactPin = {json.dumps(_scroll_target == "wo_mgr_pin")} && typeof pWin.__agrMgrEditScrollTop === 'number' && Number.isFinite(pWin.__agrMgrEditScrollTop);
+                    if (useExactPin) {{
+                      var exactTop = Math.max(0, pWin.__agrMgrEditScrollTop);
+                      if (scroller && scroller !== pDoc.documentElement && scroller !== pDoc.body && scroller.scrollHeight > scroller.clientHeight + 20) {{
+                        scroller.scrollTo({{ top: exactTop, behavior: 'instant' }});
+                      }} else {{
+                        pWin.scrollTo({{ top: exactTop, behavior: 'instant' }});
+                      }}
+                      return;
+                    }}
+                    var el = pDoc.querySelector({json.dumps(_scroll_selector)});
+                    if (!el) return;
+                    var hdr = pDoc.querySelector('header[data-testid="stHeader"]');
+                    var hdrH = hdr ? Math.ceil(hdr.getBoundingClientRect().height || 56) : 56;
+                    var offset = hdrH + 10;
+                    if (scroller && scroller !== pDoc.documentElement && scroller !== pDoc.body && scroller.scrollHeight > scroller.clientHeight + 20) {{
+                      var elRect = el.getBoundingClientRect();
+                      var scRect = scroller.getBoundingClientRect();
+                      var targetTop = Math.max(0, scroller.scrollTop + (elRect.top - scRect.top) - offset);
+                      scroller.scrollTo({{ top: targetTop, behavior: {json.dumps(_scroll_behavior)} }});
+                    }} else {{
+                      var rect = el.getBoundingClientRect();
+                      var winTop = Math.max(0, (pWin.scrollY || pDoc.documentElement.scrollTop || 0) + rect.top - offset);
+                      pWin.scrollTo({{ top: winTop, behavior: {json.dumps(_scroll_behavior)} }});
+                    }}
+                  }} catch (e) {{}}
                 }}
+                setTimeout(scrollToTarget, 40);
+                setTimeout(scrollToTarget, 180);
+                setTimeout(scrollToTarget, 380);
               }} catch (e) {{}}
             }})();
             </script></body></html>""",

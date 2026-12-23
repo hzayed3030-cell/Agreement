@@ -238,6 +238,23 @@ def _inject_global_styles() -> None:
             color: #cbd5e1;
             text-align: center;
         }
+        /* Eye Preview Button on Right Side of Main App Header */
+        .st-key-agr_header_preview_btn button {
+            background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(125, 211, 252, 0.85) !important;
+            font-weight: 900 !important;
+            font-size: 0.90rem !important;
+            border-radius: 12px !important;
+            min-height: 54px !important;
+            box-shadow: 0 6px 18px rgba(2, 132, 199, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
+        }
+        .st-key-agr_header_preview_btn button:hover:not(:disabled) {
+            filter: brightness(1.12) !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 8px 22px rgba(56, 189, 248, 0.52) !important;
+        }
         /* Polished Compact Card for "📤 Upload Agreement Excel File (.xlsx):" */
         .st-key-agr_upload_panel {
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.94) 0%, rgba(6, 78, 59, 0.28) 100%) !important;
@@ -1054,16 +1071,28 @@ def main() -> None:
             st.session_state["show_no_updates_banner"] = False
             _render_no_updates_banner()
 
-    st.markdown(
-        """
-        <div class="agr-app-header">
-            <span class="agr-designer-sig">Designer / Eng. Hesham Zayed.</span>
-            <h1>📋 Petromaint Agreement and Work Orders {CSA}</h1>
-            <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; Local W.O Manager</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    hdr_main_col, hdr_prev_col = st.columns([5.8, 1.2], gap="small", vertical_alignment="center")
+    with hdr_main_col:
+        st.markdown(
+            """
+            <div class="agr-app-header">
+                <span class="agr-designer-sig">Designer / Eng. Hesham Zayed.</span>
+                <h1>📋 Petromaint Agreement and Work Orders {CSA}</h1>
+                <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; Local W.O Manager</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with hdr_prev_col:
+        _prev_open_now = bool(st.session_state.get("show_agr_excel_preview", False))
+        if st.button(
+            "👁️ Close Preview" if _prev_open_now else "👁️ Preview Agreement",
+            key="agr_header_preview_btn",
+            help="معاينة بنود ملف الإكسيل (Agreement) بنفس التنسيق والبحث والفلتر — للعرض فقط بدون اختيار",
+            **_BTN_STRETCH_KWARGS,
+        ):
+            st.session_state["show_agr_excel_preview"] = not _prev_open_now
+            st.rerun()
 
     if is_local_dev:
         _render_github_toolbar()
