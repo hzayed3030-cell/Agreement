@@ -238,6 +238,141 @@ def _inject_global_styles() -> None:
             color: #cbd5e1;
             text-align: center;
         }
+        /* Polished Compact Card for "📤 Upload Agreement Excel File (.xlsx):" */
+        .st-key-agr_upload_panel {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.94) 0%, rgba(6, 78, 59, 0.28) 100%) !important;
+            border: 1.5px solid rgba(16, 185, 129, 0.45) !important;
+            border-radius: 12px !important;
+            padding: 10px 16px !important;
+            margin: -4px 0 0 0 !important;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(110, 231, 183, 0.14) !important;
+            gap: 0.35rem !important;
+        }
+        .agr-up-panel-hdr {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            direction: ltr;
+            margin-bottom: 2px;
+        }
+        .agr-up-panel-title {
+            font-size: 0.90rem;
+            font-weight: 800;
+            color: #e2e8f0;
+            letter-spacing: 0.01em;
+        }
+        .agr-up-status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 10px;
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.16);
+            border: 1px solid rgba(52, 211, 153, 0.50);
+            color: #6ee7b7;
+            font-size: 0.78rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .st-key-agr_upload_chip_row {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            gap: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        .st-key-agr_upload_chip_row > div {
+            width: auto !important;
+            flex: 0 0 auto !important;
+        }
+        .agr-up-file-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 14px;
+            border-radius: 9px;
+            background: rgba(15, 23, 42, 0.78);
+            border: 1.5px solid rgba(52, 211, 153, 0.55);
+            color: #d1fae5;
+            font-size: 0.88rem;
+            font-weight: 700;
+            direction: ltr;
+            white-space: nowrap;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+        }
+        .st-key-agr_remove_uploaded_file_btn {
+            margin-left: 1cm !important;
+            width: auto !important;
+            flex: 0 0 auto !important;
+        }
+        .st-key-agr_remove_uploaded_file_btn button {
+            min-height: 34px !important;
+            height: 34px !important;
+            min-width: 36px !important;
+            padding: 0 11px !important;
+            border-radius: 9px !important;
+            background: rgba(220, 38, 38, 0.20) !important;
+            border: 1.5px solid #ef4444 !important;
+            color: #fca5a5 !important;
+            font-weight: 900 !important;
+            font-size: 0.92rem !important;
+            box-shadow: 0 2px 8px rgba(220, 38, 38, 0.22) !important;
+            transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_remove_uploaded_file_btn button:hover {
+            background: #dc2626 !important;
+            border-color: #fca5a5 !important;
+            color: #ffffff !important;
+            transform: translateY(-1px) !important;
+        }
+        /* Compact vertical spacing for Agreement Excel Uploader + hide '+' Add files button, keeping only 'X' */
+        .st-key-agr_file_uploader {
+            margin-top: 0 !important;
+            margin-bottom: 0 !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+        }
+        .st-key-agr_file_uploader [data-testid="stWidgetLabel"] {
+            margin-bottom: 0.20rem !important;
+            min-height: 0 !important;
+        }
+        .st-key-agr_file_uploader [data-testid="stWidgetLabel"] p {
+            color: #e2e8f0 !important;
+            font-weight: 800 !important;
+            font-size: 0.90rem !important;
+        }
+        .st-key-agr_file_uploader [data-testid="stFileUploaderDropzone"] {
+            padding: 0.35rem 0.85rem !important;
+            min-height: 40px !important;
+            border-radius: 10px !important;
+            background: rgba(15, 23, 42, 0.65) !important;
+            border: 1.5px dashed rgba(52, 211, 153, 0.60) !important;
+        }
+        .st-key-agr_file_uploader [data-testid="stFileUploaderDropzoneInstructions"] {
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        .st-key-agr_file_uploader [data-testid="stFileUploaderFile"] {
+            padding-top: 0.15rem !important;
+            padding-bottom: 0.15rem !important;
+            margin-top: 0 !important;
+            margin-bottom: 0 !important;
+            justify-content: flex-start !important;
+            gap: 1cm !important;
+        }
+        .st-key-agr_file_uploader [data-testid="stFileUploaderDeleteBtn"] {
+            margin-left: 1cm !important;
+        }
+        .st-key-agr_file_uploader button[aria-label="Add files"],
+        .st-key-agr_file_uploader:has(button[aria-label="Add files"]) [data-testid="stFileUploaderDropzoneInstructions"],
+        .st-key-agr_file_uploader:has([data-testid="stFileUploaderFile"]) [data-testid="stFileUploaderDropzone"] {
+            display: none !important;
+        }
         /* Centered Red GitHub Startup Update Modal */
         div[data-testid="stDialog"] div[role="dialog"]:has(.gh-update-dialog-marker) {
             background: linear-gradient(145deg, #dc3545 0%, #b91c1c 100%) !important;
@@ -932,7 +1067,6 @@ def main() -> None:
 
     if is_local_dev:
         _render_github_toolbar()
-        st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
 
     render_agreement_wo_section()
 

@@ -1208,6 +1208,7 @@ def _build_agreement_resizable_table_html(
     sheet_sig: str,
     draft: Optional[Dict[str, Dict[str, Any]]] = None,
     cart_ver: int = 0,
+    selected_section: str = "Show all",
 ) -> str:
     """
     Build an LTR, English-only, non-sortable HTML table inside iframe with:
@@ -2672,21 +2673,28 @@ def _build_agreement_resizable_table_html(
   }});
 
   // ── Instant Live Search ──
+  const CURRENT_SECTION = {json.dumps(str(selected_section or "Show all"))};
   function applyLiveSearch(rawQuery) {{
     const q = String(rawQuery || '').trim().toLowerCase();
     const tokens = q ? q.split(/\\s+/).filter(Boolean) : [];
     const rows = Array.from(document.querySelectorAll('#agr-tbody tr.agr-row'));
     let visibleCount = 0;
+    let visibleItemCount = 0;
     rows.forEach(tr => {{
+      const isSecRow = tr.classList.contains('agr-section-row');
       if (!tokens.length) {{
         tr.style.display = '';
         visibleCount++;
+        if (!isSecRow) visibleItemCount++;
         return;
       }}
       const hay = ((tr.getAttribute('data-search') || '') + ' ' + (tr.textContent || '')).toLowerCase();
       const matched = tokens.every(tok => hay.indexOf(tok) !== -1);
       tr.style.display = matched ? '' : 'none';
-      if (matched) visibleCount++;
+      if (matched) {{
+        visibleCount++;
+        if (!isSecRow) visibleItemCount++;
+      }}
     }});
     const cntEl = document.getElementById('agr-showing-count');
     if (cntEl) cntEl.textContent = String(visibleCount);
@@ -2694,6 +2702,39 @@ def _build_agreement_resizable_table_html(
     if (noMatchRow) {{
       noMatchRow.style.display = (rows.length > 0 && visibleCount === 0) ? '' : 'none';
     }}
+    try {{
+      if (window.parent && window.parent.document) {{
+        const pDoc = window.parent.document;
+        const srchWrap = pDoc.querySelector('.st-key-agr_search_query');
+        const srchLblP = srchWrap
+          ? (srchWrap.querySelector('[data-testid="stWidgetLabel"] p') || srchWrap.querySelector('label p') || srchWrap.querySelector('label'))
+          : null;
+        if (srchLblP) {{
+          let badge = pDoc.getElementById('agr-live-search-count-badge');
+          if (!badge) {{
+            badge = pDoc.createElement('span');
+            badge.id = 'agr-live-search-count-badge';
+            badge.style.marginLeft = '0.5cm';
+            badge.style.fontWeight = '900';
+            badge.style.color = '#064e3b';
+            badge.style.whiteSpace = 'nowrap';
+            srchLblP.appendChild(badge);
+          }} else {{
+            badge.style.marginLeft = '0.5cm';
+            if (badge.parentElement !== srchLblP) {{
+              srchLblP.appendChild(badge);
+            }}
+          }}
+          if (tokens.length > 0) {{
+            badge.textContent = '(Total ' + visibleItemCount + ')';
+            badge.style.display = 'inline';
+          }} else {{
+            badge.textContent = '';
+            badge.style.display = 'none';
+          }}
+        }}
+      }}
+    }} catch (e) {{}}
     updateIframeHeight();
   }}
 
@@ -2702,11 +2743,70 @@ def _build_agreement_resizable_table_html(
       if (!window.parent || !window.parent.document) return;
       const pDoc = window.parent.document;
       const sInp = (
-        pDoc.querySelector('input[aria-label="🔎 Search (Item, Description, Unit...) and create W.O"]')
+        pDoc.querySelector('.st-key-agr_search_query input')
+        || pDoc.querySelector('input[aria-label="🔎 Search (Item, Description, Unit...) and create W.O"]')
         || pDoc.querySelector('input[aria-label*="Search (Item"]')
         || pDoc.querySelector('input[placeholder*="C.009"]')
       );
       if (!sInp) return;
+      // Prevent browser autofill history (such as W.O names) from popping up in Agreement Search box
+      if (!window.parent._agrSearchNameNonce) {{
+        window.parent._agrSearchNameNonce = 'agr_item_srch_' + Date.now();
+      }}
+      sInp.setAttribute('autocomplete', 'off');
+      sInp.setAttribute('autocorrect', 'off');
+      sInp.setAttribute('autocapitalize', 'off');
+      sInp.setAttribute('spellcheck', 'false');
+      sInp.setAttribute('aria-autocomplete', 'none');
+      sInp.setAttribute('name', window.parent._agrSearchNameNonce);
+
+      // When user changes Category filter, clear any stale search query in DOM so the category's items always show
+      if (window.parent._agrLastSelectedSection !== undefined && window.parent._agrLastSelectedSection !== CURRENT_SECTION) {{
+        window.parent._agrLastSelectedSection = CURRENT_SECTION;
+        if (sInp.value) {{
+          try {{
+            const nativeSetter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
+            nativeSetter.call(sInp, '');
+            sInp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          }} catch (e) {{
+            sInp.value = '';
+          }}
+        }}
+      }} else if (window.parent._agrLastSelectedSection === undefined) {{
+        window.parent._agrLastSelectedSection = CURRENT_SECTION;
+      }}
+
+      // Update Category Filter count badge next to "📂 Filter (Category):" without adding any extra Streamlit element
+      const fltWrap = pDoc.querySelector('.st-key-agr_section_filter');
+      const fltLblP = fltWrap
+        ? (fltWrap.querySelector('[data-testid="stWidgetLabel"] p') || fltWrap.querySelector('label p') || fltWrap.querySelector('label'))
+        : null;
+      if (fltLblP) {{
+        let catBadge = pDoc.getElementById('agr-cat-filter-count-badge');
+        if (!catBadge) {{
+          catBadge = pDoc.createElement('span');
+          catBadge.id = 'agr-cat-filter-count-badge';
+          catBadge.style.marginLeft = '0.5cm';
+          catBadge.style.fontWeight = '900';
+          catBadge.style.color = '#064e3b';
+          catBadge.style.whiteSpace = 'nowrap';
+          fltLblP.appendChild(catBadge);
+        }} else {{
+          catBadge.style.marginLeft = '0.5cm';
+          if (catBadge.parentElement !== fltLblP) {{
+            fltLblP.appendChild(catBadge);
+          }}
+        }}
+        if (CURRENT_SECTION && CURRENT_SECTION !== 'Show all') {{
+          const catCount = document.querySelectorAll('#agr-tbody tr.agr-row:not(.agr-section-row)').length;
+          catBadge.textContent = '(Total ' + catCount + ')';
+          catBadge.style.display = 'inline';
+        }} else {{
+          catBadge.textContent = '';
+          catBadge.style.display = 'none';
+        }}
+      }}
+
       if (sInp._agrLiveSearchHandler) {{
         sInp.removeEventListener('input', sInp._agrLiveSearchHandler);
         sInp.removeEventListener('keyup', sInp._agrLiveSearchHandler);
@@ -5491,13 +5591,63 @@ def render_agreement_wo_section() -> None:
                     st.session_state["agr_changelog"] = pd.DataFrame()
                     st.rerun()
 
-    # ── 3. Direct Excel Upload Control ──
-    uploaded_xlsx = st.file_uploader(
-        "📤 Upload Agreement Excel File (.xlsx):",
-        type=["xlsx"],
-        key="agr_file_uploader",
+    # ── 3. Direct Excel Upload Control (Polished Compact Card) ──
+    _has_persisted_up, _persisted_meta, _ = is_uploaded_file_synced(
+        st.session_state["agr_excel_path"]
     )
-    if uploaded_xlsx is None:
+    _show_persisted_card = (
+        _has_persisted_up
+        and isinstance(_persisted_meta, dict)
+        and not st.session_state.get("agr_uploader_had_file", False)
+    )
+
+    uploaded_xlsx = None
+    with st.container(key="agr_upload_panel"):
+        if _show_persisted_card:
+            _p_fname = str(_persisted_meta.get("filename") or "agreement.xlsx")
+            _p_rows = int(_persisted_meta.get("rows_count") or 0)
+            _p_at = str(_persisted_meta.get("uploaded_at") or "")
+            try:
+                _p_kb = os.path.getsize(st.session_state["agr_excel_path"]) / 1024.0
+                _p_size_txt = f"{_p_kb:.1f} KB"
+            except Exception:
+                _p_size_txt = ""
+
+            st.markdown(
+                f"""<div class="agr-up-panel-hdr">
+                    <span class="agr-up-panel-title">📤 Upload Agreement Excel File (.xlsx):</span>
+                    <span class="agr-up-status-pill">✅ Uploaded &amp; Synced{f' ({html.escape(_p_at)})' if _p_at else ''}</span>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+            _chip_row_kwargs: Dict[str, Any] = {"key": "agr_upload_chip_row"}
+            if "horizontal" in inspect.signature(st.container).parameters:
+                _chip_row_kwargs["horizontal"] = True
+                _chip_row_kwargs["horizontal_alignment"] = "left"
+                _chip_row_kwargs["vertical_alignment"] = "center"
+            with st.container(**_chip_row_kwargs):
+                st.markdown(
+                    f"""<div class="agr-up-file-pill">
+                        <span>📄 <strong style="color:#ffffff;">{html.escape(_p_fname)}</strong></span>
+                        {f'<span style="color:#94a3b8;">&nbsp;•&nbsp; {_p_size_txt}</span>' if _p_size_txt else ''}
+                        <span style="color:#6ee7b7;">&nbsp;•&nbsp; {_p_rows} items</span>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+                if st.button("✕", key="agr_remove_uploaded_file_btn", help="Remove uploaded Excel file"):
+                    st.session_state["pending_delete_action"] = "remove_uploaded_file"
+                    st.session_state["pending_delete_cost_plus_idx"] = None
+                    st.session_state["pending_delete_agr_rk"] = None
+                    st.session_state["play_delete_cost_plus_beep"] = True
+                    st.rerun()
+        else:
+            uploaded_xlsx = st.file_uploader(
+                "📤 Upload Agreement Excel File (.xlsx):",
+                type=["xlsx"],
+                key="agr_file_uploader",
+            )
+
+    if not _show_persisted_card and uploaded_xlsx is None:
         st.session_state["agr_last_processed_upload_token"] = None
         if st.session_state.get("agr_uploader_had_file", False):
             st.session_state["agr_uploader_had_file"] = False
@@ -5516,42 +5666,7 @@ def render_agreement_wo_section() -> None:
             except Exception:
                 pass
             st.rerun()
-
-        _has_persisted_up, _persisted_meta, _ = is_uploaded_file_synced(
-            st.session_state["agr_excel_path"]
-        )
-        if _has_persisted_up and isinstance(_persisted_meta, dict):
-            _p_fname = str(_persisted_meta.get("filename") or "agreement.xlsx")
-            _p_rows = int(_persisted_meta.get("rows_count") or 0)
-            _p_at = str(_persisted_meta.get("uploaded_at") or "")
-            try:
-                _p_kb = os.path.getsize(st.session_state["agr_excel_path"]) / 1024.0
-                _p_size_txt = f"{_p_kb:.1f} KB"
-            except Exception:
-                _p_size_txt = ""
-            c_up_chip, c_up_rm = st.columns([5.2, 0.8], gap="small")
-            with c_up_chip:
-                st.markdown(
-                    f"""<div dir="ltr" style="direction:ltr; display:flex; align-items:center; justify-content:space-between;
-                        padding:7px 14px; border-radius:8px; margin-top:-6px; margin-bottom:6px;
-                        background:rgba(16,185,129,0.12); border:1.5px solid rgba(16,185,129,0.55); color:#d1fae5;
-                        font-size:0.88rem; font-weight:700;">
-                        <span>📄 <strong style="color:#ffffff;">{html.escape(_p_fname)}</strong>
-                            {f' &nbsp;•&nbsp; <span style="color:#94a3b8;">{_p_size_txt}</span>' if _p_size_txt else ''}
-                            &nbsp;•&nbsp; <span style="color:#6ee7b7;">{_p_rows} items</span>
-                        </span>
-                        <span style="color:#34d399; font-size:0.82rem;">✅ Uploaded &amp; Synced{f' ({html.escape(_p_at)})' if _p_at else ''}</span>
-                    </div>""",
-                    unsafe_allow_html=True,
-                )
-            with c_up_rm:
-                if st.button("✕", key="agr_remove_uploaded_file_btn", help="Remove uploaded Excel file", **_BTN_STRETCH_KWARGS):
-                    st.session_state["pending_delete_action"] = "remove_uploaded_file"
-                    st.session_state["pending_delete_cost_plus_idx"] = None
-                    st.session_state["pending_delete_agr_rk"] = None
-                    st.session_state["play_delete_cost_plus_beep"] = True
-                    st.rerun()
-    else:
+    elif uploaded_xlsx is not None:
         uploaded_bytes = uploaded_xlsx.getvalue()
         uploaded_md5 = hashlib.md5(uploaded_bytes).hexdigest()
         upload_token = (
@@ -5674,11 +5789,13 @@ def render_agreement_wo_section() -> None:
             all(clean_cell_str(row_copy.get(pc, "")) == "" for pc in price_cols)
             if price_cols else True
         )
-        if (code_val_r == "") and (unit_val_r == "") and all_prices_empty_r and (desc_val_r != ""):
+        is_sec_banner_r = (code_val_r == "") and (unit_val_r == "") and all_prices_empty_r and (desc_val_r != "")
+        if is_sec_banner_r:
             current_section = desc_val_r
             if desc_val_r not in seen_sections:
                 seen_sections.add(desc_val_r)
                 section_titles.append(desc_val_r)
+        row_copy["_is_section_banner"] = is_sec_banner_r
         row_copy["_section_title"] = current_section
         all_rows.append(row_copy)
     full_df = pd.DataFrame(all_rows)
@@ -5963,7 +6080,7 @@ def render_agreement_wo_section() -> None:
         """<div style="
             width: 100%;
             box-sizing: border-box;
-            margin: 10px 0 8px 0;
+            margin: -18px 0 8px 0;
             padding: 11px 20px;
             border-radius: 12px;
             background: linear-gradient(145deg, #0f172a 0%, #1e3a8a 48%, #172554 100%);
@@ -6090,16 +6207,22 @@ def render_agreement_wo_section() -> None:
                 "🔎 Search (Item, Description, Unit...) and create W.O",
                 key="agr_search_query",
                 placeholder="e.g. C.009, plastering, brick, M2...",
+                autocomplete="off",
             )
 
         with c_flt:
             filter_options = ["Show all"] + section_titles
             if st.session_state.get("agr_section_filter") not in filter_options:
                 st.session_state["agr_section_filter"] = "Show all"
+
+            def _on_agr_section_filter_change() -> None:
+                st.session_state["agr_search_query"] = ""
+
             selected_section = st.selectbox(
                 "📂 Filter (Category):",
                 options=filter_options,
                 key="agr_section_filter",
+                on_change=_on_agr_section_filter_change,
             )
 
         with c_cart_info:
@@ -6125,6 +6248,7 @@ def render_agreement_wo_section() -> None:
             sheet_sig=sheet_sig,
             draft=draft,
             cart_ver=int(st.session_state.get("agr_cart_ver", 0)),
+            selected_section=str(selected_section or "Show all"),
         )
         est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
         render_html_iframe(table_html, height=est_height, scrolling=False)
@@ -6474,9 +6598,11 @@ def render_agreement_wo_section() -> None:
             color: #FBBF24 !important;
             font-weight: 800 !important;
         }
+        .st-key-agr_section_filter [data-testid="stWidgetLabel"],
         .st-key-agr_section_filter [data-testid="stWidgetLabel"] p,
         .st-key-agr_section_filter > label {
-            color: #f8fafc !important;
+            color: #064e3b !important;
+            font-weight: 800 !important;
         }
         [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
         [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
