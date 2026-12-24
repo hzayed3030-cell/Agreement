@@ -282,15 +282,16 @@ def _clear_wo_ai_proposals() -> None:
 
 
 def _get_active_cost_plus_items(cp_items: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Return Cost Plus rows that have both Quantity > 0 and Unit Cost / Rate > 0 (Total > 0)."""
+    """Return Cost Plus rows that have non-empty Description, Quantity > 0, and Unit Cost / Rate > 0 (Total > 0)."""
     active: List[Dict[str, Any]] = []
     for cp in (cp_items or []):
         if not isinstance(cp, dict):
             continue
+        desc = str(cp.get("Description") or "").strip()
         qty = round(clean_float(cp.get("Quantity", 0.0), 0.0), 2)
         rate = round(clean_float(cp.get("Unit_Cost", 0.0), 0.0), 2)
         tot = round(qty * rate, 2)
-        if qty > 0.0 and rate > 0.0 and tot > 0.0:
+        if desc and qty > 0.0 and rate > 0.0 and tot > 0.0:
             active.append(cp)
     return active
 
@@ -303,12 +304,18 @@ def _execute_clear_all_cost_plus() -> None:
         "cost_plus_unit_",
         "agr_cp_qty_",
         "agr_cp_rate_",
+        "cp_dlg_desc_",
+        "cp_dlg_unit_",
+        "cp_dlg_qty_",
+        "cp_dlg_rate_",
     )
     for j in range(1, max(cur_count, 50) + 1):
         for prefix in field_prefixes:
             st.session_state.pop(f"{prefix}{j}", None)
+    st.session_state.pop("cp_dlg_count", None)
     st.session_state["agr_cost_plus_count"] = 0
     st.session_state["agr_cost_plus_items"] = []
+    st.session_state["_cp_dlg_force_rehydrate"] = True
     st.session_state["_agr_prev_active_cp_indices"] = set()
     st.session_state["pending_delete_cost_plus_idx"] = None
     st.session_state["play_delete_cost_plus_beep"] = False
@@ -1480,6 +1487,7 @@ def _build_agreement_resizable_table_html(
     cart_ver: int = 0,
     selected_section: str = "Show all",
     preview_only: bool = False,
+    in_popup: bool = False,
 ) -> str:
     """
     Build an LTR, English-only, non-sortable HTML table inside iframe with:
@@ -2655,13 +2663,18 @@ def _build_agreement_resizable_table_html(
     const existing = targetDoc.getElementById(MODAL_ID);
     if (existing) existing.remove();
 
+    const openDialogHost =
+      targetDoc.querySelector('[data-testid="stDialog"] [role="dialog"]')
+      || targetDoc.querySelector('[role="dialog"]');
+    const mountHost = openDialogHost || targetDoc.body;
+
     const backdrop = targetDoc.createElement('div');
     backdrop.id = MODAL_ID;
     backdrop.setAttribute('dir', 'rtl');
-    backdrop.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);z-index:9999999;display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Cairo,Tahoma,sans-serif;';
+    backdrop.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);z-index:9999999;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Cairo,Tahoma,sans-serif;';
 
     const card = targetDoc.createElement('div');
-    card.style.cssText = 'width:100%;max-width:480px;background:linear-gradient(145deg,#0f172a 0%,#1e293b 100%);border:2px solid #ef4444;border-radius:14px;padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,0.65),0 0 24px rgba(239,68,68,0.28);color:#f8fafc;text-align:right;';
+    card.style.cssText = 'width:100%;max-width:480px;background:linear-gradient(145deg,#0f172a 0%,#1e293b 100%);border:2px solid #ef4444;border-radius:14px;padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,0.65),0 0 24px rgba(239,68,68,0.28);color:#f8fafc;text-align:right;pointer-events:auto;';
 
     const hdr = targetDoc.createElement('div');
     hdr.style.cssText = 'display:flex;align-items:center;gap:10px;font-size:1.15rem;font-weight:900;color:#fca5a5;margin-bottom:12px;';
@@ -2677,28 +2690,39 @@ def _build_agreement_resizable_table_html(
     const btnConfirm = targetDoc.createElement('button');
     btnConfirm.type = 'button';
     btnConfirm.textContent = '✅ تأكيد الإفراغ';
-    btnConfirm.style.cssText = 'flex:1;padding:10px 16px;border-radius:9px;border:1.5px solid #ef4444;background:linear-gradient(135deg,#dc2626 0%,#b91c1c 100%);color:#ffffff;font-size:1rem;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(220,38,38,0.4);';
+    btnConfirm.style.cssText = 'flex:1;padding:10px 16px;border-radius:9px;border:1.5px solid #ef4444;background:linear-gradient(135deg,#dc2626 0%,#b91c1c 100%);color:#ffffff;font-size:1rem;font-weight:900;cursor:pointer;pointer-events:auto;box-shadow:0 4px 12px rgba(220,38,38,0.4);';
 
     const btnCancel = targetDoc.createElement('button');
     btnCancel.type = 'button';
     btnCancel.textContent = '❌ إلغاء';
-    btnCancel.style.cssText = 'flex:1;padding:10px 16px;border-radius:9px;border:1.5px solid #475569;background:#1e293b;color:#e2e8f0;font-size:1rem;font-weight:800;cursor:pointer;';
+    btnCancel.style.cssText = 'flex:1;padding:10px 16px;border-radius:9px;border:1.5px solid #475569;background:#1e293b;color:#e2e8f0;font-size:1rem;font-weight:800;cursor:pointer;pointer-events:auto;';
 
     function onKeyDown(ev) {{
-      if (ev.key === 'Escape') closeModal();
+      if (ev.key === 'Escape') {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeModal();
+      }}
     }}
 
     function closeModal() {{
-      try {{ targetDoc.removeEventListener('keydown', onKeyDown); }} catch (e) {{}}
+      try {{ targetDoc.removeEventListener('keydown', onKeyDown, true); }} catch (e) {{}}
       try {{ backdrop.remove(); }} catch (e) {{}}
     }}
 
-    targetDoc.addEventListener('keydown', onKeyDown);
-    btnCancel.addEventListener('click', closeModal);
+    targetDoc.addEventListener('keydown', onKeyDown, true);
+    btnCancel.addEventListener('click', function(ev) {{
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModal();
+    }});
     backdrop.addEventListener('click', function(ev) {{
+      ev.stopPropagation();
       if (ev.target === backdrop) closeModal();
     }});
-    btnConfirm.addEventListener('click', function() {{
+    btnConfirm.addEventListener('click', function(ev) {{
+      ev.preventDefault();
+      ev.stopPropagation();
       btnConfirm.disabled = true;
       btnConfirm.textContent = '⏳ جارٍ الإفراغ...';
       closeModal();
@@ -2719,7 +2743,7 @@ def _build_agreement_resizable_table_html(
     card.appendChild(msg);
     card.appendChild(btnsRow);
     backdrop.appendChild(card);
-    targetDoc.body.appendChild(backdrop);
+    mountHost.appendChild(backdrop);
   }}
 
   if (emptySelBtn) {{
@@ -2767,11 +2791,16 @@ def _build_agreement_resizable_table_html(
       const oldToast = targetDoc.getElementById('agr-action-validation-toast');
       if (oldToast) oldToast.remove();
 
+      const openDialogHost =
+        targetDoc.querySelector('[data-testid="stDialog"] [role="dialog"]')
+        || targetDoc.querySelector('[role="dialog"]');
+      const mountHost = openDialogHost || targetDoc.body;
+
       const backdrop = targetDoc.createElement('div');
       backdrop.id = MODAL_ID;
       backdrop.style.cssText =
         'position:fixed;inset:0;background:rgba(2,6,23,0.74);backdrop-filter:blur(4px);' +
-        'z-index:9999999;display:flex;align-items:center;justify-content:center;padding:18px;' +
+        'z-index:9999999;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:18px;' +
         'font-family:Segoe UI,Cairo,Tahoma,sans-serif;';
 
       const card = targetDoc.createElement('div');
@@ -2779,7 +2808,7 @@ def _build_agreement_resizable_table_html(
         'width:100%;max-width:500px;background:linear-gradient(145deg,#dc3545 0%,#991b1b 100%);' +
         'border:2.5px solid #fca5a5;border-radius:16px;padding:24px 26px;' +
         'box-shadow:0 24px 64px rgba(220,53,69,0.58),0 0 0 1px rgba(254,202,202,0.28);' +
-        'color:#ffffff;text-align:center;';
+        'color:#ffffff;text-align:center;pointer-events:auto;';
 
       const iconEl = targetDoc.createElement('div');
       iconEl.style.cssText = 'font-size:2.1rem;line-height:1;margin-bottom:10px;';
@@ -2813,19 +2842,28 @@ def _build_agreement_resizable_table_html(
       okBtn.style.cssText =
         'min-width:165px;padding:10px 26px;border-radius:10px;border:1.5px solid #ffffff;' +
         'background:rgba(15,23,42,0.86);color:#ffffff;font-size:1rem;font-weight:900;' +
-        'cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.35);transition:transform 0.12s ease,background-color 0.15s ease;';
+        'cursor:pointer;pointer-events:auto;box-shadow:0 6px 18px rgba(0,0,0,0.35);transition:transform 0.12s ease,background-color 0.15s ease;';
 
       function onKeyDown(ev) {{
-        if (ev.key === 'Escape' || ev.key === 'Enter') closeModal();
+        if (ev.key === 'Escape' || ev.key === 'Enter') {{
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeModal();
+        }}
       }}
       function closeModal() {{
-        try {{ targetDoc.removeEventListener('keydown', onKeyDown); }} catch (e) {{}}
+        try {{ targetDoc.removeEventListener('keydown', onKeyDown, true); }} catch (e) {{}}
         try {{ backdrop.remove(); }} catch (e) {{}}
       }}
 
-      targetDoc.addEventListener('keydown', onKeyDown);
-      okBtn.addEventListener('click', closeModal);
+      targetDoc.addEventListener('keydown', onKeyDown, true);
+      okBtn.addEventListener('click', function(ev) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeModal();
+      }});
       backdrop.addEventListener('click', function(ev) {{
+        ev.stopPropagation();
         if (ev.target === backdrop) closeModal();
       }});
 
@@ -2834,7 +2872,7 @@ def _build_agreement_resizable_table_html(
       card.appendChild(msgBox);
       card.appendChild(okBtn);
       backdrop.appendChild(card);
-      targetDoc.body.appendChild(backdrop);
+      mountHost.appendChild(backdrop);
       setTimeout(function() {{ try {{ okBtn.focus(); }} catch (e) {{}} }}, 30);
     }} catch (e) {{}}
   }}
@@ -2990,22 +3028,25 @@ def _build_agreement_resizable_table_html(
     try {{
       if (window.parent && window.parent.document) {{
         const pDoc = window.parent.document;
-        const srchWrap = pDoc.querySelector('.st-key-agr_search_query');
+        const IS_POPUP_TBL = {"true" if (in_popup or preview_only) else "false"};
+        const srchWrap = pDoc.querySelector(IS_POPUP_TBL ? '.st-key-agr_prev_search_query' : '.st-key-agr_search_query');
         const srchLblP = srchWrap
           ? (srchWrap.querySelector('[data-testid="stWidgetLabel"] p') || srchWrap.querySelector('label p') || srchWrap.querySelector('label'))
           : null;
         if (srchLblP) {{
-          let badge = pDoc.getElementById('agr-live-search-count-badge');
+          const badgeId = IS_POPUP_TBL ? 'agr-prev-live-search-count-badge' : 'agr-live-search-count-badge';
+          let badge = pDoc.getElementById(badgeId);
           if (!badge) {{
             badge = pDoc.createElement('span');
-            badge.id = 'agr-live-search-count-badge';
+            badge.id = badgeId;
             badge.style.marginLeft = '0.5cm';
             badge.style.fontWeight = '900';
-            badge.style.color = '#064e3b';
+            badge.style.color = IS_POPUP_TBL ? '#fef08a' : '#064e3b';
             badge.style.whiteSpace = 'nowrap';
             srchLblP.appendChild(badge);
           }} else {{
             badge.style.marginLeft = '0.5cm';
+            badge.style.color = IS_POPUP_TBL ? '#fef08a' : '#064e3b';
             if (badge.parentElement !== srchLblP) {{
               srchLblP.appendChild(badge);
             }}
@@ -3027,8 +3068,8 @@ def _build_agreement_resizable_table_html(
     try {{
       if (!window.parent || !window.parent.document) return;
       const pDoc = window.parent.document;
-      const IS_PREVIEW_ONLY = {"true" if preview_only else "false"};
-      const sInp = IS_PREVIEW_ONLY
+      const IS_POPUP_TBL = {"true" if (in_popup or preview_only) else "false"};
+      const sInp = IS_POPUP_TBL
         ? pDoc.querySelector('.st-key-agr_prev_search_query input')
         : (
           pDoc.querySelector('.st-key-agr_search_query input')
@@ -3049,8 +3090,9 @@ def _build_agreement_resizable_table_html(
       sInp.setAttribute('name', window.parent._agrSearchNameNonce);
 
       // When user changes Category filter, clear any stale search query in DOM so the category's items always show
-      if (window.parent._agrLastSelectedSection !== undefined && window.parent._agrLastSelectedSection !== CURRENT_SECTION) {{
-        window.parent._agrLastSelectedSection = CURRENT_SECTION;
+      const secTrackProp = IS_POPUP_TBL ? '_agrPrevLastSelectedSection' : '_agrLastSelectedSection';
+      if (window.parent[secTrackProp] !== undefined && window.parent[secTrackProp] !== CURRENT_SECTION) {{
+        window.parent[secTrackProp] = CURRENT_SECTION;
         if (sInp.value) {{
           try {{
             const nativeSetter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
@@ -3060,27 +3102,29 @@ def _build_agreement_resizable_table_html(
             sInp.value = '';
           }}
         }}
-      }} else if (window.parent._agrLastSelectedSection === undefined) {{
-        window.parent._agrLastSelectedSection = CURRENT_SECTION;
+      }} else if (window.parent[secTrackProp] === undefined) {{
+        window.parent[secTrackProp] = CURRENT_SECTION;
       }}
 
       // Update Category Filter count badge next to "📂 Filter (Category):" without adding any extra Streamlit element
-      const fltWrap = pDoc.querySelector('.st-key-agr_section_filter');
+      const fltWrap = pDoc.querySelector(IS_POPUP_TBL ? '.st-key-agr_prev_section_filter' : '.st-key-agr_section_filter');
       const fltLblP = fltWrap
         ? (fltWrap.querySelector('[data-testid="stWidgetLabel"] p') || fltWrap.querySelector('label p') || fltWrap.querySelector('label'))
         : null;
       if (fltLblP) {{
-        let catBadge = pDoc.getElementById('agr-cat-filter-count-badge');
+        const catBadgeId = IS_POPUP_TBL ? 'agr-prev-cat-filter-count-badge' : 'agr-cat-filter-count-badge';
+        let catBadge = pDoc.getElementById(catBadgeId);
         if (!catBadge) {{
           catBadge = pDoc.createElement('span');
-          catBadge.id = 'agr-cat-filter-count-badge';
+          catBadge.id = catBadgeId;
           catBadge.style.marginLeft = '0.5cm';
           catBadge.style.fontWeight = '900';
-          catBadge.style.color = '#064e3b';
+          catBadge.style.color = IS_POPUP_TBL ? '#fef08a' : '#064e3b';
           catBadge.style.whiteSpace = 'nowrap';
           fltLblP.appendChild(catBadge);
         }} else {{
           catBadge.style.marginLeft = '0.5cm';
+          catBadge.style.color = IS_POPUP_TBL ? '#fef08a' : '#064e3b';
           if (catBadge.parentElement !== fltLblP) {{
             fltLblP.appendChild(catBadge);
           }}
@@ -3733,21 +3777,8 @@ def _build_work_order_items_table_html(
   <div class="woi-top-banner">
     <div class="woi-title-group">
       <span class="woi-main-title">📦 Work Order Items (Unified: Agreement + Cost Plus)</span>
-      <span class="woi-sub-badge">Combined summary of Agreement Items &amp; Cost Plus Items • Removing an Agreement item reverts its إضافة (✓) button to red</span>
-    </div>
-    <div class="woi-actions-group">
-      <span class="woi-pill">Items: {total_count} (Agr: {agr_count} + CP: {cp_count})</span>
-      <span id="woi-pill-agr" class="woi-pill woi-pill-agr">Agreement: {agr_subtotal:,.2f} EGP</span>
-      <span id="woi-pill-cp" class="woi-pill woi-pill-cp">Cost Plus: {cp_subtotal:,.2f} EGP</span>
-      <span id="woi-pill-grand" class="woi-pill woi-pill-grand">Grand Total: {grand_total:,.2f} EGP</span>
-      <span id="woi-pill-draft" class="woi-pill woi-pill-draft" style="display:{draft_badge_display};">✏️ Unsaved Quantity Draft</span>
-      <button type="button" id="woi-clear-all-btn" class="woi-clear-btn" title="Remove all Agreement &amp; Cost Plus items from Work Order Items"{' disabled' if total_count == 0 else ''}>
-        🗑️ Clear All
-      </button>
     </div>
   </div>
-
-  {note_banner_html}
 
   <div class="woi-table-wrapper">
     <table id="woi-items-table" dir="ltr">
@@ -5232,15 +5263,35 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
     losing any entered values, and decrement `agr_cost_plus_count` by 1.
     Must run before Cost Plus widgets are instantiated in the current rerun.
     """
-    cur_count = int(st.session_state.get("agr_cost_plus_count", 0))
+    saved_items = [
+        dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+        if isinstance(it, dict)
+    ]
+    cur_count = max(int(st.session_state.get("agr_cost_plus_count", 0)), len(saved_items))
     if cur_count <= 0 or del_idx < 1 or del_idx > cur_count:
         return
+
+    # Update canonical agr_cost_plus_items list and re-index 1..N
+    if saved_items:
+        new_items: List[Dict[str, Any]] = []
+        for idx_i, item in enumerate(saved_items, start=1):
+            item_num = int(item.get("index", idx_i) or idx_i)
+            if item_num == del_idx:
+                continue
+            cp_copy = dict(item)
+            cp_copy["index"] = len(new_items) + 1
+            new_items.append(cp_copy)
+        st.session_state["agr_cost_plus_items"] = new_items
 
     field_prefixes = (
         "agr_cp_desc_",
         "cost_plus_unit_",
         "agr_cp_qty_",
         "agr_cp_rate_",
+        "cp_dlg_desc_",
+        "cp_dlg_unit_",
+        "cp_dlg_qty_",
+        "cp_dlg_rate_",
     )
     for j in range(del_idx, cur_count):
         for prefix in field_prefixes:
@@ -5254,7 +5305,10 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
     for prefix in field_prefixes:
         st.session_state.pop(f"{prefix}{cur_count}", None)
 
-    st.session_state["agr_cost_plus_count"] = max(0, cur_count - 1)
+    new_count = max(0, cur_count - 1)
+    st.session_state["agr_cost_plus_count"] = new_count
+    st.session_state["cp_dlg_count"] = new_count
+    st.session_state["_cp_dlg_force_rehydrate"] = True
     st.session_state["_agr_suppress_cp_add_toast_once"] = True
 
 
@@ -5274,7 +5328,16 @@ def _show_delete_cost_plus_dialog() -> None:
 
     item_display_name = "العنصر المحدد"
     if del_idx is not None:
-        cp_desc = str(st.session_state.get(f"agr_cp_desc_{int(del_idx)}") or "").strip()
+        cp_desc = str(
+            st.session_state.get(f"cp_dlg_desc_{int(del_idx)}")
+            or st.session_state.get(f"agr_cp_desc_{int(del_idx)}")
+            or ""
+        ).strip()
+        if not cp_desc:
+            for _cp_it in (st.session_state.get("agr_cost_plus_items") or []):
+                if isinstance(_cp_it, dict) and int(_cp_it.get("index", 0) or 0) == int(del_idx):
+                    cp_desc = str(_cp_it.get("Description") or "").strip()
+                    break
         item_display_name = f"بند Cost Plus #{int(del_idx)}" + (f" — {cp_desc[:60]}" if cp_desc else "")
     elif del_rk:
         cart_entry = st.session_state.get("agr_cart", {}).get(str(del_rk), {})
@@ -5945,6 +6008,847 @@ def _show_wo_names_preview_dialog() -> None:
     if st.button("✖️ Close", key="agr_close_wo_names_preview_btn", **_BTN_STRETCH_KWARGS):
         st.session_state["show_wo_names_preview"] = False
         st.rerun()
+
+
+def _dismiss_agr_excel_preview_modal() -> None:
+    """Close the Agreement Items pop-up dialog cleanly."""
+    st.session_state["show_agr_excel_preview"] = False
+    st.session_state["agr_popup_select_mode"] = False
+
+
+@st.dialog(
+    "Pop-up Agreement items",
+    width="large",
+    dismissible=True,
+    on_dismiss=_dismiss_agr_excel_preview_modal,
+)
+def _show_agr_excel_preview_dialog(
+    full_df: pd.DataFrame,
+    section_titles: List[str],
+    excel_cols: List[str],
+    code_col: str,
+    desc_col: str,
+    unit_col: str,
+    price_cols: List[str],
+    numeric_cols: set[str],
+    cart: Optional[Dict[str, Any]] = None,
+    draft: Optional[Dict[str, Any]] = None,
+    select_mode: bool = False,
+) -> None:
+    """Pop-up modal displaying 1- 📋 Agreement Items with full search & category filter.
+    Supports both Read-Only Preview mode (from Preview Agreement) and Interactive Selection mode (from Add Agreement Items)."""
+    _is_select = bool(select_mode)
+    _cart_dict = cart if isinstance(cart, dict) else {}
+    _draft_dict = draft if isinstance(draft, dict) else {}
+    _added_cnt = sum(
+        1 for _it in _cart_dict.values()
+        if isinstance(_it, dict) and round(clean_float(_it.get("qty", 0.0), 0.0), 2) > 0
+    )
+    st.markdown(
+        """<style>
+        /* Distinct Thick Rose-Pink Pop-Up Frame for Pop-up Agreement items */
+        [data-testid="stDialog"]:has(.agr-prev-dialog-marker) {
+            background: rgba(15, 5, 14, 0.72) !important;
+            backdrop-filter: blur(4px) !important;
+            overflow-y: auto !important;
+        }
+        [data-testid="stDialog"]:has(.agr-prev-dialog-marker) [role="dialog"],
+        [role="dialog"]:has(.agr-prev-dialog-marker) {
+            width: min(1280px, 95vw) !important;
+            max-width: 95vw !important;
+            background: linear-gradient(155deg, #4c0519 0%, #831843 48%, #500724 100%) !important;
+            background-color: #500724 !important;
+            border: 5px solid #fb7185 !important;
+            outline: 2.5px solid #fda4af !important;
+            outline-offset: 2px !important;
+            border-radius: 20px !important;
+            box-shadow: 0 0 42px rgba(244, 63, 94, 0.48), 0 0 18px rgba(251, 113, 133, 0.42), 0 28px 72px rgba(0, 0, 0, 0.82) !important;
+            color: #fff1f2 !important;
+        }
+        [role="dialog"]:has(.agr-prev-dialog-marker) > div {
+            background: transparent !important;
+        }
+        [role="dialog"]:has(.agr-prev-dialog-marker) [data-testid="stElementContainer"]:has(.agr-prev-dialog-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        [role="dialog"]:has(.agr-prev-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.agr-prev-dialog-marker) [data-testid="stDialogHeader"],
+        [role="dialog"]:has(.agr-prev-dialog-marker) header {
+            color: #ffe4e6 !important;
+            font-weight: 900 !important;
+        }
+        [role="dialog"]:has(.agr-prev-dialog-marker) button[aria-label="Close"] {
+            color: #fff1f2 !important;
+            background: rgba(190, 18, 60, 0.55) !important;
+            border: 1.5px solid #fda4af !important;
+            border-radius: 50% !important;
+        }
+        [role="dialog"]:has(.agr-prev-dialog-marker) button[aria-label="Close"]:hover {
+            background: #e11d48 !important;
+            color: #ffffff !important;
+        }
+        .st-key-agr_preview_panel {
+            background: linear-gradient(160deg, rgba(136, 19, 55, 0.52) 0%, rgba(80, 7, 36, 0.72) 100%) !important;
+            border: 2.5px solid rgba(253, 164, 175, 0.72) !important;
+            border-radius: 14px !important;
+            padding: 12px 14px 12px 14px !important;
+            margin: 2px 0 6px 0 !important;
+            box-shadow: inset 0 1px 0 rgba(255, 228, 230, 0.28) !important;
+        }
+        .st-key-agr_prev_close_top_btn button,
+        .st-key-agr_prev_close_bot_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fca5a5 !important;
+            font-weight: 900 !important;
+            border-radius: 10px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.38) !important;
+        }
+        .st-key-agr_prev_close_top_btn button:hover,
+        .st-key-agr_prev_close_bot_btn button:hover {
+            filter: brightness(1.10) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_prev_search_query [data-testid="stWidgetLabel"] p,
+        .st-key-agr_prev_section_filter [data-testid="stWidgetLabel"] p {
+            color: #fecdd3 !important;
+            font-weight: 800 !important;
+        }
+        .st-key-agr_prev_section_filter [data-baseweb="select"] > div {
+            background: #FEF3C7 !important;
+            color: #1E293B !important;
+            font-weight: 700 !important;
+            border: 2px solid #D97706 !important;
+            border-radius: 9px !important;
+            box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22) !important;
+        }
+        .st-key-agr_prev_section_filter [data-baseweb="select"] svg {
+            color: #B45309 !important;
+            fill: #B45309 !important;
+        }
+        </style><div class="agr-prev-dialog-marker" style="display:none;"></div>""",
+        unsafe_allow_html=True,
+    )
+
+    _hdr_title = (
+        "📋 Pop-up Agreement items — اختيار وإضافة بنود الاتفاقية"
+        if _is_select
+        else "👁️ Pop-up Agreement items — معاينة بنود الاتفاقية (Read-Only)"
+    )
+    _hdr_sub = (
+        "Search, filter by category, choose rate type &amp; quantity, and click ✓ to add directly to Work Order Items"
+        if _is_select
+        else "Preview only with full search &amp; category filter — selection &amp; إضافة (✓) are disabled"
+    )
+    _added_pill_html = (
+        f'<span class="agr-panel-pill" style="background:#065f46; border:1.5px solid #34d399; color:#ecfdf5; margin-right:6px;">✅ Added: {_added_cnt}</span>'
+        if _is_select
+        else ""
+    )
+
+    with st.container(key="agr_preview_panel"):
+        _pv_hdr_l, _pv_hdr_r = st.columns([4.8, 1.2], gap="small", vertical_alignment="center")
+        with _pv_hdr_l:
+            st.markdown(
+                (
+                    '<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; '
+                    'gap:10px; padding:10px 14px; margin-bottom:4px; border-radius:11px; '
+                    'background:linear-gradient(135deg, #be123c 0%, #9f1239 100%); '
+                    'border:2px solid #fda4af; color:#ffffff; direction:ltr; '
+                    'box-shadow:0 4px 16px rgba(190, 18, 60, 0.42);">'
+                    '<div>'
+                    f'<div style="font-size:1.05rem; font-weight:900; color:#ffffff; letter-spacing:0.01em;">{_hdr_title}</div>'
+                    f'<div style="font-size:0.80rem; font-weight:700; color:#ffe4e6; margin-top:2px;">{_hdr_sub}</div>'
+                    '</div>'
+                    f'<div style="display:flex; align-items:center; gap:6px;">{_added_pill_html}'
+                    f'<span class="agr-panel-pill" style="background:rgba(76, 5, 25, 0.85); border:1.5px solid #fda4af; color:#fff1f2;">Loaded Rows: {len(full_df)}</span></div>'
+                    '</div>'
+                ),
+                unsafe_allow_html=True,
+            )
+        with _pv_hdr_r:
+            if st.button(
+                "✖️ إغلاق" if _is_select else "✖️ إغلاق المعاينة",
+                key="agr_prev_close_top_btn",
+                help="إغلاق نافذة بنود الاتفاقية",
+                width="stretch",
+            ):
+                st.session_state["show_agr_excel_preview"] = False
+                st.session_state["agr_popup_select_mode"] = False
+                st.rerun()
+
+        pv_c_srch, pv_c_flt = st.columns([2.6, 1.8], gap="small")
+        with pv_c_srch:
+            st.session_state.setdefault("agr_prev_search_query", "")
+            st.text_input(
+                "🔎 Search (Item, Description, Unit...)",
+                key="agr_prev_search_query",
+                placeholder="e.g. C.009, plastering, brick, M2...",
+                autocomplete="off",
+            )
+        with pv_c_flt:
+            pv_filter_options = ["Show all"] + section_titles
+            if st.session_state.get("agr_prev_section_filter") not in pv_filter_options:
+                st.session_state["agr_prev_section_filter"] = "Show all"
+
+            def _on_agr_prev_section_change() -> None:
+                st.session_state["agr_prev_search_query"] = ""
+
+            pv_selected_section = st.selectbox(
+                "📂 Filter (Category):",
+                options=pv_filter_options,
+                key="agr_prev_section_filter",
+                on_change=_on_agr_prev_section_change,
+            )
+
+        if pv_selected_section and pv_selected_section != "Show all":
+            pv_filtered_df = full_df[full_df["_section_title"] == pv_selected_section].reset_index(drop=True)
+        else:
+            pv_filtered_df = full_df.copy()
+
+        pv_sheet_sig = hashlib.md5(
+            f"{'sel' if _is_select else 'prev'}||{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
+        ).hexdigest()[:6]
+        pv_table_html = _build_agreement_resizable_table_html(
+            filtered_df=pv_filtered_df,
+            excel_cols=excel_cols,
+            code_col=code_col,
+            desc_col=desc_col,
+            unit_col=unit_col,
+            price_cols=price_cols,
+            numeric_cols=numeric_cols,
+            cart=_cart_dict if _is_select else {},
+            sheet_sig=pv_sheet_sig,
+            draft=_draft_dict if _is_select else {},
+            cart_ver=int(st.session_state.get("agr_cart_ver", 0)) if _is_select else 0,
+            selected_section=str(pv_selected_section or "Show all"),
+            preview_only=not _is_select,
+            in_popup=True,
+        )
+        pv_est_h = min(640, 120 + max(1, len(pv_filtered_df)) * 42)
+        render_html_iframe(pv_table_html, height=pv_est_h, scrolling=False)
+
+        _pv_bot_l, _pv_bot_m, _pv_bot_r = st.columns([1.8, 1.4, 1.8], gap="small")
+        with _pv_bot_m:
+            if st.button(
+                "✖️ إغلاق (Close)" if _is_select else "✖️ إغلاق المعاينة (Close Preview)",
+                key="agr_prev_close_bot_btn",
+                width="stretch",
+            ):
+                st.session_state["show_agr_excel_preview"] = False
+                st.session_state["agr_popup_select_mode"] = False
+                st.rerun()
+
+
+def _dismiss_cost_plus_modal() -> None:
+    """Close the Cost Plus Items pop-up dialog cleanly."""
+    st.session_state["show_cost_plus_modal"] = False
+    st.session_state["cp_popup_confirm_close"] = False
+    st.session_state["play_cp_close_confirm_beep"] = False
+
+
+@st.dialog(
+    "Pop-up Cost Plus Items",
+    width="large",
+    dismissible=True,
+    on_dismiss=_dismiss_cost_plus_modal,
+)
+def _show_cost_plus_items_dialog() -> None:
+    """Pop-up modal for adding and editing Cost Plus Items, automatically synced into Work Order Items."""
+    COST_PLUS_UNIT_OPTIONS: List[str] = [
+        "m²",
+        "m³",
+        "L. M",
+        "NO",
+        "Lot",
+        "KG",
+    ]
+    _LEGACY_UNIT_MAP: Dict[str, str] = {
+        "square meter": "m²",
+        "cubic meter": "m³",
+    }
+
+    # Hydrate dialog widget state from canonical agr_cost_plus_items whenever newly opened or externally modified
+    _need_hydrate = bool(st.session_state.pop("_cp_dlg_force_rehydrate", False)) or (
+        "cp_dlg_count" not in st.session_state
+    )
+    if _need_hydrate:
+        _saved_cp = [
+            dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+            if isinstance(it, dict)
+        ]
+        _init_cnt = len(_saved_cp) if len(_saved_cp) > 0 else 1
+        st.session_state["cp_dlg_count"] = _init_cnt
+        for _j in range(1, 51):
+            st.session_state.pop(f"cp_dlg_desc_{_j}", None)
+            st.session_state.pop(f"cp_dlg_unit_{_j}", None)
+            st.session_state.pop(f"cp_dlg_qty_{_j}", None)
+            st.session_state.pop(f"cp_dlg_rate_{_j}", None)
+        for _idx_i, _it in enumerate(_saved_cp, start=1):
+            st.session_state[f"cp_dlg_desc_{_idx_i}"] = str(_it.get("Description") or "")
+            _u_val = str(_it.get("Unit") or "").strip()
+            if _u_val in _LEGACY_UNIT_MAP:
+                _u_val = _LEGACY_UNIT_MAP[_u_val]
+            st.session_state[f"cp_dlg_unit_{_idx_i}"] = _u_val if (_u_val and _u_val != "—") else COST_PLUS_UNIT_OPTIONS[0]
+            st.session_state[f"cp_dlg_qty_{_idx_i}"] = round(clean_float(_it.get("Quantity", 0.0), 0.0), 2)
+            st.session_state[f"cp_dlg_rate_{_idx_i}"] = round(clean_float(_it.get("Unit_Cost", 0.0), 0.0), 2)
+
+    st.markdown(
+        """<style>
+        /* Distinct Thick Amber/Gold Pop-Up Frame for Pop-up Cost Plus Items */
+        [data-testid="stDialog"]:has(.cp-popup-dialog-marker) {
+            background: rgba(15, 10, 4, 0.72) !important;
+            backdrop-filter: blur(4px) !important;
+            overflow-y: auto !important;
+        }
+        [data-testid="stDialog"]:has(.cp-popup-dialog-marker) [role="dialog"],
+        [role="dialog"]:has(.cp-popup-dialog-marker) {
+            width: min(1280px, 95vw) !important;
+            max-width: 95vw !important;
+            background: linear-gradient(155deg, #1c1917 0%, #292524 45%, #1e1b18 100%) !important;
+            background-color: #1c1917 !important;
+            border: 5px solid #f59e0b !important;
+            outline: 2.5px solid #fde68a !important;
+            outline-offset: 2px !important;
+            border-radius: 20px !important;
+            box-shadow: 0 0 42px rgba(245, 158, 11, 0.42), 0 0 18px rgba(251, 191, 36, 0.36), 0 28px 72px rgba(0, 0, 0, 0.82) !important;
+            color: #fef3c7 !important;
+        }
+        [role="dialog"]:has(.cp-popup-dialog-marker) > div {
+            background: transparent !important;
+        }
+        [role="dialog"]:has(.cp-popup-dialog-marker) [data-testid="stElementContainer"]:has(.cp-popup-dialog-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        [role="dialog"]:has(.cp-popup-dialog-marker) [slot="title"],
+        [role="dialog"]:has(.cp-popup-dialog-marker) [data-testid="stDialogHeader"],
+        [role="dialog"]:has(.cp-popup-dialog-marker) header {
+            color: #fef3c7 !important;
+            font-weight: 900 !important;
+        }
+        [role="dialog"]:has(.cp-popup-dialog-marker) button[aria-label="Close"] {
+            color: #fef3c7 !important;
+            background: rgba(180, 83, 9, 0.55) !important;
+            border: 1.5px solid #fde68a !important;
+            border-radius: 50% !important;
+        }
+        [role="dialog"]:has(.cp-popup-dialog-marker) button[aria-label="Close"]:hover {
+            background: #d97706 !important;
+            color: #ffffff !important;
+        }
+        .st-key-cp_popup_apply_btn button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #86efac !important;
+            font-weight: 900 !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 4px 14px rgba(22, 163, 74, 0.42) !important;
+        }
+        .st-key-cp_popup_apply_btn button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-cp_popup_close_bot_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fca5a5 !important;
+            font-weight: 900 !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.42) !important;
+        }
+        .st-key-cp_popup_close_bot_btn button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-1px) !important;
+        }
+        /* Centered Confirmation Pop-up Overlay inside Pop-up Cost Plus Items */
+        .st-key-cp_close_confirm_box {
+            position: fixed !important;
+            top: 50% !important;
+            left: 50% !important;
+            transform: translate(-50%, -50%) !important;
+            z-index: 999999 !important;
+            width: min(500px, 90vw) !important;
+            background: linear-gradient(145deg, #7f1d1d 0%, #991b1b 52%, #450a0a 100%) !important;
+            border: 3px solid #fca5a5 !important;
+            outline: 2px solid rgba(254, 202, 202, 0.65) !important;
+            outline-offset: 2px !important;
+            border-radius: 16px !important;
+            padding: 20px 22px 18px 22px !important;
+            box-shadow: 0 0 0 200vmax rgba(2, 6, 23, 0.72), 0 24px 64px rgba(0, 0, 0, 0.85) !important;
+            pointer-events: auto !important;
+        }
+        .st-key-cp_confirm_close_yes_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #fecaca !important;
+            font-weight: 900 !important;
+            border-radius: 10px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.45) !important;
+        }
+        .st-key-cp_confirm_close_cancel_btn button {
+            background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #94a3b8 !important;
+            font-weight: 900 !important;
+            border-radius: 10px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.45) !important;
+        }
+        </style><div class="cp-popup-dialog-marker" style="display:none;"></div>""",
+        unsafe_allow_html=True,
+    )
+
+    with st.container(key="cost_plus_panel"):
+        st.markdown(
+            """<div class="cp-panel-hdr" style="margin-bottom:6px;">
+                <div>
+                    <div class="cp-panel-title">➕ Cost Plus Items</div>
+                    <div class="cp-panel-sub">Add custom non-agreement / Cost Plus items — automatically merged into Work Order Items</div>
+                </div>
+                <span class="cp-panel-pill">Custom / Non-BOQ Items</span>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+        with st.container(key="cp_top_controls_row"):
+            cp_lbl_col, cp_num_col, cp_tot_col = st.columns([1.25, 0.95, 2.0], gap="small", vertical_alignment="center")
+            with cp_lbl_col:
+                st.markdown(
+                    """<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
+                        justify-content:center; box-sizing:border-box; margin:0; padding:0 12px; border-radius:8px;
+                        background:#065f46; border:1.5px solid #047857;
+                        color:#ecfdf5; font-weight:900; font-size:0.88rem; white-space:nowrap;
+                        box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
+                        🔢 Number of Cost Plus Items
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+            with cp_num_col:
+                cost_plus_count = int(
+                    st.number_input(
+                        "Number of Cost Plus Items",
+                        min_value=0,
+                        max_value=50,
+                        step=1,
+                        key="cp_dlg_count",
+                        label_visibility="collapsed",
+                        help="Enter the number of Cost Plus items (0, 1, 2, 3...) to dynamically generate input rows below.",
+                    )
+                )
+            with cp_tot_col:
+                cp_tot_ph = st.empty()
+
+        cp_items_live: List[Dict[str, Any]] = []
+        cp_grand_total = 0.0
+        _ai_click_req: Optional[tuple] = None
+
+        if cost_plus_count > 0:
+            with st.container(key="cp_items_inner_table"):
+                st.markdown(
+                    """<div dir="ltr" style="margin:0 0 8px 0; padding:7px 10px; border-radius:8px;
+                        background:linear-gradient(135deg, rgba(234,88,12,0.34) 0%, rgba(2,132,199,0.34) 100%);
+                        border:1px solid rgba(56,189,248,0.42); display:grid;
+                        grid-template-columns: 0.32fr 3.15fr 0.60fr 0.60fr 0.94fr 1.10fr 0.98fr 0.44fr;
+                        gap:8px; align-items:center; text-align:center; font-size:0.78rem; font-weight:900;">
+                        <span style="color:#fb923c;">#</span>
+                        <span style="color:#00f5ff; text-align:left; padding-left:4px;">Item Description</span>
+                        <span style="color:#c4b5fd;">T / C</span>
+                        <span style="color:#fb923c;">Unit</span>
+                        <span style="color:#fb923c;">Quantity</span>
+                        <span style="color:#fb923c;">Unit Cost / Rate</span>
+                        <span style="color:#4ade80;">Total (EGP)</span>
+                        <span style="color:#fca5a5;">✕</span>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+
+                for cp_i in range(1, cost_plus_count + 1):
+                    r_c1, r_c2, r_cai, r_c3, r_c4, r_c5, r_c6, r_c7 = st.columns(
+                        [0.32, 3.15, 0.60, 0.60, 0.94, 1.10, 0.98, 0.44],
+                        gap="small",
+                        vertical_alignment="top",
+                    )
+                    with r_c1:
+                        st.markdown(
+                            f"""<div style="height:38px; display:flex; align-items:center; justify-content:center;
+                                font-weight:900; color:#fbbf24; font-size:0.92rem; margin:0; padding:0;">
+                                {cp_i}
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+                    with r_c2:
+                        cp_desc = st.text_area(
+                            f"CP_DESC_{cp_i}",
+                            key=f"cp_dlg_desc_{cp_i}",
+                            height=68,
+                            label_visibility="collapsed",
+                            placeholder=f"Cost Plus Item #{cp_i} description (Arabic / English)...",
+                        )
+                    with r_cai:
+                        b_t_col, b_c_col = st.columns(2, gap="small", vertical_alignment="top")
+                        with b_t_col:
+                            if st.button(
+                                "T",
+                                key=f"cp_ai_t_{cp_i}",
+                                help="Translate Arabic description to English (3 proposals)",
+                                **_BTN_STRETCH_KWARGS,
+                            ):
+                                _ai_click_req = (cp_i, "translate")
+                        with b_c_col:
+                            if st.button(
+                                "C",
+                                key=f"cp_ai_c_{cp_i}",
+                                help="Correct & refine description (3 proposals in the same language: Arabic or English)",
+                                **_BTN_STRETCH_KWARGS,
+                            ):
+                                _ai_click_req = (cp_i, "refine")
+                    with r_c3:
+                        _u_key = f"cp_dlg_unit_{cp_i}"
+                        if _u_key in st.session_state and st.session_state[_u_key] in _LEGACY_UNIT_MAP:
+                            st.session_state[_u_key] = _LEGACY_UNIT_MAP[st.session_state[_u_key]]
+                        _cp_unit_opts = list(COST_PLUS_UNIT_OPTIONS)
+                        if _u_key in st.session_state and st.session_state[_u_key] not in _cp_unit_opts:
+                            _cur_u_val = clean_cell_str(st.session_state[_u_key])
+                            if _cur_u_val and _cur_u_val != "—":
+                                _cp_unit_opts.insert(0, _cur_u_val)
+                            else:
+                                st.session_state[_u_key] = _cp_unit_opts[0]
+                        cp_unit = st.selectbox(
+                            f"CP_UNIT_{cp_i}",
+                            options=_cp_unit_opts,
+                            key=_u_key,
+                            label_visibility="collapsed",
+                        )
+                    with r_c4:
+                        cp_qty = float(
+                            st.number_input(
+                                f"CP_QTY_{cp_i}",
+                                min_value=0.0,
+                                step=1.0,
+                                format="%.2f",
+                                key=f"cp_dlg_qty_{cp_i}",
+                                label_visibility="collapsed",
+                            )
+                        )
+                    with r_c5:
+                        cp_rate = float(
+                            st.number_input(
+                                f"CP_RATE_{cp_i}",
+                                min_value=0.0,
+                                step=10.0,
+                                format="%.2f",
+                                key=f"cp_dlg_rate_{cp_i}",
+                                label_visibility="collapsed",
+                            )
+                        )
+                    cp_row_total = round(cp_qty * cp_rate, 2)
+                    cp_grand_total += cp_row_total
+                    with r_c6:
+                        st.markdown(
+                            f"""<div dir="ltr" style="height:38px; display:flex; align-items:center; justify-content:center;
+                                box-sizing:border-box; margin:0; padding:0 6px; border-radius:7px;
+                                background:rgba(16,185,129,0.16); border:1px solid rgba(52,211,153,0.55);
+                                color:#34d399; font-weight:900; font-size:0.86rem;">
+                                {cp_row_total:,.2f}
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+                    with r_c7:
+                        st.button(
+                            "✕",
+                            key=f"delete_cost_plus_{cp_i}",
+                            help=f"حذف البند رقم {cp_i}",
+                            on_click=_request_delete_cost_plus,
+                            args=(cp_i,),
+                            **_BTN_STRETCH_KWARGS,
+                        )
+                    cp_items_live.append(
+                        {
+                            "index": cp_i,
+                            "Description": str(cp_desc or "").strip(),
+                            "Unit": str(cp_unit or "").strip(),
+                            "Quantity": round(cp_qty, 2),
+                            "Unit_Cost": round(cp_rate, 2),
+                            "Total": cp_row_total,
+                        }
+                    )
+
+            _cp_desc_sig = hashlib.md5(
+                "||".join(str(it.get("Description", "")) for it in cp_items_live).encode("utf-8")
+            ).hexdigest()[:10]
+            render_html_iframe(
+                f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+                <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+                <script>
+                /* cp_desc_sig:{_cp_desc_sig} */
+                (function() {{
+                  try {{
+                    var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+                    function resizeTA(ta) {{
+                      if (!ta) return;
+                      ta.style.minHeight = '38px';
+                      ta.style.maxHeight = 'none';
+                      ta.style.overflowY = 'hidden';
+                      ta.style.height = '0px';
+                      var nextH = Math.max(38, ta.scrollHeight + 4);
+                      ta.style.height = nextH + 'px';
+                      var wrap = ta.closest('div[data-baseweb="textarea"]');
+                      if (wrap) {{
+                        wrap.style.minHeight = '38px';
+                        wrap.style.maxHeight = 'none';
+                        wrap.style.height = 'auto';
+                      }}
+                      var baseIn = ta.closest('div[data-baseweb="base-input"]');
+                      if (baseIn) {{
+                        baseIn.style.minHeight = '38px';
+                        baseIn.style.maxHeight = 'none';
+                        baseIn.style.height = 'auto';
+                      }}
+                    }}
+                    function bindAll() {{
+                      var tas = pDoc.querySelectorAll('textarea[aria-label^="CP_DESC_"]');
+                      tas.forEach(function(ta) {{
+                        resizeTA(ta);
+                        if (!ta.dataset.cpAutogrowBound) {{
+                          ta.dataset.cpAutogrowBound = '1';
+                          ta.addEventListener('input', function() {{ resizeTA(ta); }});
+                          ta.addEventListener('change', function() {{ resizeTA(ta); }});
+                          ta.addEventListener('keyup', function() {{ resizeTA(ta); }});
+                        }}
+                      }});
+                    }}
+                    bindAll();
+                    setTimeout(bindAll, 80);
+                    setTimeout(bindAll, 240);
+                    setTimeout(bindAll, 550);
+                  }} catch (e) {{}}
+                }})();
+                </script></body></html>""",
+                height=0,
+                scrolling=False,
+            )
+
+        # Persist canonical list immediately so closing via X or Apply never loses entries
+        st.session_state["agr_cost_plus_items"] = cp_items_live
+        st.session_state["agr_cost_plus_count"] = cost_plus_count
+
+        cp_tot_ph.markdown(
+            f"""<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
+                justify-content:center; box-sizing:border-box; margin:0; padding:0 14px; border-radius:8px;
+                background:#065f46; border:1.5px solid #047857;
+                color:#ecfdf5; font-weight:800; font-size:0.88rem; text-align:center;
+                box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
+                Cost Plus Total ({cost_plus_count} item{'s' if cost_plus_count != 1 else ''}): {cp_grand_total:,.2f} EGP
+            </div>""",
+            unsafe_allow_html=True,
+        )
+
+        if _ai_click_req is not None:
+            st.session_state["_agr_trigger_cp_ai"] = _ai_click_req
+            st.rerun()
+
+        _cp_bot_l, _cp_bot_apply, _cp_bot_close, _cp_bot_r = st.columns([1.0, 1.8, 1.2, 1.0], gap="small")
+        with _cp_bot_apply:
+            if st.button(
+                "✅ إضافة وإغلاق (Apply & Close)",
+                key="cp_popup_apply_btn",
+                width="stretch",
+            ):
+                st.session_state["cp_popup_confirm_close"] = False
+                _missing_rows: List[str] = []
+                for _it in cp_items_live:
+                    _r_num = int(_it.get("index", 0) or 0)
+                    _r_miss: List[str] = []
+                    if not str(_it.get("Description") or "").strip():
+                        _r_miss.append("Item Description (وصف البند)")
+                    if round(clean_float(_it.get("Quantity", 0.0), 0.0), 2) <= 0.0:
+                        _r_miss.append("Quantity (الكمية > 0)")
+                    if round(clean_float(_it.get("Unit_Cost", 0.0), 0.0), 2) <= 0.0:
+                        _r_miss.append("Unit Cost / Rate (سعر الوحدة > 0)")
+                    if _r_miss:
+                        _missing_rows.append(f"• Item #{_r_num}: " + " ، ".join(_r_miss))
+
+                if _missing_rows:
+                    play_warning_sound(force=True)
+                    _val_nonce = int(time.time() * 1000)
+                    _missing_json = json.dumps(_missing_rows, ensure_ascii=False)
+                    render_html_iframe(
+                        f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+                        <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+                        <script>
+                        /* cp_val_nonce:{_val_nonce} */
+                        (function() {{
+                          try {{
+                            var targetDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+                            var MODAL_ID = 'cp-popup-validation-modal';
+                            var existing = targetDoc.getElementById(MODAL_ID);
+                            if (existing) existing.remove();
+
+                            var openDialogHost =
+                              targetDoc.querySelector('[data-testid="stDialog"] [role="dialog"]')
+                              || targetDoc.querySelector('[role="dialog"]');
+                            var mountHost = openDialogHost || targetDoc.body;
+
+                            var backdrop = targetDoc.createElement('div');
+                            backdrop.id = MODAL_ID;
+                            backdrop.style.cssText =
+                              'position:fixed;inset:0;background:rgba(2,6,23,0.76);backdrop-filter:blur(4px);' +
+                              'z-index:9999999;pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:18px;' +
+                              'font-family:Segoe UI,Cairo,Tahoma,sans-serif;';
+
+                            var card = targetDoc.createElement('div');
+                            card.style.cssText =
+                              'width:100%;max-width:560px;background:linear-gradient(145deg,#dc3545 0%,#991b1b 100%);' +
+                              'border:2.5px solid #fca5a5;border-radius:16px;padding:24px 26px;' +
+                              'box-shadow:0 24px 64px rgba(220,53,69,0.62),0 0 0 1px rgba(254,202,202,0.32);' +
+                              'color:#ffffff;text-align:center;pointer-events:auto;';
+
+                            var iconEl = targetDoc.createElement('div');
+                            iconEl.style.cssText = 'font-size:2.1rem;line-height:1;margin-bottom:8px;';
+                            iconEl.textContent = '⚠️';
+
+                            var titleEl = targetDoc.createElement('div');
+                            titleEl.style.cssText = 'font-size:1.15rem;font-weight:900;color:#fef2f2;margin-bottom:10px;';
+                            titleEl.textContent = 'Validation Required — بيانات ناقصة في Cost Plus Items';
+
+                            var subEl = targetDoc.createElement('div');
+                            subEl.setAttribute('dir', 'rtl');
+                            subEl.style.cssText = 'font-size:0.98rem;font-weight:800;color:#ffffff;margin-bottom:12px;line-height:1.6;';
+                            subEl.textContent = 'يرجى استكمال جميع الحقول المطلوبة (وصف البند + الكمية + سعر الوحدة) قبل الإضافة والإغلاق:';
+
+                            var listBox = targetDoc.createElement('div');
+                            listBox.setAttribute('dir', 'auto');
+                            listBox.style.cssText =
+                              'background:rgba(0,0,0,0.28);border:1.5px solid rgba(254,202,202,0.45);' +
+                              'border-radius:10px;padding:12px 14px;margin-bottom:18px;text-align:left;max-height:240px;overflow-y:auto;';
+
+                            var rows = {_missing_json};
+                            rows.forEach(function(line) {{
+                              var rowDiv = targetDoc.createElement('div');
+                              rowDiv.style.cssText = 'font-size:0.92rem;font-weight:800;color:#fef08a;line-height:1.65;margin-bottom:4px;';
+                              rowDiv.textContent = line;
+                              listBox.appendChild(rowDiv);
+                            }});
+
+                            var okBtn = targetDoc.createElement('button');
+                            okBtn.type = 'button';
+                            okBtn.textContent = 'OK / موافق';
+                            okBtn.style.cssText =
+                              'min-width:170px;padding:10px 26px;border-radius:10px;border:1.5px solid #ffffff;' +
+                              'background:rgba(15,23,42,0.90);color:#ffffff;font-size:1rem;font-weight:900;' +
+                              'cursor:pointer;pointer-events:auto;box-shadow:0 6px 18px rgba(0,0,0,0.38);';
+
+                            function onKeyDown(ev) {{
+                              if (ev.key === 'Escape' || ev.key === 'Enter') {{
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                closeModal();
+                              }}
+                            }}
+                            function closeModal() {{
+                              try {{ targetDoc.removeEventListener('keydown', onKeyDown, true); }} catch (e) {{}}
+                              try {{ backdrop.remove(); }} catch (e) {{}}
+                            }}
+
+                            targetDoc.addEventListener('keydown', onKeyDown, true);
+                            okBtn.addEventListener('click', function(ev) {{
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              closeModal();
+                            }});
+                            backdrop.addEventListener('click', function(ev) {{
+                              ev.stopPropagation();
+                              if (ev.target === backdrop) closeModal();
+                            }});
+
+                            card.appendChild(iconEl);
+                            card.appendChild(titleEl);
+                            card.appendChild(subEl);
+                            card.appendChild(listBox);
+                            card.appendChild(okBtn);
+                            backdrop.appendChild(card);
+                            mountHost.appendChild(backdrop);
+                            setTimeout(function() {{ try {{ okBtn.focus(); }} catch (e) {{}} }}, 30);
+                          }} catch (e) {{}}
+                        }})();
+                        </script></body></html>""",
+                        height=0,
+                        scrolling=False,
+                    )
+                else:
+                    st.session_state["_cp_dlg_open_snapshot"] = None
+                    st.session_state["cp_popup_confirm_close"] = False
+                    st.session_state["show_cost_plus_modal"] = False
+                    st.rerun()
+        with _cp_bot_close:
+            if st.button(
+                "✖️ إغلاق (Close)",
+                key="cp_popup_close_bot_btn",
+                help="إغلاق نافذة Cost Plus Items",
+                width="stretch",
+            ):
+                st.session_state["cp_popup_confirm_close"] = True
+                st.session_state["play_cp_close_confirm_beep"] = True
+                st.rerun()
+
+        if st.session_state.get("cp_popup_confirm_close", False):
+            if st.session_state.pop("play_cp_close_confirm_beep", False):
+                play_warning_sound(force=True)
+            with st.container(key="cp_close_confirm_box"):
+                st.markdown(
+                    """<div dir="rtl" style="text-align:center; color:#ffffff; padding:4px 2px 14px 2px;">
+                        <div style="font-size:2rem; line-height:1; margin-bottom:8px;">⚠️</div>
+                        <div style="font-size:1.14rem; font-weight:900; color:#fef2f2; margin-bottom:10px;">
+                            تأكيد الإغلاق — Confirm Close
+                        </div>
+                        <div style="background:rgba(0,0,0,0.28); border:1.5px solid rgba(254,202,202,0.45);
+                            border-radius:10px; padding:12px 14px;">
+                            <div style="font-size:1.06rem; font-weight:900; color:#fef08a; line-height:1.7; margin-bottom:4px;">
+                                لم يتم إضافة البنود، هل تريد الإغلاق؟
+                            </div>
+                            <div dir="ltr" style="font-size:0.90rem; font-weight:700; color:#fee2e2;">
+                                Items have not been added. Do you want to close?
+                            </div>
+                        </div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+                _cf_c1, _cf_c2 = st.columns(2, gap="small")
+                with _cf_c1:
+                    if st.button(
+                        "✅ نعم، إغلاق (Close)",
+                        key="cp_confirm_close_yes_btn",
+                        width="stretch",
+                    ):
+                        _snap = st.session_state.get("_cp_dlg_open_snapshot")
+                        if isinstance(_snap, list):
+                            st.session_state["agr_cost_plus_items"] = copy.deepcopy(_snap)
+                            st.session_state["agr_cost_plus_count"] = len(_snap)
+                        st.session_state["_cp_dlg_open_snapshot"] = None
+                        st.session_state["_cp_dlg_force_rehydrate"] = True
+                        st.session_state["cp_popup_confirm_close"] = False
+                        st.session_state["show_cost_plus_modal"] = False
+                        st.rerun()
+                with _cf_c2:
+                    if st.button(
+                        "عودة لاضافة بنود Back↩️",
+                        key="cp_confirm_close_cancel_btn",
+                        width="stretch",
+                    ):
+                        st.session_state["cp_popup_confirm_close"] = False
+                        st.rerun()
 
 
 def _dismiss_import_json_confirm_modal() -> None:
@@ -8157,7 +9061,20 @@ def render_agreement_wo_section() -> None:
     if isinstance(_pending_cp_desc_upd, (list, tuple)) and len(_pending_cp_desc_upd) == 2:
         _upd_idx, _upd_txt = _pending_cp_desc_upd
         if int(_upd_idx or 0) >= 1:
-            st.session_state[f"agr_cp_desc_{int(_upd_idx)}"] = str(_upd_txt or "")
+            _upd_i = int(_upd_idx)
+            _upd_s = str(_upd_txt or "")
+            st.session_state[f"agr_cp_desc_{_upd_i}"] = _upd_s
+            st.session_state[f"cp_dlg_desc_{_upd_i}"] = _upd_s
+            _cur_cp_list = [
+                dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+                if isinstance(it, dict)
+            ]
+            for _cp_rec in _cur_cp_list:
+                if int(_cp_rec.get("index", 0) or 0) == _upd_i:
+                    _cp_rec["Description"] = _upd_s.strip()
+                    break
+            st.session_state["agr_cost_plus_items"] = _cur_cp_list
+            st.session_state["_cp_dlg_force_rehydrate"] = True
 
     # Apply selected Work Description AI proposal BEFORE instantiating Work Description widget
     _pending_wo_desc_upd = st.session_state.pop("_agr_pending_wo_desc_update", None)
@@ -8244,13 +9161,29 @@ def render_agreement_wo_section() -> None:
             _execute_clear_all_cost_plus()
             st.session_state["_agr_suppress_cp_add_toast_once"] = True
             st.session_state["agr_cost_plus_count"] = len(_cp_rows_to_load)
+            _loaded_cp_items: List[Dict[str, Any]] = []
             for _cp_i, _cp_it in enumerate(_cp_rows_to_load, start=1):
-                st.session_state[f"agr_cp_desc_{_cp_i}"] = clean_cell_str(_cp_it.get("Description", ""))
+                _d_val = clean_cell_str(_cp_it.get("Description", ""))
                 _u_val = clean_cell_str(_cp_it.get("Unit", ""))
+                _q_val = round(clean_float(_cp_it.get("W.O Qty", 0.0), 0.0), 2)
+                _r_val = round(clean_float(_cp_it.get("Unit_Price", 0.0), 0.0), 2)
+                st.session_state[f"agr_cp_desc_{_cp_i}"] = _d_val
                 if _u_val and _u_val != "—":
                     st.session_state[f"cost_plus_unit_{_cp_i}"] = _u_val
-                st.session_state[f"agr_cp_qty_{_cp_i}"] = round(clean_float(_cp_it.get("W.O Qty", 0.0), 0.0), 2)
-                st.session_state[f"agr_cp_rate_{_cp_i}"] = round(clean_float(_cp_it.get("Unit_Price", 0.0), 0.0), 2)
+                st.session_state[f"agr_cp_qty_{_cp_i}"] = _q_val
+                st.session_state[f"agr_cp_rate_{_cp_i}"] = _r_val
+                _loaded_cp_items.append(
+                    {
+                        "index": _cp_i,
+                        "Description": _d_val,
+                        "Unit": _u_val if (_u_val and _u_val != "—") else "m²",
+                        "Quantity": _q_val,
+                        "Unit_Cost": _r_val,
+                        "Total": round(_q_val * _r_val, 2),
+                    }
+                )
+            st.session_state["agr_cost_plus_items"] = _loaded_cp_items
+            st.session_state["_cp_dlg_force_rehydrate"] = True
 
             st.session_state["agr_last_wo"] = _rec
             _clear_wo_ai_proposals()
@@ -8785,6 +9718,65 @@ def render_agreement_wo_section() -> None:
             font-weight: 900;
             direction: ltr;
         }
+        /* 3D Raised Action Buttons inside Work Order Package Panel */
+        .st-key-wo_pkg_add_agr_items_btn button {
+            background: linear-gradient(180deg, #22c55e 0%, #16a34a 55%, #15803d 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #86efac !important;
+            border-bottom: 5px solid #14532d !important;
+            border-radius: 12px !important;
+            min-height: 46px !important;
+            font-size: 0.98rem !important;
+            font-weight: 900 !important;
+            letter-spacing: 0.01em !important;
+            box-shadow: 0 7px 18px rgba(22, 163, 74, 0.45), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
+            transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease !important;
+        }
+        .st-key-wo_pkg_add_agr_items_btn button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-2px) !important;
+            box-shadow: 0 10px 22px rgba(22, 163, 74, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
+        }
+        .st-key-wo_pkg_add_agr_items_btn button:active {
+            transform: translateY(2px) !important;
+            border-bottom-width: 2px !important;
+            box-shadow: 0 3px 8px rgba(22, 163, 74, 0.38) !important;
+        }
+        .st-key-wo_pkg_add_agr_items_btn button p,
+        .st-key-wo_pkg_add_agr_items_btn button span {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) !important;
+        }
+        .st-key-wo_pkg_add_cp_items_btn button {
+            background: linear-gradient(180deg, #f59e0b 0%, #d97706 55%, #b45309 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #fde68a !important;
+            border-bottom: 5px solid #78350f !important;
+            border-radius: 12px !important;
+            min-height: 46px !important;
+            font-size: 0.98rem !important;
+            font-weight: 900 !important;
+            letter-spacing: 0.01em !important;
+            box-shadow: 0 7px 18px rgba(217, 119, 6, 0.45), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
+            transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease !important;
+        }
+        .st-key-wo_pkg_add_cp_items_btn button:hover {
+            filter: brightness(1.08) !important;
+            transform: translateY(-2px) !important;
+            box-shadow: 0 10px 22px rgba(217, 119, 6, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
+        }
+        .st-key-wo_pkg_add_cp_items_btn button:active {
+            transform: translateY(2px) !important;
+            border-bottom-width: 2px !important;
+            box-shadow: 0 3px 8px rgba(217, 119, 6, 0.38) !important;
+        }
+        .st-key-wo_pkg_add_cp_items_btn button p,
+        .st-key-wo_pkg_add_cp_items_btn button span {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) !important;
+        }
         /* Centered Framed & Double-Underlined Panel Section Titles */
         .section-center-wrap {
             text-align: center;
@@ -9126,146 +10118,6 @@ def render_agreement_wo_section() -> None:
             c_item["selected_price_col"] = sel_pc
             c_item["Unit_Price"] = row_lookup[rk_c]["prices"].get(sel_pc, row_lookup[rk_c]["Unit_Price"])
 
-    if st.session_state.get("show_agr_excel_preview", False):
-        st.markdown(
-            """<style>
-            .st-key-agr_preview_panel {
-                background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(12, 74, 110, 0.42) 55%, rgba(15, 23, 42, 0.96) 100%) !important;
-                border: 2px solid rgba(56, 189, 248, 0.72) !important;
-                border-radius: 14px !important;
-                padding: 14px 16px 14px 16px !important;
-                margin: 6px 0 18px 0 !important;
-                box-shadow: 0 12px 30px rgba(2, 132, 199, 0.28), inset 0 1px 0 rgba(186, 230, 253, 0.24) !important;
-            }
-            .st-key-agr_prev_close_top_btn button,
-            .st-key-agr_prev_close_bot_btn button {
-                background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
-                color: #ffffff !important;
-                border: 1.5px solid #fca5a5 !important;
-                font-weight: 900 !important;
-                border-radius: 10px !important;
-                min-height: 42px !important;
-                box-shadow: 0 4px 14px rgba(220, 38, 38, 0.38) !important;
-            }
-            .st-key-agr_prev_close_top_btn button:hover,
-            .st-key-agr_prev_close_bot_btn button:hover {
-                filter: brightness(1.10) !important;
-                transform: translateY(-1px) !important;
-            }
-            .st-key-agr_prev_search_query [data-testid="stWidgetLabel"] p,
-            .st-key-agr_prev_section_filter [data-testid="stWidgetLabel"] p {
-                color: #FBBF24 !important;
-                font-weight: 800 !important;
-            }
-            .st-key-agr_prev_section_filter [data-baseweb="select"] > div {
-                background: #FEF3C7 !important;
-                color: #1E293B !important;
-                font-weight: 700 !important;
-                border: 2px solid #D97706 !important;
-                border-radius: 9px !important;
-                box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22) !important;
-            }
-            .st-key-agr_prev_section_filter [data-baseweb="select"] svg {
-                color: #B45309 !important;
-                fill: #B45309 !important;
-            }
-            </style>""",
-            unsafe_allow_html=True,
-        )
-        with st.container(key="agr_preview_panel"):
-            _pv_hdr_l, _pv_hdr_r = st.columns([4.8, 1.2], gap="small", vertical_alignment="center")
-            with _pv_hdr_l:
-                st.markdown(
-                    (
-                        '<div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; '
-                        'gap:10px; padding:10px 14px; margin-bottom:4px; border-radius:11px; '
-                        'background:#15803d; border:1.5px solid #4ade80; color:#ffffff; direction:ltr; '
-                        'box-shadow:0 4px 14px rgba(21, 128, 61, 0.35);">'
-                        '<div>'
-                        '<div style="font-size:1.05rem; font-weight:900; color:#ffffff; letter-spacing:0.01em;">'
-                        '👁️ Agreement Preview — معاينة بنود الاتفاقية (Read-Only)'
-                        '</div>'
-                        '<div style="font-size:0.80rem; font-weight:700; color:#dcfce7; margin-top:2px;">'
-                        'Preview only with full search &amp; category filter — selection &amp; إضافة (✓) are disabled'
-                        '</div>'
-                        '</div>'
-                        f'<span class="agr-panel-pill" style="background:rgba(6, 78, 59, 0.85); border:1px solid #86efac; color:#ffffff;">Loaded Rows: {len(full_df)}</span>'
-                        '</div>'
-                    ),
-                    unsafe_allow_html=True,
-                )
-            with _pv_hdr_r:
-                if st.button(
-                    "✖️ إغلاق المعاينة",
-                    key="agr_prev_close_top_btn",
-                    help="إغلاق معاينة بنود الاتفاقية",
-                    width="stretch",
-                ):
-                    st.session_state["show_agr_excel_preview"] = False
-                    st.rerun()
-
-            pv_c_srch, pv_c_flt = st.columns([2.6, 1.8], gap="small")
-            with pv_c_srch:
-                st.session_state.setdefault("agr_prev_search_query", "")
-                st.text_input(
-                    "🔎 Search (Item, Description, Unit...)",
-                    key="agr_prev_search_query",
-                    placeholder="e.g. C.009, plastering, brick, M2...",
-                    autocomplete="off",
-                )
-            with pv_c_flt:
-                pv_filter_options = ["Show all"] + section_titles
-                if st.session_state.get("agr_prev_section_filter") not in pv_filter_options:
-                    st.session_state["agr_prev_section_filter"] = "Show all"
-
-                def _on_agr_prev_section_change() -> None:
-                    st.session_state["agr_prev_search_query"] = ""
-
-                pv_selected_section = st.selectbox(
-                    "📂 Filter (Category):",
-                    options=pv_filter_options,
-                    key="agr_prev_section_filter",
-                    on_change=_on_agr_prev_section_change,
-                )
-
-            if pv_selected_section and pv_selected_section != "Show all":
-                pv_filtered_df = full_df[full_df["_section_title"] == pv_selected_section].reset_index(drop=True)
-            else:
-                pv_filtered_df = full_df.copy()
-
-            pv_sheet_sig = hashlib.md5(
-                f"prev||{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
-            ).hexdigest()[:6]
-            pv_table_html = _build_agreement_resizable_table_html(
-                filtered_df=pv_filtered_df,
-                excel_cols=excel_cols,
-                code_col=code_col,
-                desc_col=desc_col,
-                unit_col=unit_col,
-                price_cols=price_cols,
-                numeric_cols=numeric_cols,
-                cart={},
-                sheet_sig=pv_sheet_sig,
-                draft={},
-                cart_ver=0,
-                selected_section=str(pv_selected_section or "Show all"),
-                preview_only=True,
-            )
-            pv_est_h = min(700, 120 + max(1, len(pv_filtered_df)) * 42)
-            render_html_iframe(pv_table_html, height=pv_est_h, scrolling=False)
-
-            _pv_bot_l, _pv_bot_m, _pv_bot_r = st.columns([1.8, 1.4, 1.8], gap="small")
-            with _pv_bot_m:
-                if st.button(
-                    "✖️ إغلاق المعاينة (Close Preview)",
-                    key="agr_prev_close_bot_btn",
-                    width="stretch",
-                ):
-                    st.session_state["show_agr_excel_preview"] = False
-                    st.rerun()
-        _render_toast_banner("screen")
-        return
-
     st.markdown(
         """<div style="
             width: 100%;
@@ -9417,12 +10269,6 @@ def render_agreement_wo_section() -> None:
             st.session_state["show_cancel_wo_creation_modal"] = True
             st.session_state["play_cancel_wo_creation_beep"] = True
             st.rerun()
-
-    if _wo_is_open:
-        st.markdown(
-            '<div class="section-center-wrap" style="margin:11px 0 6px 0;"><div class="section-center-title section-center-title-agr">1- 📋 Agreement Items</div></div>',
-            unsafe_allow_html=True,
-        )
 
     c_cart_info_ph = None
     cp_items_live: List[Dict[str, Any]] = list(st.session_state.get("agr_cost_plus_items") or [])
@@ -10705,338 +11551,26 @@ def render_agreement_wo_section() -> None:
     )
 
     if _wo_is_open:
-        with st.container(key="agr_items_panel"):
-            st.markdown(
-                f"""<div class="agr-panel-hdr">
-                    <div>
-                        <div class="agr-panel-title">📋 Agreement Items</div>
-                        <div class="agr-panel-sub">Search, filter by category, choose rate type &amp; quantity, and click ✓ to add to Work Order Items</div>
-                    </div>
-                    <span class="agr-panel-pill">Loaded Rows: {len(full_df)}</span>
-                </div>""",
-                unsafe_allow_html=True,
-            )
-
-            c_srch, c_flt, c_cart_info = st.columns([2.4, 1.6, 1.0], gap="small")
-
-            with c_srch:
-                st.session_state.setdefault("agr_search_query", "")
-                st.text_input(
-                    "🔎 Search (Item, Description, Unit...) and create W.O",
-                    key="agr_search_query",
-                    placeholder="e.g. C.009, plastering, brick, M2...",
-                    autocomplete="off",
-                )
-
-            with c_flt:
-                filter_options = ["Show all"] + section_titles
-                if st.session_state.get("agr_section_filter") not in filter_options:
-                    st.session_state["agr_section_filter"] = "Show all"
-
-                def _on_agr_section_filter_change() -> None:
-                    st.session_state["agr_search_query"] = ""
-
-                selected_section = st.selectbox(
-                    "📂 Filter (Category):",
-                    options=filter_options,
-                    key="agr_section_filter",
-                    on_change=_on_agr_section_filter_change,
-                )
-
-            with c_cart_info:
-                c_cart_info_ph = st.empty()
-
-            if selected_section and selected_section != "Show all":
-                filtered_df = full_df[full_df["_section_title"] == selected_section].reset_index(drop=True)
-            else:
-                filtered_df = full_df.copy()
-
-            sheet_sig = hashlib.md5(
-                f"{st.session_state.get('agr_sheet_name', '')}||{'|'.join(excel_cols)}".encode("utf-8")
-            ).hexdigest()[:6]
-            table_html = _build_agreement_resizable_table_html(
-                filtered_df=filtered_df,
-                excel_cols=excel_cols,
-                code_col=code_col,
-                desc_col=desc_col,
-                unit_col=unit_col,
-                price_cols=price_cols,
-                numeric_cols=numeric_cols,
-                cart=cart,
-                sheet_sig=sheet_sig,
-                draft=draft,
-                cart_ver=int(st.session_state.get("agr_cart_ver", 0)),
-                selected_section=str(selected_section or "Show all"),
-            )
-            est_height = min(610, 120 + max(1, len(filtered_df)) * 42)
-            render_html_iframe(table_html, height=est_height, scrolling=False)
-
-        # ── 4b. Cost Plus Items Section (Directly Below Agreement Items Table) ──
-        COST_PLUS_UNIT_OPTIONS: List[str] = [
-            "m²",
-            "m³",
-            "L. M",
-            "NO",
-            "Lot",
-            "KG",
+        # ── 4a & 4b. Agreement Items & Cost Plus Items (Managed via Pop-up Modals) ──
+        cp_items_live = [
+            dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+            if isinstance(it, dict)
         ]
-        _LEGACY_UNIT_MAP: Dict[str, str] = {
-            "square meter": "m²",
-            "cubic meter": "m³",
-        }
-
-
-        st.markdown(
-            '<div class="section-center-wrap"><div class="section-center-title section-center-title-cp">2- ➕ Cost Plus Items</div></div>',
-            unsafe_allow_html=True,
-        )
-        with st.container(key="cost_plus_panel"):
-            st.markdown(
-                """<div class="cp-panel-hdr">
-                    <div>
-                        <div class="cp-panel-title">➕ Cost Plus Items</div>
-                        <div class="cp-panel-sub">Add custom non-agreement / Cost Plus items — automatically merged into Work Order Items below</div>
-                    </div>
-                    <span class="cp-panel-pill">Custom / Non-BOQ Items</span>
-                </div>""",
-                unsafe_allow_html=True,
-            )
-            with st.container(key="cp_top_controls_row"):
-                cp_lbl_col, cp_num_col, cp_tot_col = st.columns([1.25, 0.95, 2.0], gap="small", vertical_alignment="center")
-                with cp_lbl_col:
-                    st.markdown(
-                        """<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
-                            justify-content:center; box-sizing:border-box; margin:0; padding:0 12px; border-radius:8px;
-                            background:#065f46; border:1.5px solid #047857;
-                            color:#ecfdf5; font-weight:900; font-size:0.88rem; white-space:nowrap;
-                            box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
-                            🔢 Number of Cost Plus Items
-                        </div>""",
-                        unsafe_allow_html=True,
-                    )
-                with cp_num_col:
-                    cost_plus_count = int(
-                        st.number_input(
-                            "Number of Cost Plus Items",
-                            min_value=0,
-                            max_value=50,
-                            step=1,
-                            key="agr_cost_plus_count",
-                            label_visibility="collapsed",
-                            help="Enter the number of Cost Plus items (0, 1, 2, 3...) to dynamically generate input rows below.",
-                        )
-                    )
-                with cp_tot_col:
-                    cp_tot_ph = st.empty()
-
-            cp_items_live: List[Dict[str, Any]] = []
-            cp_grand_total = 0.0
-
-            if cost_plus_count > 0:
-                with st.container(key="cp_items_inner_table"):
-                    st.markdown(
-                        """<div dir="ltr" style="margin:0 0 8px 0; padding:7px 10px; border-radius:8px;
-                            background:linear-gradient(135deg, rgba(234,88,12,0.34) 0%, rgba(2,132,199,0.34) 100%);
-                            border:1px solid rgba(56,189,248,0.42); display:grid;
-                            grid-template-columns: 0.32fr 3.15fr 0.60fr 0.60fr 0.94fr 1.10fr 0.98fr 0.44fr;
-                            gap:8px; align-items:center; text-align:center; font-size:0.78rem; font-weight:900;">
-                            <span style="color:#fb923c;">#</span>
-                            <span style="color:#00f5ff; text-align:left; padding-left:4px;">Item Description</span>
-                            <span style="color:#c4b5fd;">T / C</span>
-                            <span style="color:#fb923c;">Unit</span>
-                            <span style="color:#fb923c;">Quantity</span>
-                            <span style="color:#fb923c;">Unit Cost / Rate</span>
-                            <span style="color:#4ade80;">Total (EGP)</span>
-                            <span style="color:#fca5a5;">✕</span>
-                        </div>""",
-                        unsafe_allow_html=True,
-                    )
-
-                    for cp_i in range(1, cost_plus_count + 1):
-                        r_c1, r_c2, r_cai, r_c3, r_c4, r_c5, r_c6, r_c7 = st.columns(
-                            [0.32, 3.15, 0.60, 0.60, 0.94, 1.10, 0.98, 0.44],
-                            gap="small",
-                            vertical_alignment="top",
-                        )
-                        with r_c1:
-                            st.markdown(
-                                f"""<div style="height:38px; display:flex; align-items:center; justify-content:center;
-                                    font-weight:900; color:#fbbf24; font-size:0.92rem; margin:0; padding:0;">
-                                    {cp_i}
-                                </div>""",
-                                unsafe_allow_html=True,
-                            )
-                        with r_c2:
-                            cp_desc = st.text_area(
-                                f"CP_DESC_{cp_i}",
-                                key=f"agr_cp_desc_{cp_i}",
-                                height=68,
-                                label_visibility="collapsed",
-                                placeholder=f"Cost Plus Item #{cp_i} description (Arabic / English)...",
-                            )
-                        with r_cai:
-                            b_t_col, b_c_col = st.columns(2, gap="small", vertical_alignment="top")
-                            with b_t_col:
-                                if st.button(
-                                    "T",
-                                    key=f"cp_ai_t_{cp_i}",
-                                    help="Translate Arabic description to English (3 proposals)",
-                                    **_BTN_STRETCH_KWARGS,
-                                ):
-                                    st.session_state["_agr_trigger_cp_ai"] = (cp_i, "translate")
-                            with b_c_col:
-                                if st.button(
-                                    "C",
-                                    key=f"cp_ai_c_{cp_i}",
-                                    help="Correct & refine description (3 proposals in the same language: Arabic or English)",
-                                    **_BTN_STRETCH_KWARGS,
-                                ):
-                                    st.session_state["_agr_trigger_cp_ai"] = (cp_i, "refine")
-                        with r_c3:
-                            _u_key = f"cost_plus_unit_{cp_i}"
-                            if _u_key in st.session_state and st.session_state[_u_key] in _LEGACY_UNIT_MAP:
-                                st.session_state[_u_key] = _LEGACY_UNIT_MAP[st.session_state[_u_key]]
-                            _cp_unit_opts = list(COST_PLUS_UNIT_OPTIONS)
-                            if _u_key in st.session_state and st.session_state[_u_key] not in _cp_unit_opts:
-                                _cur_u_val = clean_cell_str(st.session_state[_u_key])
-                                if _cur_u_val and _cur_u_val != "—":
-                                    _cp_unit_opts.insert(0, _cur_u_val)
-                                else:
-                                    st.session_state[_u_key] = _cp_unit_opts[0]
-                            cp_unit = st.selectbox(
-                                f"CP_UNIT_{cp_i}",
-                                options=_cp_unit_opts,
-                                key=_u_key,
-                                label_visibility="collapsed",
-                            )
-                        with r_c4:
-                            cp_qty = float(
-                                st.number_input(
-                                    f"CP_QTY_{cp_i}",
-                                    min_value=0.0,
-                                    step=1.0,
-                                    format="%.2f",
-                                    key=f"agr_cp_qty_{cp_i}",
-                                    label_visibility="collapsed",
-                                )
-                            )
-                        with r_c5:
-                            cp_rate = float(
-                                st.number_input(
-                                    f"CP_RATE_{cp_i}",
-                                    min_value=0.0,
-                                    step=10.0,
-                                    format="%.2f",
-                                    key=f"agr_cp_rate_{cp_i}",
-                                    label_visibility="collapsed",
-                                )
-                            )
-                        cp_row_total = round(cp_qty * cp_rate, 2)
-                        cp_grand_total += cp_row_total
-                        with r_c6:
-                            st.markdown(
-                                f"""<div dir="ltr" style="height:38px; display:flex; align-items:center; justify-content:center;
-                                    box-sizing:border-box; margin:0; padding:0 6px; border-radius:7px;
-                                    background:rgba(16,185,129,0.16); border:1px solid rgba(52,211,153,0.55);
-                                    color:#34d399; font-weight:900; font-size:0.86rem;">
-                                    {cp_row_total:,.2f}
-                                </div>""",
-                                unsafe_allow_html=True,
-                            )
-                        with r_c7:
-                            st.button(
-                                "✕",
-                                key=f"delete_cost_plus_{cp_i}",
-                                help=f"حذف البند رقم {cp_i}",
-                                on_click=_request_delete_cost_plus,
-                                args=(cp_i,),
-                                **_BTN_STRETCH_KWARGS,
-                            )
-                        cp_items_live.append(
-                            {
-                                "index": cp_i,
-                                "Description": str(cp_desc or "").strip(),
-                                "Unit": str(cp_unit or "").strip(),
-                                "Quantity": round(cp_qty, 2),
-                                "Unit_Cost": round(cp_rate, 2),
-                                "Total": cp_row_total,
-                            }
-                        )
-
-                # Bind single-line starting height (38px) + automatic vertical grow on wrap (also re-runs whenever any CP description changes, e.g. after T/C translation)
-                _cp_desc_sig = hashlib.md5(
-                    "||".join(str(it.get("Description", "")) for it in cp_items_live).encode("utf-8")
-                ).hexdigest()[:10]
-                render_html_iframe(
-                    f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-                    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
-                    <script>
-                    /* cp_desc_sig:{_cp_desc_sig} */
-                    (function() {{
-                      try {{
-                        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
-                        function resizeTA(ta) {{
-                          if (!ta) return;
-                          ta.style.minHeight = '38px';
-                          ta.style.maxHeight = 'none';
-                          ta.style.overflowY = 'hidden';
-                          ta.style.height = '0px';
-                          var nextH = Math.max(38, ta.scrollHeight + 4);
-                          ta.style.height = nextH + 'px';
-                          var wrap = ta.closest('div[data-baseweb="textarea"]');
-                          if (wrap) {{
-                            wrap.style.minHeight = '38px';
-                            wrap.style.maxHeight = 'none';
-                            wrap.style.height = 'auto';
-                          }}
-                          var baseIn = ta.closest('div[data-baseweb="base-input"]');
-                          if (baseIn) {{
-                            baseIn.style.minHeight = '38px';
-                            baseIn.style.maxHeight = 'none';
-                            baseIn.style.height = 'auto';
-                          }}
-                        }}
-                        function bindAll() {{
-                          var tas = pDoc.querySelectorAll('textarea[aria-label^="CP_DESC_"]');
-                          tas.forEach(function(ta) {{
-                            resizeTA(ta);
-                            if (!ta.dataset.cpAutogrowBound) {{
-                              ta.dataset.cpAutogrowBound = '1';
-                              ta.addEventListener('input', function() {{ resizeTA(ta); }});
-                              ta.addEventListener('change', function() {{ resizeTA(ta); }});
-                              ta.addEventListener('keyup', function() {{ resizeTA(ta); }});
-                            }}
-                          }});
-                        }}
-                        bindAll();
-                        setTimeout(bindAll, 80);
-                        setTimeout(bindAll, 240);
-                        setTimeout(bindAll, 550);
-                      }} catch (e) {{}}
-                    }})();
-                    </script></body></html>""",
-                    height=0,
-                    scrolling=False,
-                )
-
-            st.session_state["agr_cost_plus_items"] = cp_items_live
-
-            cp_tot_ph.markdown(
-                f"""<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
-                    justify-content:center; box-sizing:border-box; margin:0; padding:0 14px; border-radius:8px;
-                    background:#065f46; border:1.5px solid #047857;
-                    color:#ecfdf5; font-weight:800; font-size:0.88rem; text-align:center;
-                    box-shadow:0 3px 10px rgba(6, 95, 70, 0.22);">
-                    Cost Plus Total ({cost_plus_count} item{'s' if cost_plus_count != 1 else ''}): {cp_grand_total:,.2f} EGP
-                </div>""",
-                unsafe_allow_html=True,
-            )
 
     # Trigger Cost Plus AI Translate (T) / Correct (C) floating modal when clicked
     _cp_ai_trig = st.session_state.pop("_agr_trigger_cp_ai", None)
     if isinstance(_cp_ai_trig, (list, tuple)) and len(_cp_ai_trig) == 2:
         _ai_row_idx, _ai_mode = int(_cp_ai_trig[0]), str(_cp_ai_trig[1])
-        _ai_src_text = str(st.session_state.get(f"agr_cp_desc_{_ai_row_idx}", "") or "").strip()
+        _ai_src_text = str(
+            st.session_state.get(f"cp_dlg_desc_{_ai_row_idx}")
+            or st.session_state.get(f"agr_cp_desc_{_ai_row_idx}")
+            or ""
+        ).strip()
+        if not _ai_src_text:
+            for _cp_it in (st.session_state.get("agr_cost_plus_items") or []):
+                if isinstance(_cp_it, dict) and int(_cp_it.get("index", 0) or 0) == _ai_row_idx:
+                    _ai_src_text = str(_cp_it.get("Description") or "").strip()
+                    break
         _has_arabic_chars = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", _ai_src_text))
         if _ai_mode == "translate" and not _has_arabic_chars:
             # Translate (T) only translates Arabic -> English; do nothing for English/non-Arabic text
@@ -11180,34 +11714,34 @@ def render_agreement_wo_section() -> None:
                 unsafe_allow_html=True,
             )
 
-            # ── 4c. Styled Panel 3: Unified Work Order Items (Stage 1 — Pre-Creation Draft Only) ──
-            with st.container(key="wo_items_unified_panel"):
-                committed_wo_rows = _build_wo_items_records(cart, cp_items_live)
-                _sync_wo_items_state(committed_wo_rows)
-                _is_stage1_create = (
-                    str(st.session_state.get("wo_lifecycle_mode", "create")) == "create"
-                    and not bool(st.session_state.get("wo_edit_mode", False))
-                )
-                editor_ver = int(st.session_state.get("wo_items_editor_ver", 0))
-                draft_rows_live: List[Dict[str, Any]] = st.session_state.get("wo_items_draft") or []
-                draft_qty_map = (
-                    {
-                        str(r.get("_row_id", "")): round(clean_float(r.get("Quantity", 0.0), 0.0), 2)
-                        for r in draft_rows_live
-                        if isinstance(r, dict) and r.get("_row_id")
-                    }
-                    if _is_stage1_create
-                    else {}
-                )
-                woi_html = _build_work_order_items_table_html(
-                    cart,
-                    cp_items_live,
-                    draft_qty_map=draft_qty_map,
-                    editor_ver=editor_ver,
-                    allow_qty_edit=_is_stage1_create,
-                )
-                woi_est_height = min(580, 210 + max(1, unified_wo_count) * 44)
-                render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
+            _pkg_btn_c1, _pkg_btn_c2 = st.columns(2, gap="medium")
+            with _pkg_btn_c1:
+                if st.button(
+                    "📋 Add Agreement Items",
+                    key="wo_pkg_add_agr_items_btn",
+                    help="فتح نافذة Pop-up Agreement items لاختيار وإضافة بنود الاتفاقية مباشرة إلى جدول Work Order Items",
+                    **_BTN_STRETCH_KWARGS,
+                ):
+                    st.session_state["show_cost_plus_modal"] = False
+                    st.session_state["show_agr_excel_preview"] = True
+                    st.session_state["agr_popup_select_mode"] = True
+                    st.rerun()
+            with _pkg_btn_c2:
+                if st.button(
+                    "💵 Add Cost Plus Items",
+                    key="wo_pkg_add_cp_items_btn",
+                    help="فتح نافذة Pop-up Cost Plus Items لإدخال وإضافة بنود Cost Plus مباشرة إلى جدول Work Order Items",
+                    **_BTN_STRETCH_KWARGS,
+                ):
+                    st.session_state["show_agr_excel_preview"] = False
+                    st.session_state["agr_popup_select_mode"] = False
+                    st.session_state["_cp_dlg_open_snapshot"] = copy.deepcopy(
+                        list(st.session_state.get("agr_cost_plus_items") or [])
+                    )
+                    st.session_state["cp_popup_confirm_close"] = False
+                    st.session_state["show_cost_plus_modal"] = True
+                    st.session_state["_cp_dlg_force_rehydrate"] = True
+                    st.rerun()
 
             # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
             with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
@@ -11429,6 +11963,35 @@ def render_agreement_wo_section() -> None:
                 if st.session_state.get("wo_ai_modal_open", False) and not _dialog_opened_this_run:
                     _show_wo_ai_dialog()
                     _dialog_opened_this_run = True
+
+                # ── 4c. Styled Panel 3: Unified Work Order Items (Stage 1 — Pre-Creation Draft Only) ──
+                with st.container(key="wo_items_unified_panel"):
+                    committed_wo_rows = _build_wo_items_records(cart, cp_items_live)
+                    _sync_wo_items_state(committed_wo_rows)
+                    _is_stage1_create = (
+                        str(st.session_state.get("wo_lifecycle_mode", "create")) == "create"
+                        and not bool(st.session_state.get("wo_edit_mode", False))
+                    )
+                    editor_ver = int(st.session_state.get("wo_items_editor_ver", 0))
+                    draft_rows_live: List[Dict[str, Any]] = st.session_state.get("wo_items_draft") or []
+                    draft_qty_map = (
+                        {
+                            str(r.get("_row_id", "")): round(clean_float(r.get("Quantity", 0.0), 0.0), 2)
+                            for r in draft_rows_live
+                            if isinstance(r, dict) and r.get("_row_id")
+                        }
+                        if _is_stage1_create
+                        else {}
+                    )
+                    woi_html = _build_work_order_items_table_html(
+                        cart,
+                        cp_items_live,
+                        draft_qty_map=draft_qty_map,
+                        editor_ver=editor_ver,
+                        allow_qty_edit=_is_stage1_create,
+                    )
+                    woi_est_height = min(580, 210 + max(1, unified_wo_count) * 44)
+                    render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
 
                 submitted_wo_new = False
                 submitted_wo_update = False
@@ -12593,6 +13156,24 @@ def render_agreement_wo_section() -> None:
             _dialog_opened_this_run = True
         elif st.session_state.get("show_wo_names_preview", False):
             _show_wo_names_preview_dialog()
+            _dialog_opened_this_run = True
+        elif st.session_state.get("show_agr_excel_preview", False):
+            _show_agr_excel_preview_dialog(
+                full_df=full_df,
+                section_titles=section_titles,
+                excel_cols=excel_cols,
+                code_col=code_col,
+                desc_col=desc_col,
+                unit_col=unit_col,
+                price_cols=price_cols,
+                numeric_cols=numeric_cols,
+                cart=cart,
+                draft=draft,
+                select_mode=bool(st.session_state.get("agr_popup_select_mode", False)),
+            )
+            _dialog_opened_this_run = True
+        elif st.session_state.get("show_cost_plus_modal", False):
+            _show_cost_plus_items_dialog()
             _dialog_opened_this_run = True
 
     if st.session_state.get("wo_manager_expanded", False):

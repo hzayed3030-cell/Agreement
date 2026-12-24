@@ -1088,13 +1088,18 @@ def main() -> None:
             unsafe_allow_html=True,
         )
     with hdr_prev_col:
-        _prev_open_now = bool(st.session_state.get("show_agr_excel_preview", False))
+        _prev_open_now = bool(
+            st.session_state.get("show_agr_excel_preview", False)
+            and not st.session_state.get("agr_popup_select_mode", False)
+        )
         if st.button(
             "👁️ Close Preview" if _prev_open_now else "👁️ Preview Agreement",
             key="agr_header_preview_btn",
             help="معاينة بنود ملف الإكسيل (Agreement) بنفس التنسيق والبحث والفلتر — للعرض فقط بدون اختيار",
             **_BTN_STRETCH_KWARGS,
         ):
+            st.session_state["show_cost_plus_modal"] = False
+            st.session_state["agr_popup_select_mode"] = False
             st.session_state["show_agr_excel_preview"] = not _prev_open_now
             st.rerun()
 
