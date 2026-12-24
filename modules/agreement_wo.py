@@ -445,6 +445,27 @@ def _process_agr_cart_sync() -> None:
             _exit_manager_qty_edit_mode()
             return
 
+        if action == "request_delete_mgr_item":
+            snap_items = st.session_state.get("manager_qty_snapshot") or []
+            try:
+                del_idx_m = int(payload.get("idx"))
+            except (TypeError, ValueError):
+                del_idx_m = -1
+            if isinstance(snap_items, list) and 0 <= del_idx_m < len(snap_items):
+                st.session_state["pending_delete_mgr_item_idx"] = del_idx_m
+                st.session_state["pending_delete_cost_plus_idx"] = None
+                st.session_state["pending_delete_agr_rk"] = None
+                st.session_state["pending_delete_action"] = None
+                st.session_state["play_delete_cost_plus_beep"] = True
+                st.session_state["_agr_pin_wo_mgr_scroll"] = True
+            return
+
+        _is_mgr_agr_popup = (
+            str(st.session_state.get("agr_popup_target_mode") or "create") == "manage_edit"
+            and str(st.session_state.get("wo_lifecycle_mode") or "create") == "manage_edit"
+            and bool(str(st.session_state.get("manager_edit_wo_id") or "").strip())
+        )
+
         # Merge any in-progress draft inputs from other rows so user entries persist across reruns
         drafts_in = payload.get("drafts")
         if isinstance(drafts_in, dict):
@@ -459,7 +480,10 @@ def _process_agr_cart_sync() -> None:
                         "selected_price_col": d_pcol,
                         "qty": d_qty,
                     }
-            st.session_state["agr_draft"] = draft_state
+            if _is_mgr_agr_popup:
+                st.session_state["mgr_agr_draft"] = draft_state
+            else:
+                st.session_state["agr_draft"] = draft_state
 
         cart: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_cart", {}))
         draft: Dict[str, Dict[str, Any]] = dict(st.session_state.get("agr_draft", {}))
@@ -470,6 +494,40 @@ def _process_agr_cart_sync() -> None:
             sel_price_col = str(payload.get("selected_price_col") or "").strip()
             qty_val = round(clean_float(payload.get("qty", 0.0), 0.0), 2)
             if not rk or not sel_price_col or qty_val <= 0:
+                return
+
+            if _is_mgr_agr_popup:
+                mgr_wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+                base_item = lookup.get(rk, {})
+                prices_map = base_item.get("prices", {}) if isinstance(base_item, dict) else {}
+                u_price = round(clean_float(prices_map.get(sel_price_col, base_item.get("Unit_Price", 0.0)), 0.0), 2)
+                tot_val = round(qty_val * u_price, 2)
+                new_wo_item = {
+                    "Source": "Agreement",
+                    "Item_Code": clean_cell_str(base_item.get("Item_Code", rk)),
+                    "Description": clean_cell_str(base_item.get("Description", "")),
+                    "Unit": clean_cell_str(base_item.get("Unit", "")),
+                    "Rate_Type": sel_price_col or "—",
+                    "W.O Qty": qty_val,
+                    "Unit_Price": u_price,
+                    "Total_Price": tot_val,
+                    "row_key": str(rk),
+                }
+                ok_up, changed_up = _upsert_agreement_item_in_manager_wo(mgr_wo_id, rk, new_wo_item)
+                if ok_up and changed_up:
+                    mgr_d = dict(st.session_state.get("mgr_agr_draft") or {})
+                    mgr_d[rk] = {"selected_price_col": sel_price_col, "qty": qty_val}
+                    st.session_state["mgr_agr_draft"] = mgr_d
+                    _item_code = clean_cell_str(base_item.get("Item_Code", rk))
+                    _item_desc = clean_cell_str(base_item.get("Description", ""))
+                    _item_label = (
+                        f"{_item_code} — {_item_desc}"
+                        if (_item_code and _item_desc)
+                        else (_item_desc or _item_code or rk)
+                    )
+                    if len(_item_label) > 95:
+                        _item_label = _item_label[:92].rstrip() + "..."
+                    show_success_banner(f"تم إضافة البند: {_item_label}", scope="screen")
                 return
 
             base_item = lookup.get(rk, cart.get(rk, {}))
@@ -517,6 +575,25 @@ def _process_agr_cart_sync() -> None:
         if action == "remove_item":
             rk = str(payload.get("rk") or "").strip()
             if rk:
+                if _is_mgr_agr_popup:
+                    mgr_wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+                    snap_items = st.session_state.get("manager_qty_snapshot") or []
+                    found_idx = _find_mgr_agreement_item_index_by_rk(snap_items, rk, lookup)
+                    if found_idx >= 0:
+                        if payload.get("confirm", False):
+                            st.session_state["pending_delete_mgr_item_idx"] = found_idx
+                            st.session_state["pending_delete_cost_plus_idx"] = None
+                            st.session_state["pending_delete_agr_rk"] = None
+                            st.session_state["pending_delete_action"] = None
+                            st.session_state["play_delete_cost_plus_beep"] = True
+                            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                            return
+                        _delete_item_from_manager_wo(mgr_wo_id, found_idx)
+                        if payload.get("reset_draft", True):
+                            mgr_d = dict(st.session_state.get("mgr_agr_draft") or {})
+                            mgr_d.pop(rk, None)
+                            st.session_state["mgr_agr_draft"] = mgr_d
+                    return
                 if payload.get("confirm", False):
                     st.session_state["pending_delete_agr_rk"] = rk
                     st.session_state["pending_delete_cost_plus_idx"] = None
@@ -3774,12 +3851,6 @@ def _build_work_order_items_table_html(
 </head>
 <body>
 <div id="woi-root-container" dir="ltr" data-editor-ver="{editor_ver}">
-  <div class="woi-top-banner">
-    <div class="woi-title-group">
-      <span class="woi-main-title">📦 Work Order Items (Unified: Agreement + Cost Plus)</span>
-    </div>
-  </div>
-
   <div class="woi-table-wrapper">
     <table id="woi-items-table" dir="ltr">
       <colgroup>
@@ -4374,6 +4445,11 @@ def _exit_manager_qty_edit_mode() -> None:
     st.session_state["manager_qty_draft"] = []
     st.session_state["show_mgr_qty_confirm_popup"] = False
     st.session_state["play_mgr_qty_confirm_beep"] = False
+    st.session_state["pending_delete_mgr_item_idx"] = None
+    st.session_state["agr_popup_target_mode"] = "create"
+    st.session_state["cp_popup_target_mode"] = "create"
+    st.session_state["mgr_agr_draft"] = {}
+    st.session_state["mgr_cp_popup_items"] = []
     st.session_state["manager_edit_version"] = next_ver
     st.session_state["manager_qty_editor_ver"] = next_ver
 
@@ -4546,6 +4622,225 @@ def _commit_manager_qty_edits(
     st.session_state["manager_qty_editor_ver"] = next_ver
     st.session_state["_agr_pin_wo_mgr_scroll"] = True
     return (True, wo_no, "")
+
+
+def _save_manager_wo_items_update(
+    wo_id: str,
+    new_items: List[Dict[str, Any]],
+) -> tuple[bool, str, str]:
+    """
+    Persist updated items list to the currently edited Work Order in Work Orders Manager,
+    recalculate totals, and refresh manager snapshot/draft while preserving unsaved metadata edits.
+    """
+    history = get_wo_history()
+    target_idx = -1
+    for idx_h, rec_h in enumerate(history):
+        if isinstance(rec_h, dict) and str(rec_h.get("id", "")).strip() == str(wo_id).strip():
+            target_idx = idx_h
+            break
+    if target_idx < 0:
+        return (False, "", "Work Order record not found.")
+
+    rec = copy.deepcopy(history[target_idx])
+    updated_items: List[Dict[str, Any]] = []
+    agr_sum = 0.0
+    cp_sum = 0.0
+    for it in new_items:
+        if not isinstance(it, dict):
+            continue
+        it_c = copy.deepcopy(it)
+        q_v = round(max(0.0, clean_float(it_c.get("W.O Qty", 0.0), 0.0)), 2)
+        up_v = round(clean_float(it_c.get("Unit_Price", 0.0), 0.0), 2)
+        tp_v = round(q_v * up_v, 2)
+        it_c["W.O Qty"] = q_v
+        it_c["Unit_Price"] = up_v
+        it_c["Total_Price"] = tp_v
+        updated_items.append(it_c)
+        if str(it_c.get("Source", "")).strip().lower() == "cost plus":
+            cp_sum += tp_v
+        else:
+            agr_sum += tp_v
+
+    agr_sum = round(agr_sum, 2)
+    cp_sum = round(cp_sum, 2)
+    grand_tot = round(agr_sum + cp_sum, 2)
+    rec["items"] = updated_items
+    rec["items_count"] = len(updated_items)
+    rec["agreement_total"] = agr_sum
+    rec["cost_plus_total"] = cp_sum
+    rec["grand_total"] = grand_tot
+    rec["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rec = migrate_wo_record(rec) or rec
+
+    history[target_idx] = rec
+    persist_wo_history(history)
+    wo_no = str(rec.get("wo_number") or wo_id)
+    st.session_state["_agr_reselect_wo_id"] = str(rec.get("id") or wo_id)
+
+    e_snap = dict(st.session_state.get("manager_edit_snapshot") or {})
+    e_draft = dict(st.session_state.get("manager_edit_draft") or {})
+    e_snap["items"] = copy.deepcopy(updated_items)
+    e_draft["items"] = copy.deepcopy(updated_items)
+    st.session_state["manager_edit_snapshot"] = e_snap
+    st.session_state["manager_edit_draft"] = e_draft
+    st.session_state["manager_qty_snapshot"] = copy.deepcopy(updated_items)
+    st.session_state["manager_qty_draft"] = copy.deepcopy(updated_items)
+    st.session_state["manager_qty_editor_ver"] = int(st.session_state.get("manager_qty_editor_ver", 0)) + 1
+    st.session_state["agr_cart_ver"] = int(st.session_state.get("agr_cart_ver", 0)) + 1
+    st.session_state["_agr_pin_wo_mgr_scroll"] = True
+    return (True, wo_no, "")
+
+
+def _find_mgr_agreement_item_index_by_rk(
+    snap_items: List[Dict[str, Any]],
+    rk: str,
+    lookup: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> int:
+    """Locate an Agreement item in manager_qty_snapshot by row_key (or fallback Item_Code)."""
+    rk_s = str(rk or "").strip()
+    if not rk_s or not isinstance(snap_items, list):
+        return -1
+    for idx_i, it in enumerate(snap_items):
+        if not isinstance(it, dict):
+            continue
+        if str(it.get("Source", "")).strip().lower() == "cost plus":
+            continue
+        if str(it.get("row_key") or "").strip() == rk_s:
+            return idx_i
+    base_it = (lookup or {}).get(rk_s) if isinstance(lookup, dict) else None
+    target_ic = clean_cell_str(base_it.get("Item_Code", "")) if isinstance(base_it, dict) else ""
+    if target_ic:
+        for idx_i, it in enumerate(snap_items):
+            if not isinstance(it, dict):
+                continue
+            if str(it.get("Source", "")).strip().lower() == "cost plus":
+                continue
+            if clean_cell_str(it.get("Item_Code", "")) == target_ic:
+                return idx_i
+    return -1
+
+
+def _build_mgr_agreement_cart_map(
+    snap_items: List[Dict[str, Any]],
+    lookup: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Build a cart-shaped dict from the open Work Order's Agreement items for Pop-up Agreement items."""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(snap_items, list):
+        return out
+    code_to_rk: Dict[str, str] = {}
+    if isinstance(lookup, dict):
+        for l_rk, l_info in lookup.items():
+            if isinstance(l_info, dict):
+                ic = clean_cell_str(l_info.get("Item_Code", ""))
+                if ic and ic not in code_to_rk:
+                    code_to_rk[ic] = str(l_rk)
+    for it in snap_items:
+        if not isinstance(it, dict):
+            continue
+        if str(it.get("Source", "")).strip().lower() == "cost plus":
+            continue
+        rk = str(it.get("row_key") or "").strip()
+        if not rk:
+            ic = clean_cell_str(it.get("Item_Code", ""))
+            rk = code_to_rk.get(ic, "")
+        if not rk:
+            continue
+        q_v = round(clean_float(it.get("W.O Qty", 0.0), 0.0), 2)
+        up_v = round(clean_float(it.get("Unit_Price", 0.0), 0.0), 2)
+        out[rk] = {
+            "Item_Code": clean_cell_str(it.get("Item_Code", rk)),
+            "Description": clean_cell_str(it.get("Description", "")),
+            "Unit": clean_cell_str(it.get("Unit", "")),
+            "Unit_Price": up_v,
+            "selected_price_col": clean_cell_str(it.get("Rate_Type", "")),
+            "qty": q_v,
+            "Total_Price": round(q_v * up_v, 2),
+        }
+    return out
+
+
+def _upsert_agreement_item_in_manager_wo(
+    wo_id: str,
+    rk: str,
+    new_item: Dict[str, Any],
+) -> tuple[bool, bool]:
+    """Add or update an Agreement item in the open saved Work Order during Manager Edit Mode."""
+    snap_items: List[Dict[str, Any]] = copy.deepcopy(st.session_state.get("manager_qty_snapshot") or [])
+    lookup: Dict[str, Dict[str, Any]] = st.session_state.get("agr_row_lookup", {})
+    existing_idx = _find_mgr_agreement_item_index_by_rk(snap_items, rk, lookup)
+    if existing_idx >= 0:
+        cur = snap_items[existing_idx]
+        if (
+            str(cur.get("Rate_Type") or "") == str(new_item.get("Rate_Type") or "")
+            and abs(round(clean_float(cur.get("W.O Qty", 0.0), 0.0), 2) - round(clean_float(new_item.get("W.O Qty", 0.0), 0.0), 2)) < 0.005
+        ):
+            return (True, False)
+        snap_items[existing_idx] = copy.deepcopy(new_item)
+    else:
+        snap_items.append(copy.deepcopy(new_item))
+    ok, _, _ = _save_manager_wo_items_update(wo_id, snap_items)
+    return (ok, ok)
+
+
+def _append_cost_plus_items_to_manager_wo(
+    wo_id: str,
+    cp_rows: List[Dict[str, Any]],
+) -> tuple[bool, int]:
+    """Append newly entered Cost Plus items to the open saved Work Order during Manager Edit Mode."""
+    snap_items: List[Dict[str, Any]] = copy.deepcopy(st.session_state.get("manager_qty_snapshot") or [])
+    max_cp_num = 0
+    for it in snap_items:
+        if not isinstance(it, dict):
+            continue
+        if str(it.get("Source", "")).strip().lower() == "cost plus":
+            ic_s = clean_cell_str(it.get("Item_Code", ""))
+            m_cp = re.match(r"^CP-(\d+)$", ic_s, flags=re.IGNORECASE)
+            if m_cp:
+                max_cp_num = max(max_cp_num, int(m_cp.group(1)))
+            else:
+                max_cp_num += 1
+    added = 0
+    for cp in cp_rows:
+        if not isinstance(cp, dict):
+            continue
+        desc_s = clean_cell_str(cp.get("Description", ""))
+        unit_s = clean_cell_str(cp.get("Unit", "")) or "—"
+        q_v = round(clean_float(cp.get("Quantity", 0.0), 0.0), 2)
+        p_v = round(clean_float(cp.get("Unit_Cost", 0.0), 0.0), 2)
+        if not desc_s or q_v <= 0 or p_v <= 0:
+            continue
+        max_cp_num += 1
+        snap_items.append(
+            {
+                "Source": "Cost Plus",
+                "Item_Code": f"CP-{max_cp_num}",
+                "Description": desc_s,
+                "Unit": unit_s,
+                "Rate_Type": "Cost Plus",
+                "W.O Qty": q_v,
+                "Unit_Price": p_v,
+                "Total_Price": round(q_v * p_v, 2),
+            }
+        )
+        added += 1
+    if added <= 0:
+        return (False, 0)
+    ok, _, _ = _save_manager_wo_items_update(wo_id, snap_items)
+    return (ok, added if ok else 0)
+
+
+def _delete_item_from_manager_wo(
+    wo_id: str,
+    item_idx: int,
+) -> tuple[bool, str]:
+    """Remove an item by index from the open saved Work Order during Manager Edit Mode."""
+    snap_items: List[Dict[str, Any]] = copy.deepcopy(st.session_state.get("manager_qty_snapshot") or [])
+    if not (0 <= item_idx < len(snap_items)):
+        return (False, "")
+    snap_items.pop(item_idx)
+    ok, wo_no, _ = _save_manager_wo_items_update(wo_id, snap_items)
+    return (ok, wo_no)
 
 
 @st.dialog(
@@ -4781,7 +5076,18 @@ def _build_manager_edit_items_table_html(
             f'</td>'
             f'<td class="sel-num">{u_price:,.2f}</td>'
             f'<td class="sel-num mgr-tot-cell">{tot_p:,.2f}</td>'
+            f'<td class="mgr-del-td">'
+            f'<button type="button" class="mgr-del-btn" data-idx="{idx_m}" '
+            f'aria-label="Delete row {idx_m + 1}" title="حذف البند من أمر الشغل">✕</button>'
+            f'</td>'
             "</tr>"
+        )
+
+    if not rows_html:
+        rows_html.append(
+            '<tr><td colspan="9" class="mgr-empty-td" dir="auto">'
+            'لا توجد بنود في أمر الشغل حالياً — استخدم أزرار <strong>Add Agreement Items</strong> أو <strong>Add Cost Plus Items</strong> أعلاه لإضافة بنود.'
+            '</td></tr>'
         )
 
     grand_total = round(grand_total, 2)
@@ -4845,6 +5151,53 @@ def _build_manager_edit_items_table_html(
     background: linear-gradient(135deg, #b45309 0%, #78350f 100%);
     color: #ffffff;
     border-bottom: 2px solid #fbbf24;
+  }}
+  table.mgr-tbl thead th.mgr-th-del {{
+    background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%);
+    color: #fecaca;
+    border-bottom: 2px solid #f87171;
+    width: 48px;
+    min-width: 48px;
+    text-align: center;
+  }}
+  td.mgr-del-td {{
+    text-align: center;
+    vertical-align: middle !important;
+    padding: 5px 4px !important;
+    width: 48px;
+  }}
+  .mgr-del-btn {{
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1.5px solid #fca5a5;
+    background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.90rem;
+    font-weight: 900;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 8px rgba(220, 38, 38, 0.38);
+    transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease;
+  }}
+  .mgr-del-btn:hover {{
+    filter: brightness(1.14);
+    transform: scale(1.06);
+    box-shadow: 0 4px 12px rgba(239, 68, 68, 0.55);
+  }}
+  .mgr-del-btn:active {{
+    transform: scale(0.95);
+  }}
+  td.mgr-empty-td {{
+    text-align: center;
+    padding: 18px 12px !important;
+    color: #fde68a;
+    font-weight: 800;
+    font-size: 0.88rem;
   }}
   table.mgr-tbl tbody tr td {{
     padding: 7px 9px;
@@ -5015,6 +5368,7 @@ def _build_manager_edit_items_table_html(
           <th class="mgr-th-qty">✏️ Required Quantity</th>
           <th>Unit Price</th>
           <th>Total Price</th>
+          <th class="mgr-th-del" title="حذف البند">✕</th>
         </tr>
       </thead>
       <tbody>
@@ -5203,6 +5557,21 @@ def _build_manager_edit_items_table_html(
     }});
   }});
 
+  document.querySelectorAll('.mgr-del-btn').forEach(btn => {{
+    btn.addEventListener('click', function(ev) {{
+      ev.preventDefault();
+      ev.stopPropagation();
+      const idxVal = parseInt(btn.getAttribute('data-idx') || '-1', 10);
+      if (Number.isInteger(idxVal) && idxVal >= 0) {{
+        dispatchPayload({{
+          ts: Date.now(),
+          action: 'request_delete_mgr_item',
+          idx: idxVal,
+        }});
+      }}
+    }});
+  }});
+
   window.addEventListener('load', updateHeight);
   window.addEventListener('resize', updateHeight);
   setTimeout(updateHeight, 60);
@@ -5254,24 +5623,31 @@ def _dismiss_delete_cost_plus_modal() -> None:
     """Cancel and close the item deletion confirmation modal."""
     st.session_state["pending_delete_cost_plus_idx"] = None
     st.session_state["pending_delete_agr_rk"] = None
+    st.session_state["pending_delete_mgr_item_idx"] = None
+    st.session_state["pending_delete_action"] = None
     st.session_state["play_delete_cost_plus_beep"] = False
 
 
 def _execute_delete_cost_plus_row(del_idx: int) -> None:
     """
     Remove Cost Plus row `del_idx` (1-based), shift subsequent rows down without
-    losing any entered values, and decrement `agr_cost_plus_count` by 1.
+    losing any entered values, and decrement `agr_cost_plus_count` (or `cp_dlg_count` in Manager Edit Mode) by 1.
     Must run before Cost Plus widgets are instantiated in the current rerun.
     """
+    is_mgr_cp = str(st.session_state.get("cp_popup_target_mode") or "create") == "manage_edit"
+    list_key = "mgr_cp_popup_items" if is_mgr_cp else "agr_cost_plus_items"
     saved_items = [
-        dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+        dict(it) for it in (st.session_state.get(list_key) or [])
         if isinstance(it, dict)
     ]
-    cur_count = max(int(st.session_state.get("agr_cost_plus_count", 0)), len(saved_items))
+    cur_count = max(
+        int(st.session_state.get("cp_dlg_count" if is_mgr_cp else "agr_cost_plus_count", 0)),
+        len(saved_items),
+    )
     if cur_count <= 0 or del_idx < 1 or del_idx > cur_count:
         return
 
-    # Update canonical agr_cost_plus_items list and re-index 1..N
+    # Update canonical list and re-index 1..N
     if saved_items:
         new_items: List[Dict[str, Any]] = []
         for idx_i, item in enumerate(saved_items, start=1):
@@ -5281,17 +5657,21 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
             cp_copy = dict(item)
             cp_copy["index"] = len(new_items) + 1
             new_items.append(cp_copy)
-        st.session_state["agr_cost_plus_items"] = new_items
+        st.session_state[list_key] = new_items
 
     field_prefixes = (
-        "agr_cp_desc_",
-        "cost_plus_unit_",
-        "agr_cp_qty_",
-        "agr_cp_rate_",
-        "cp_dlg_desc_",
-        "cp_dlg_unit_",
-        "cp_dlg_qty_",
-        "cp_dlg_rate_",
+        ("cp_dlg_desc_", "cp_dlg_unit_", "cp_dlg_qty_", "cp_dlg_rate_")
+        if is_mgr_cp
+        else (
+            "agr_cp_desc_",
+            "cost_plus_unit_",
+            "agr_cp_qty_",
+            "agr_cp_rate_",
+            "cp_dlg_desc_",
+            "cp_dlg_unit_",
+            "cp_dlg_qty_",
+            "cp_dlg_rate_",
+        )
     )
     for j in range(del_idx, cur_count):
         for prefix in field_prefixes:
@@ -5306,7 +5686,8 @@ def _execute_delete_cost_plus_row(del_idx: int) -> None:
         st.session_state.pop(f"{prefix}{cur_count}", None)
 
     new_count = max(0, cur_count - 1)
-    st.session_state["agr_cost_plus_count"] = new_count
+    if not is_mgr_cp:
+        st.session_state["agr_cost_plus_count"] = new_count
     st.session_state["cp_dlg_count"] = new_count
     st.session_state["_cp_dlg_force_rehydrate"] = True
     st.session_state["_agr_suppress_cp_add_toast_once"] = True
@@ -5322,19 +5703,37 @@ def _show_delete_cost_plus_dialog() -> None:
     """RULE_02: Centered red blocking confirmation modal for deleting items, clearing selections, or removing uploaded Excel."""
     del_idx = st.session_state.get("pending_delete_cost_plus_idx")
     del_rk = st.session_state.get("pending_delete_agr_rk")
+    del_mgr_idx = st.session_state.get("pending_delete_mgr_item_idx")
     del_action = str(st.session_state.get("pending_delete_action") or "").strip()
-    if del_idx is None and not del_rk and not del_action:
+    if del_idx is None and not del_rk and del_mgr_idx is None and not del_action:
         return
 
     item_display_name = "العنصر المحدد"
-    if del_idx is not None:
+    if del_mgr_idx is not None:
+        _mgr_snap = st.session_state.get("manager_qty_snapshot") or []
+        _m_idx = int(del_mgr_idx)
+        if isinstance(_mgr_snap, list) and 0 <= _m_idx < len(_mgr_snap):
+            _m_it = _mgr_snap[_m_idx] if isinstance(_mgr_snap[_m_idx], dict) else {}
+            _m_ic = clean_cell_str(_m_it.get("Item_Code", ""))
+            _m_ds = clean_cell_str(_m_it.get("Description", ""))
+            item_display_name = (
+                f"{_m_ic} — {_m_ds[:60]}"
+                if (_m_ic and _m_ds)
+                else (_m_ds[:60] or _m_ic or f"البند #{_m_idx + 1}")
+            )
+    elif del_idx is not None:
         cp_desc = str(
             st.session_state.get(f"cp_dlg_desc_{int(del_idx)}")
             or st.session_state.get(f"agr_cp_desc_{int(del_idx)}")
             or ""
         ).strip()
         if not cp_desc:
-            for _cp_it in (st.session_state.get("agr_cost_plus_items") or []):
+            _cp_src_list = (
+                st.session_state.get("mgr_cp_popup_items")
+                if str(st.session_state.get("cp_popup_target_mode") or "create") == "manage_edit"
+                else st.session_state.get("agr_cost_plus_items")
+            )
+            for _cp_it in (_cp_src_list or []):
                 if isinstance(_cp_it, dict) and int(_cp_it.get("index", 0) or 0) == int(del_idx):
                     cp_desc = str(_cp_it.get("Description") or "").strip()
                     break
@@ -5375,14 +5774,23 @@ def _show_delete_cost_plus_dialog() -> None:
     c_cancel, c_ok = st.columns(2, gap="medium")
     with c_cancel:
         if st.button("إلغاء", key="cp_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+            if del_mgr_idx is not None:
+                st.session_state["_agr_pin_wo_mgr_scroll"] = True
             st.session_state["pending_delete_cost_plus_idx"] = None
             st.session_state["pending_delete_agr_rk"] = None
+            st.session_state["pending_delete_mgr_item_idx"] = None
             st.session_state["pending_delete_action"] = None
             st.session_state["play_delete_cost_plus_beep"] = False
             st.rerun()
     with c_ok:
         if st.button("تأكيد الحذف", key="cp_del_confirm_btn", **_BTN_STRETCH_KWARGS):
-            if del_idx is not None:
+            if del_mgr_idx is not None:
+                _mgr_wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+                ok_del, _ = _delete_item_from_manager_wo(_mgr_wo_id, int(del_mgr_idx))
+                if ok_del:
+                    show_success_banner(f"تم حذف البند ({item_display_name}) بنجاح", scope="screen")
+                st.session_state["_agr_pin_wo_mgr_scroll"] = True
+            elif del_idx is not None:
                 st.session_state["_agr_commit_delete_cost_plus_idx"] = int(del_idx)
                 show_success_banner(f"تم حذف {item_display_name} بنجاح", scope="screen")
             elif del_rk:
@@ -5421,6 +5829,7 @@ def _show_delete_cost_plus_dialog() -> None:
                 show_success_banner("تم إزالة ملف الإكسل المرفوع بنجاح", scope="screen")
             st.session_state["pending_delete_cost_plus_idx"] = None
             st.session_state["pending_delete_agr_rk"] = None
+            st.session_state["pending_delete_mgr_item_idx"] = None
             st.session_state["pending_delete_action"] = None
             st.session_state["play_delete_cost_plus_beep"] = False
             st.rerun()
@@ -6012,8 +6421,12 @@ def _show_wo_names_preview_dialog() -> None:
 
 def _dismiss_agr_excel_preview_modal() -> None:
     """Close the Agreement Items pop-up dialog cleanly."""
+    if str(st.session_state.get("agr_popup_target_mode") or "create") == "manage_edit":
+        st.session_state["_agr_pin_wo_mgr_scroll"] = True
     st.session_state["show_agr_excel_preview"] = False
     st.session_state["agr_popup_select_mode"] = False
+    st.session_state["agr_popup_target_mode"] = "create"
+    st.session_state["mgr_agr_draft"] = {}
 
 
 @st.dialog(
@@ -6178,8 +6591,12 @@ def _show_agr_excel_preview_dialog(
                 help="إغلاق نافذة بنود الاتفاقية",
                 width="stretch",
             ):
+                if str(st.session_state.get("agr_popup_target_mode") or "create") == "manage_edit":
+                    st.session_state["_agr_pin_wo_mgr_scroll"] = True
                 st.session_state["show_agr_excel_preview"] = False
                 st.session_state["agr_popup_select_mode"] = False
+                st.session_state["agr_popup_target_mode"] = "create"
+                st.session_state["mgr_agr_draft"] = {}
                 st.rerun()
 
         pv_c_srch, pv_c_flt = st.columns([2.6, 1.8], gap="small")
@@ -6240,13 +6657,22 @@ def _show_agr_excel_preview_dialog(
                 key="agr_prev_close_bot_btn",
                 width="stretch",
             ):
+                if str(st.session_state.get("agr_popup_target_mode") or "create") == "manage_edit":
+                    st.session_state["_agr_pin_wo_mgr_scroll"] = True
                 st.session_state["show_agr_excel_preview"] = False
                 st.session_state["agr_popup_select_mode"] = False
+                st.session_state["agr_popup_target_mode"] = "create"
+                st.session_state["mgr_agr_draft"] = {}
                 st.rerun()
 
 
 def _dismiss_cost_plus_modal() -> None:
     """Close the Cost Plus Items pop-up dialog cleanly."""
+    if str(st.session_state.get("cp_popup_target_mode") or "create") == "manage_edit":
+        st.session_state["mgr_cp_popup_items"] = []
+        st.session_state["cp_popup_target_mode"] = "create"
+        st.session_state["_cp_dlg_force_rehydrate"] = True
+        st.session_state["_agr_pin_wo_mgr_scroll"] = True
     st.session_state["show_cost_plus_modal"] = False
     st.session_state["cp_popup_confirm_close"] = False
     st.session_state["play_cp_close_confirm_beep"] = False
@@ -6273,13 +6699,19 @@ def _show_cost_plus_items_dialog() -> None:
         "cubic meter": "m³",
     }
 
-    # Hydrate dialog widget state from canonical agr_cost_plus_items whenever newly opened or externally modified
+    # Hydrate dialog widget state from canonical list whenever newly opened or externally modified
+    _is_mgr_cp_mode = (
+        str(st.session_state.get("cp_popup_target_mode") or "create") == "manage_edit"
+        and str(st.session_state.get("wo_lifecycle_mode") or "create") == "manage_edit"
+        and bool(str(st.session_state.get("manager_edit_wo_id") or "").strip())
+    )
+    _cp_store_key = "mgr_cp_popup_items" if _is_mgr_cp_mode else "agr_cost_plus_items"
     _need_hydrate = bool(st.session_state.pop("_cp_dlg_force_rehydrate", False)) or (
         "cp_dlg_count" not in st.session_state
     )
     if _need_hydrate:
         _saved_cp = [
-            dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+            dict(it) for it in (st.session_state.get(_cp_store_key) or [])
             if isinstance(it, dict)
         ]
         _init_cnt = len(_saved_cp) if len(_saved_cp) > 0 else 1
@@ -6641,8 +7073,9 @@ def _show_cost_plus_items_dialog() -> None:
             )
 
         # Persist canonical list immediately so closing via X or Apply never loses entries
-        st.session_state["agr_cost_plus_items"] = cp_items_live
-        st.session_state["agr_cost_plus_count"] = cost_plus_count
+        st.session_state[_cp_store_key] = cp_items_live
+        if not _is_mgr_cp_mode:
+            st.session_state["agr_cost_plus_count"] = cost_plus_count
 
         cp_tot_ph.markdown(
             f"""<div dir="ltr" style="direction:ltr; width:100%; height:40px; display:flex; align-items:center;
@@ -6788,6 +7221,22 @@ def _show_cost_plus_items_dialog() -> None:
                         scrolling=False,
                     )
                 else:
+                    if _is_mgr_cp_mode:
+                        _mgr_wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+                        ok_cp, added_cp_cnt = _append_cost_plus_items_to_manager_wo(_mgr_wo_id, cp_items_live)
+                        st.session_state["mgr_cp_popup_items"] = []
+                        st.session_state["cp_popup_target_mode"] = "create"
+                        st.session_state["_cp_dlg_force_rehydrate"] = True
+                        st.session_state["_cp_dlg_open_snapshot"] = None
+                        st.session_state["cp_popup_confirm_close"] = False
+                        st.session_state["show_cost_plus_modal"] = False
+                        st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                        if ok_cp and added_cp_cnt > 0:
+                            show_success_banner(
+                                f"تم إضافة {added_cp_cnt} بند Cost Plus إلى أمر الشغل بنجاح",
+                                scope="screen",
+                            )
+                        st.rerun()
                     st.session_state["_cp_dlg_open_snapshot"] = None
                     st.session_state["cp_popup_confirm_close"] = False
                     st.session_state["show_cost_plus_modal"] = False
@@ -6832,10 +7281,15 @@ def _show_cost_plus_items_dialog() -> None:
                         key="cp_confirm_close_yes_btn",
                         width="stretch",
                     ):
-                        _snap = st.session_state.get("_cp_dlg_open_snapshot")
-                        if isinstance(_snap, list):
-                            st.session_state["agr_cost_plus_items"] = copy.deepcopy(_snap)
-                            st.session_state["agr_cost_plus_count"] = len(_snap)
+                        if _is_mgr_cp_mode:
+                            st.session_state["mgr_cp_popup_items"] = []
+                            st.session_state["cp_popup_target_mode"] = "create"
+                            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                        else:
+                            _snap = st.session_state.get("_cp_dlg_open_snapshot")
+                            if isinstance(_snap, list):
+                                st.session_state["agr_cost_plus_items"] = copy.deepcopy(_snap)
+                                st.session_state["agr_cost_plus_count"] = len(_snap)
                         st.session_state["_cp_dlg_open_snapshot"] = None
                         st.session_state["_cp_dlg_force_rehydrate"] = True
                         st.session_state["cp_popup_confirm_close"] = False
@@ -9063,17 +9517,20 @@ def render_agreement_wo_section() -> None:
         if int(_upd_idx or 0) >= 1:
             _upd_i = int(_upd_idx)
             _upd_s = str(_upd_txt or "")
-            st.session_state[f"agr_cp_desc_{_upd_i}"] = _upd_s
+            _is_mgr_cp_ai = str(st.session_state.get("cp_popup_target_mode") or "create") == "manage_edit"
+            if not _is_mgr_cp_ai:
+                st.session_state[f"agr_cp_desc_{_upd_i}"] = _upd_s
             st.session_state[f"cp_dlg_desc_{_upd_i}"] = _upd_s
+            _ai_cp_key = "mgr_cp_popup_items" if _is_mgr_cp_ai else "agr_cost_plus_items"
             _cur_cp_list = [
-                dict(it) for it in (st.session_state.get("agr_cost_plus_items") or [])
+                dict(it) for it in (st.session_state.get(_ai_cp_key) or [])
                 if isinstance(it, dict)
             ]
             for _cp_rec in _cur_cp_list:
                 if int(_cp_rec.get("index", 0) or 0) == _upd_i:
                     _cp_rec["Description"] = _upd_s.strip()
                     break
-            st.session_state["agr_cost_plus_items"] = _cur_cp_list
+            st.session_state[_ai_cp_key] = _cur_cp_list
             st.session_state["_cp_dlg_force_rehydrate"] = True
 
     # Apply selected Work Description AI proposal BEFORE instantiating Work Description widget
@@ -9718,63 +10175,79 @@ def render_agreement_wo_section() -> None:
             font-weight: 900;
             direction: ltr;
         }
-        /* 3D Raised Action Buttons inside Work Order Package Panel */
-        .st-key-wo_pkg_add_agr_items_btn button {
+        /* 3D Raised Action Buttons inside Work Order Items Header Row & Manager Edit Mode */
+        .st-key-wo_pkg_add_agr_items_btn button,
+        [class*="st-key-mgr_edit_add_agr_btn_"] button {
             background: linear-gradient(180deg, #22c55e 0%, #16a34a 55%, #15803d 100%) !important;
             color: #ffffff !important;
             border: 2px solid #86efac !important;
-            border-bottom: 5px solid #14532d !important;
-            border-radius: 12px !important;
-            min-height: 46px !important;
-            font-size: 0.98rem !important;
+            border-bottom: 4px solid #14532d !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            padding: 4px 12px !important;
+            font-size: 0.88rem !important;
             font-weight: 900 !important;
+            white-space: nowrap !important;
             letter-spacing: 0.01em !important;
-            box-shadow: 0 7px 18px rgba(22, 163, 74, 0.45), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
+            box-shadow: 0 5px 14px rgba(22, 163, 74, 0.42), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
             transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease !important;
         }
-        .st-key-wo_pkg_add_agr_items_btn button:hover {
+        .st-key-wo_pkg_add_agr_items_btn button:hover,
+        [class*="st-key-mgr_edit_add_agr_btn_"] button:hover {
             filter: brightness(1.08) !important;
             transform: translateY(-2px) !important;
-            box-shadow: 0 10px 22px rgba(22, 163, 74, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
+            box-shadow: 0 8px 18px rgba(22, 163, 74, 0.55), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
         }
-        .st-key-wo_pkg_add_agr_items_btn button:active {
+        .st-key-wo_pkg_add_agr_items_btn button:active,
+        [class*="st-key-mgr_edit_add_agr_btn_"] button:active {
             transform: translateY(2px) !important;
             border-bottom-width: 2px !important;
             box-shadow: 0 3px 8px rgba(22, 163, 74, 0.38) !important;
         }
         .st-key-wo_pkg_add_agr_items_btn button p,
-        .st-key-wo_pkg_add_agr_items_btn button span {
+        .st-key-wo_pkg_add_agr_items_btn button span,
+        [class*="st-key-mgr_edit_add_agr_btn_"] button p,
+        [class*="st-key-mgr_edit_add_agr_btn_"] button span {
             color: #ffffff !important;
             font-weight: 900 !important;
+            font-size: 0.88rem !important;
             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) !important;
         }
-        .st-key-wo_pkg_add_cp_items_btn button {
+        .st-key-wo_pkg_add_cp_items_btn button,
+        [class*="st-key-mgr_edit_add_cp_btn_"] button {
             background: linear-gradient(180deg, #f59e0b 0%, #d97706 55%, #b45309 100%) !important;
             color: #ffffff !important;
             border: 2px solid #fde68a !important;
-            border-bottom: 5px solid #78350f !important;
-            border-radius: 12px !important;
-            min-height: 46px !important;
-            font-size: 0.98rem !important;
+            border-bottom: 4px solid #78350f !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            padding: 4px 12px !important;
+            font-size: 0.88rem !important;
             font-weight: 900 !important;
+            white-space: nowrap !important;
             letter-spacing: 0.01em !important;
-            box-shadow: 0 7px 18px rgba(217, 119, 6, 0.45), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
+            box-shadow: 0 5px 14px rgba(217, 119, 6, 0.42), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
             transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease !important;
         }
-        .st-key-wo_pkg_add_cp_items_btn button:hover {
+        .st-key-wo_pkg_add_cp_items_btn button:hover,
+        [class*="st-key-mgr_edit_add_cp_btn_"] button:hover {
             filter: brightness(1.08) !important;
             transform: translateY(-2px) !important;
-            box-shadow: 0 10px 22px rgba(217, 119, 6, 0.58), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
+            box-shadow: 0 8px 18px rgba(217, 119, 6, 0.55), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
         }
-        .st-key-wo_pkg_add_cp_items_btn button:active {
+        .st-key-wo_pkg_add_cp_items_btn button:active,
+        [class*="st-key-mgr_edit_add_cp_btn_"] button:active {
             transform: translateY(2px) !important;
             border-bottom-width: 2px !important;
             box-shadow: 0 3px 8px rgba(217, 119, 6, 0.38) !important;
         }
         .st-key-wo_pkg_add_cp_items_btn button p,
-        .st-key-wo_pkg_add_cp_items_btn button span {
+        .st-key-wo_pkg_add_cp_items_btn button span,
+        [class*="st-key-mgr_edit_add_cp_btn_"] button p,
+        [class*="st-key-mgr_edit_add_cp_btn_"] button span {
             color: #ffffff !important;
             font-weight: 900 !important;
+            font-size: 0.88rem !important;
             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) !important;
         }
         /* Centered Framed & Double-Underlined Panel Section Titles */
@@ -9810,26 +10283,35 @@ def render_agreement_wo_section() -> None:
             border: 1.5px solid rgba(251, 191, 36, 0.72);
             border-bottom: 5px double #f59e0b;
         }
-        /* Prominent Bold Styling for 'Generate & Review Work Order' Primary Button */
+        /* Prominent Bold 3D Red Styling for 'Generate & Review Work Order' Primary Button */
         .st-key-agr_wo_generate_submit_btn button {
-            min-height: 54px !important;
-            border-radius: 12px !important;
-            border: 2px solid #fdba74 !important;
-            box-shadow: 0 8px 24px rgba(234, 88, 12, 0.45) !important;
-            transition: transform 0.14s ease, filter 0.15s ease, box-shadow 0.15s ease !important;
+            background: linear-gradient(180deg, #ef4444 0%, #dc2626 52%, #b91c1c 100%) !important;
+            background-color: #dc2626 !important;
+            min-height: 60px !important;
+            border-radius: 14px !important;
+            border: 2px solid #fca5a5 !important;
+            border-bottom: 6px solid #7f1d1d !important;
+            box-shadow: 0 9px 24px rgba(220, 38, 38, 0.52), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -3px 5px rgba(0, 0, 0, 0.25) !important;
+            transition: transform 0.12s ease, filter 0.15s ease, box-shadow 0.15s ease !important;
         }
         .st-key-agr_wo_generate_submit_btn button,
-        .st-key-agr_wo_generate_submit_btn button p {
-            font-size: 1.24rem !important;
+        .st-key-agr_wo_generate_submit_btn button p,
+        .st-key-agr_wo_generate_submit_btn button span {
+            font-size: 1.49rem !important;
             font-weight: 900 !important;
             letter-spacing: 0.02em !important;
-            color: #ffffff !important;
-            text-shadow: 0 1px 4px rgba(0, 0, 0, 0.38) !important;
+            color: #fef08a !important;
+            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.55) !important;
         }
         .st-key-agr_wo_generate_submit_btn button:hover {
-            filter: brightness(1.10) !important;
-            transform: translateY(-1px) !important;
-            box-shadow: 0 10px 28px rgba(249, 115, 22, 0.60) !important;
+            filter: brightness(1.08) !important;
+            transform: translateY(-2px) !important;
+            box-shadow: 0 12px 28px rgba(239, 68, 68, 0.65), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
+        }
+        .st-key-agr_wo_generate_submit_btn button:active {
+            transform: translateY(3px) !important;
+            border-bottom-width: 2px !important;
+            box-shadow: 0 4px 10px rgba(185, 28, 28, 0.45) !important;
         }
         /* Work Order Form AI Buttons — Unified Vibrant Magenta-Violet Pill Gradient */
         .st-key-agr_wo_ai_translate_btn button,
@@ -10742,11 +11224,15 @@ def render_agreement_wo_section() -> None:
             font-weight: 900 !important;
             font-size: 0.96rem !important;
         }
+        .st-key-mgr_actual_wo_value_card [data-testid="stTextInput"] {
+            max-width: 245px !important;
+        }
         .st-key-mgr_actual_wo_value_card [data-baseweb="input"],
         .st-key-mgr_actual_wo_value_card [data-baseweb="base-input"] {
             background: #ecfdf5 !important;
             border: 2px solid #10b981 !important;
             border-radius: 8px !important;
+            max-width: 245px !important;
         }
         .st-key-mgr_actual_wo_value_card [data-baseweb="input"]:focus-within,
         .st-key-mgr_actual_wo_value_card [data-baseweb="base-input"]:focus-within {
@@ -11599,6 +12085,7 @@ def render_agreement_wo_section() -> None:
     if (
         st.session_state.get("pending_delete_cost_plus_idx") is not None
         or st.session_state.get("pending_delete_agr_rk")
+        or st.session_state.get("pending_delete_mgr_item_idx") is not None
         or st.session_state.get("pending_delete_action")
     ):
         if st.session_state.get("play_delete_cost_plus_beep", False):
@@ -11713,35 +12200,6 @@ def render_agreement_wo_section() -> None:
                 </div>""",
                 unsafe_allow_html=True,
             )
-
-            _pkg_btn_c1, _pkg_btn_c2 = st.columns(2, gap="medium")
-            with _pkg_btn_c1:
-                if st.button(
-                    "📋 Add Agreement Items",
-                    key="wo_pkg_add_agr_items_btn",
-                    help="فتح نافذة Pop-up Agreement items لاختيار وإضافة بنود الاتفاقية مباشرة إلى جدول Work Order Items",
-                    **_BTN_STRETCH_KWARGS,
-                ):
-                    st.session_state["show_cost_plus_modal"] = False
-                    st.session_state["show_agr_excel_preview"] = True
-                    st.session_state["agr_popup_select_mode"] = True
-                    st.rerun()
-            with _pkg_btn_c2:
-                if st.button(
-                    "💵 Add Cost Plus Items",
-                    key="wo_pkg_add_cp_items_btn",
-                    help="فتح نافذة Pop-up Cost Plus Items لإدخال وإضافة بنود Cost Plus مباشرة إلى جدول Work Order Items",
-                    **_BTN_STRETCH_KWARGS,
-                ):
-                    st.session_state["show_agr_excel_preview"] = False
-                    st.session_state["agr_popup_select_mode"] = False
-                    st.session_state["_cp_dlg_open_snapshot"] = copy.deepcopy(
-                        list(st.session_state.get("agr_cost_plus_items") or [])
-                    )
-                    st.session_state["cp_popup_confirm_close"] = False
-                    st.session_state["show_cost_plus_modal"] = True
-                    st.session_state["_cp_dlg_force_rehydrate"] = True
-                    st.rerun()
 
             # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
             with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
@@ -11966,6 +12424,49 @@ def render_agreement_wo_section() -> None:
 
                 # ── 4c. Styled Panel 3: Unified Work Order Items (Stage 1 — Pre-Creation Draft Only) ──
                 with st.container(key="wo_items_unified_panel"):
+                    _woi_hdr_title_col, _woi_hdr_agr_col, _woi_hdr_cp_col = st.columns(
+                        [2.55, 1.22, 1.23],
+                        gap="small",
+                        vertical_alignment="center",
+                    )
+                    with _woi_hdr_title_col:
+                        st.markdown(
+                            """<div dir="ltr" style="font-size:1.05rem; font-weight:900; color:#e0f2fe;
+                                letter-spacing:0.01em; padding:4px 6px; line-height:1.3;">
+                                📦 Work Order Items (Unified: Agreement + Cost Plus)
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+                    with _woi_hdr_agr_col:
+                        if st.button(
+                            "📋 Add Agreement Items",
+                            key="wo_pkg_add_agr_items_btn",
+                            help="فتح نافذة Pop-up Agreement items لاختيار وإضافة بنود الاتفاقية مباشرة إلى جدول Work Order Items",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["show_cost_plus_modal"] = False
+                            st.session_state["agr_popup_target_mode"] = "create"
+                            st.session_state["show_agr_excel_preview"] = True
+                            st.session_state["agr_popup_select_mode"] = True
+                            st.rerun()
+                    with _woi_hdr_cp_col:
+                        if st.button(
+                            "💵 Add Cost Plus Items",
+                            key="wo_pkg_add_cp_items_btn",
+                            help="فتح نافذة Pop-up Cost Plus Items لإدخال وإضافة بنود Cost Plus مباشرة إلى جدول Work Order Items",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            st.session_state["show_agr_excel_preview"] = False
+                            st.session_state["agr_popup_select_mode"] = False
+                            st.session_state["cp_popup_target_mode"] = "create"
+                            st.session_state["_cp_dlg_open_snapshot"] = copy.deepcopy(
+                                list(st.session_state.get("agr_cost_plus_items") or [])
+                            )
+                            st.session_state["cp_popup_confirm_close"] = False
+                            st.session_state["show_cost_plus_modal"] = True
+                            st.session_state["_cp_dlg_force_rehydrate"] = True
+                            st.rerun()
+
                     committed_wo_rows = _build_wo_items_records(cart, cp_items_live)
                     _sync_wo_items_state(committed_wo_rows)
                     _is_stage1_create = (
@@ -12529,45 +13030,64 @@ def render_agreement_wo_section() -> None:
                                 st.session_state["play_mgr_qty_confirm_beep"] = True
 
                         with st.container(key="mgr_actual_wo_value_card"):
-                            st.markdown(
-                                """<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-                                    <div style="font-size:0.96rem; font-weight:900; color:#a7f3d0;">
-                                        💰 Actual Work Order Value <span style="color:#fde68a;">(القيمة الفعلية لأمر الشغل)</span>
-                                    </div>
-                                    <div dir="auto" style="font-size:0.78rem; font-weight:800; color:#d1fae5;
-                                        padding:2px 9px; border-radius:999px; background:rgba(2, 44, 34, 0.55); border:1px solid rgba(52, 211, 153, 0.45);">
-                                        Financial Actual • #,##0.00 EGP
-                                    </div>
-                                </div>""",
-                                unsafe_allow_html=True,
+                            av_inp_col, mgr_add_agr_col, mgr_add_cp_col = st.columns(
+                                [1.85, 1.07, 1.08],
+                                gap="small",
+                                vertical_alignment="bottom",
                             )
-                            av_inp_col, av_fmt_col = st.columns([1.85, 1.15], gap="small", vertical_alignment="bottom")
                             with av_inp_col:
+                                st.markdown(
+                                    """<div dir="auto" style="font-size:0.94rem; font-weight:900; color:#a7f3d0; margin-bottom:5px; line-height:1.3;">
+                                        💰 Actual Work Order Value <span style="color:#fde68a;">(القيمة الفعلية لأمر الشغل)</span>
+                                    </div>""",
+                                    unsafe_allow_html=True,
+                                )
                                 st.text_input(
                                     "Actual Work Order Value (القيمة الفعلية لأمر الشغل):",
                                     key=_m_actual_key,
-                                    placeholder="اتركه فارغاً إذا كان غير محدد",
+                                    placeholder="0.00",
                                     on_change=_on_mgr_actual_val_change,
                                     args=(_m_actual_key,),
                                     label_visibility="collapsed",
                                 )
                                 _bind_actual_val_numeric_only_input(_m_actual_key)
-                            with av_fmt_col:
-                                _av_preview_txt = (
-                                    f"{_cur_draft_actual:,.2f} EGP"
-                                    if _cur_draft_actual is not None
-                                    else "غير محدد"
-                                )
-                                _av_preview_clr = "#fde68a" if _cur_draft_actual is not None else "#cbd5e1"
-                                st.markdown(
-                                    f"""<div dir="auto" style="height:44px; min-height:44px; display:flex; align-items:center; justify-content:center;
-                                        padding:0 12px; border-radius:8px;
-                                        background:rgba(2, 44, 34, 0.68); border:1.5px solid rgba(251, 191, 36, 0.55);
-                                        color:{_av_preview_clr}; font-size:1.02rem; font-weight:900; font-variant-numeric:tabular-nums;">
-                                        <span dir="ltr">{html.escape(_av_preview_txt)}</span>
-                                    </div>""",
-                                    unsafe_allow_html=True,
-                                )
+                            with mgr_add_agr_col:
+                                if st.button(
+                                    "📋 Add Agreement Items",
+                                    key=f"mgr_edit_add_agr_btn_{sel_id}",
+                                    help="فتح نافذة Pop-up Agreement items لاختيار وإضافة بنود الاتفاقية مباشرة إلى أمر الشغل المفتوح",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    if full_df.empty:
+                                        st.session_state["agr_wo_mgr_error"] = (
+                                            "⚠️ لا يوجد ملف اتفاقية محمّل حالياً — يرجى رفع ملف Excel للاتفاقية أولاً."
+                                        )
+                                        st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                                        st.rerun()
+                                    st.session_state["show_cost_plus_modal"] = False
+                                    st.session_state["agr_popup_target_mode"] = "manage_edit"
+                                    st.session_state["mgr_agr_draft"] = {}
+                                    st.session_state["show_agr_excel_preview"] = True
+                                    st.session_state["agr_popup_select_mode"] = True
+                                    st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                                    st.rerun()
+                            with mgr_add_cp_col:
+                                if st.button(
+                                    "💵 Add Cost Plus Items",
+                                    key=f"mgr_edit_add_cp_btn_{sel_id}",
+                                    help="فتح نافذة Pop-up Cost Plus Items لإدخال وإضافة بنود Cost Plus مباشرة إلى أمر الشغل المفتوح",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    st.session_state["show_agr_excel_preview"] = False
+                                    st.session_state["agr_popup_select_mode"] = False
+                                    st.session_state["cp_popup_target_mode"] = "manage_edit"
+                                    st.session_state["mgr_cp_popup_items"] = []
+                                    st.session_state["_cp_dlg_open_snapshot"] = None
+                                    st.session_state["cp_popup_confirm_close"] = False
+                                    st.session_state["show_cost_plus_modal"] = True
+                                    st.session_state["_cp_dlg_force_rehydrate"] = True
+                                    st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                                    st.rerun()
 
                     if not _is_mgr_edit_this_wo:
                         _view_blocks_html: List[str] = []
@@ -13158,6 +13678,24 @@ def render_agreement_wo_section() -> None:
             _show_wo_names_preview_dialog()
             _dialog_opened_this_run = True
         elif st.session_state.get("show_agr_excel_preview", False):
+            _agr_popup_is_mgr = (
+                str(st.session_state.get("agr_popup_target_mode") or "create") == "manage_edit"
+                and str(st.session_state.get("wo_lifecycle_mode") or "create") == "manage_edit"
+                and bool(str(st.session_state.get("manager_edit_wo_id") or "").strip())
+            )
+            _popup_cart = (
+                _build_mgr_agreement_cart_map(
+                    st.session_state.get("manager_qty_snapshot") or [],
+                    st.session_state.get("agr_row_lookup", {}),
+                )
+                if _agr_popup_is_mgr
+                else cart
+            )
+            _popup_draft = (
+                dict(st.session_state.get("mgr_agr_draft") or {})
+                if _agr_popup_is_mgr
+                else draft
+            )
             _show_agr_excel_preview_dialog(
                 full_df=full_df,
                 section_titles=section_titles,
@@ -13167,8 +13705,8 @@ def render_agreement_wo_section() -> None:
                 unit_col=unit_col,
                 price_cols=price_cols,
                 numeric_cols=numeric_cols,
-                cart=cart,
-                draft=draft,
+                cart=_popup_cart,
+                draft=_popup_draft,
                 select_mode=bool(st.session_state.get("agr_popup_select_mode", False)),
             )
             _dialog_opened_this_run = True
