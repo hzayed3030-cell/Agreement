@@ -35,6 +35,8 @@ WO_SCHEMA_VERSION = 1
 WO_STORAGE_KEY = "petromaint_agr_wo_history_v1"
 WO_BRIDGE_INPUT_KEY = "agr_wo_ls_bridge_payload"
 WO_BACKUP_FORMAT = "petromaint_wo_backup"
+WO_ONE_TIME_PURGE_KEY = "petromaint_agr_wo_purge_done"
+WO_ONE_TIME_PURGE_TOKEN = "purge_all_wos_2026_12_24_v1"
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -118,6 +120,62 @@ def _normalize_wo_item(raw_item: Any) -> Optional[Dict[str, Any]]:
     return normalized
 
 
+_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def validate_actual_wo_input(raw: Any) -> Tuple[Optional[float], bool]:
+    """
+    Parse and validate `Actual Work Order Value (القيمة الفعلية لأمر الشغل)`.
+    - Empty / None -> `(None, True)` (valid unset).
+    - Non-negative numeric value with optional thousands/millions commas and decimals -> `(round(val, 2), True)`.
+    - Negative, non-finite, or non-numeric strings -> `(None, False)`.
+    """
+    if raw is None:
+        return (None, True)
+    if isinstance(raw, bool):
+        return (None, False)
+    if isinstance(raw, (int, float)):
+        v = float(raw)
+        if not math.isfinite(v) or v < 0.0:
+            return (None, False)
+        return (round(v, 2), True)
+
+    text = str(raw).strip()
+    if not text:
+        return (None, True)
+    text = text.translate(_DIGIT_TRANS)
+    # Normalize Arabic decimal separator `٫` to `.` and strip thousands commas / spaces
+    text = text.replace("٫", ".").replace(",", "").replace("٬", "").replace(" ", "").replace("\u00a0", "")
+    if not text or text.startswith("-") or text.count(".") > 1:
+        return (None, False)
+    # Allow only digits and at most one decimal point
+    if not all(ch.isdigit() or ch == "." for ch in text):
+        return (None, False)
+    if text == ".":
+        return (None, False)
+    try:
+        val = float(text)
+    except Exception:
+        return (None, False)
+    if not math.isfinite(val) or val < 0.0:
+        return (None, False)
+    return (round(val, 2), True)
+
+
+def parse_actual_wo_value(raw: Any) -> Optional[float]:
+    """Parse an Actual Work Order Value into a clean non-negative float (2 decimals) or `None`."""
+    parsed, ok = validate_actual_wo_input(raw)
+    return parsed if ok else None
+
+
+def format_actual_wo_value(val: Any, unset_text: str = "غير محدد") -> str:
+    """Format an Actual Work Order Value with thousands/millions separators (`#,##0.00`), or `unset_text`."""
+    parsed = parse_actual_wo_value(val)
+    if parsed is None:
+        return unset_text
+    return f"{parsed:,.2f}"
+
+
 def migrate_wo_record(raw_rec: Any) -> Optional[Dict[str, Any]]:
     """
     Upgrade any Work Order record (legacy v0 or older schema) to the current
@@ -180,6 +238,7 @@ def migrate_wo_record(raw_rec: Any) -> Optional[Dict[str, Any]]:
         "agreement_total": agr_total,
         "cost_plus_total": cp_total,
         "grand_total": grand_total,
+        "actual_work_order_value": parse_actual_wo_value(raw_rec.get("actual_work_order_value")),
         "created_at": created_at,
         "updated_at": updated_at,
         "items": norm_items,
@@ -643,6 +702,7 @@ def _wo_content_signature(rec: Dict[str, Any]) -> str:
         "contractor": clean_cell_str(rec.get("contractor", "")),
         "duration": clean_cell_str(rec.get("duration", "")),
         "work_description": str(rec.get("work_description", "") or "").strip(),
+        "actual_work_order_value": parse_actual_wo_value(rec.get("actual_work_order_value")),
         "items": [
             {
                 "Source": it.get("Source", ""),
@@ -808,12 +868,22 @@ def _on_wo_ls_bridge_change() -> None:
 
             st.session_state["agr_wo_ls_hydrated"] = True
             st.session_state["agr_wo_ls_available"] = bool(payload.get("ls_available", True))
+            st.session_state["_wo_one_time_purge_checked"] = WO_ONE_TIME_PURGE_TOKEN
 
-            # If the user hasn't customized W.O No. yet (still default WO-MP-001),
-            # update it to match their hydrated history automatically.
-            cur_wo_no = str(st.session_state.get("agr_wo_number_input", "") or "").strip()
-            if (not cur_wo_no or cur_wo_no == "WO-MP-001") and not st.session_state.get("agr_wo_editing_id"):
+            if bool(payload.get("one_time_purged", False)):
+                st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                st.session_state["agr_wo_mgr_preview_rec"] = None
+                st.session_state["opened_wo_key"] = None
+                st.session_state["wo_lifecycle_mode"] = "create"
+                st.session_state["manager_edit_wo_id"] = ""
+                st.session_state["_agr_reset_wo_mgr_select"] = True
                 st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(migrated)
+            else:
+                # If the user hasn't customized W.O No. yet (still default WO-MP-001),
+                # update it to match their hydrated history automatically.
+                cur_wo_no = str(st.session_state.get("agr_wo_number_input", "") or "").strip()
+                if (not cur_wo_no or cur_wo_no == "WO-MP-001") and not st.session_state.get("agr_wo_editing_id"):
+                    st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(migrated)
     except Exception:
         st.session_state["agr_wo_ls_hydrated"] = True
     finally:
@@ -883,23 +953,47 @@ def mount_wo_local_storage_bridge() -> None:
         (function() {{
           var STORAGE_KEY = {json.dumps(WO_STORAGE_KEY)};
           var INPUT_LABEL = {json.dumps(WO_BRIDGE_INPUT_KEY)};
+          var PURGE_KEY = {json.dumps(WO_ONE_TIME_PURGE_KEY)};
+          var PURGE_TOKEN = {json.dumps(WO_ONE_TIME_PURGE_TOKEN)};
 
           function readLocalStorage() {{
             try {{
               var store = (window.parent && window.parent.localStorage) ? window.parent.localStorage : window.localStorage;
               var raw = store.getItem(STORAGE_KEY);
-              if (!raw) return {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}} }};
-              var parsed = JSON.parse(raw);
-              if (Array.isArray(parsed)) return {{ ls_available: true, records: parsed, has_projects_key: false, projects: [], project_afes: {{}} }};
-              if (parsed && Array.isArray(parsed.work_orders)) {{
-                var hasP = Object.prototype.hasOwnProperty.call(parsed, 'projects') && Array.isArray(parsed.projects);
-                var afesObj = (parsed.project_afes && typeof parsed.project_afes === 'object' && !Array.isArray(parsed.project_afes)) ? parsed.project_afes : {{}};
-                return {{ ls_available: true, records: parsed.work_orders, has_projects_key: hasP, projects: hasP ? parsed.projects : [], project_afes: afesObj }};
+              var res = {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}}, one_time_purged: false }};
+              if (raw) {{
+                var parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {{
+                  res.records = parsed;
+                }} else if (parsed && Array.isArray(parsed.work_orders)) {{
+                  var hasP = Object.prototype.hasOwnProperty.call(parsed, 'projects') && Array.isArray(parsed.projects);
+                  var afesObj = (parsed.project_afes && typeof parsed.project_afes === 'object' && !Array.isArray(parsed.project_afes)) ? parsed.project_afes : {{}};
+                  res.records = parsed.work_orders;
+                  res.has_projects_key = hasP;
+                  res.projects = hasP ? parsed.projects : [];
+                  res.project_afes = afesObj;
+                }}
               }}
-              return {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}} }};
+              // Strictly one-time purge of saved Work Orders (preserving Projects & AFEs)
+              if (store.getItem(PURGE_KEY) !== PURGE_TOKEN) {{
+                var cleanedEnv = {{
+                  format: {json.dumps(WO_BACKUP_FORMAT)},
+                  schema_version: {int(WO_SCHEMA_VERSION)},
+                  updated_at: new Date().toISOString(),
+                  projects: res.projects,
+                  project_afes: res.project_afes,
+                  work_orders: []
+                }};
+                store.setItem(STORAGE_KEY, JSON.stringify(cleanedEnv));
+                store.setItem(PURGE_KEY, PURGE_TOKEN);
+                res.records = [];
+                res.has_projects_key = true;
+                res.one_time_purged = true;
+              }}
+              return res;
             }} catch (err) {{
               console.warn('WO localStorage read error:', err);
-              return {{ ls_available: false, records: [], has_projects_key: false, projects: [], project_afes: {{}} }};
+              return {{ ls_available: false, records: [], has_projects_key: false, projects: [], project_afes: {{}}, one_time_purged: false }};
             }}
           }}
 
@@ -916,7 +1010,8 @@ def mount_wo_local_storage_bridge() -> None:
                 records: res.records,
                 has_projects_key: res.has_projects_key,
                 projects: res.projects,
-                project_afes: res.project_afes
+                project_afes: res.project_afes,
+                one_time_purged: res.one_time_purged
               }});
               var proto = ((window.parent && window.parent.HTMLInputElement) || window.HTMLInputElement).prototype;
               var desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -946,6 +1041,75 @@ def mount_wo_local_storage_bridge() -> None:
         </script></body></html>"""
         render_html_iframe(hydrate_js, height=1, width=1, hidden=True)
         return
+
+    # Case 1b: Already-hydrated open tab -> execute one-time purge once if not yet marked in localStorage
+    if st.session_state.get("_wo_one_time_purge_checked") != WO_ONE_TIME_PURGE_TOKEN:
+        st.session_state["_wo_one_time_purge_checked"] = WO_ONE_TIME_PURGE_TOKEN
+        purge_once_js = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+        <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+        <script>
+        (function() {{
+          try {{
+            var store = (window.parent && window.parent.localStorage) ? window.parent.localStorage : window.localStorage;
+            var STORAGE_KEY = {json.dumps(WO_STORAGE_KEY)};
+            var INPUT_LABEL = {json.dumps(WO_BRIDGE_INPUT_KEY)};
+            var PURGE_KEY = {json.dumps(WO_ONE_TIME_PURGE_KEY)};
+            var PURGE_TOKEN = {json.dumps(WO_ONE_TIME_PURGE_TOKEN)};
+            if (store.getItem(PURGE_KEY) === PURGE_TOKEN) return;
+
+            var projects = [];
+            var project_afes = {{}};
+            var raw = store.getItem(STORAGE_KEY);
+            if (raw) {{
+              var parsed = JSON.parse(raw);
+              if (parsed && !Array.isArray(parsed)) {{
+                if (Array.isArray(parsed.projects)) projects = parsed.projects;
+                if (parsed.project_afes && typeof parsed.project_afes === 'object' && !Array.isArray(parsed.project_afes)) {{
+                  project_afes = parsed.project_afes;
+                }}
+              }}
+            }}
+            var cleanedEnv = {{
+              format: {json.dumps(WO_BACKUP_FORMAT)},
+              schema_version: {int(WO_SCHEMA_VERSION)},
+              updated_at: new Date().toISOString(),
+              projects: projects,
+              project_afes: project_afes,
+              work_orders: []
+            }};
+            store.setItem(STORAGE_KEY, JSON.stringify(cleanedEnv));
+            store.setItem(PURGE_KEY, PURGE_TOKEN);
+
+            var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+            var input = pDoc.querySelector('input[aria-label="' + INPUT_LABEL + '"]');
+            if (input) {{
+              var payload = JSON.stringify({{
+                action: 'hydrate',
+                nonce: Date.now(),
+                ls_available: true,
+                records: [],
+                has_projects_key: true,
+                projects: projects,
+                project_afes: project_afes,
+                one_time_purged: true
+              }});
+              var proto = ((window.parent && window.parent.HTMLInputElement) || window.HTMLInputElement).prototype;
+              var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+              if (desc && desc.set) desc.set.call(input, payload);
+              else input.value = payload;
+              if (input._valueTracker) input._valueTracker.setValue('');
+              input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+              input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+              input.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }}));
+              input.dispatchEvent(new KeyboardEvent('keyup', {{ bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }}));
+              input.dispatchEvent(new Event('blur', {{ bubbles: true }}));
+            }}
+          }} catch (err) {{
+            console.warn('WO one-time purge error:', err);
+          }}
+        }})();
+        </script></body></html>"""
+        render_html_iframe(purge_once_js, height=1, width=1, hidden=True)
 
     # Case 2: Python mutated agr_wo_history -> persist immediately to browser localStorage
     if st.session_state.get("agr_wo_ls_needs_write", False):

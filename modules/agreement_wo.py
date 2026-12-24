@@ -61,6 +61,7 @@ from utils.wo_storage import (
     build_wo_backup_json,
     delete_project_name,
     extract_projects_from_history,
+    format_actual_wo_value,
     format_afe_value,
     get_project_afe,
     get_projects_afe_map,
@@ -71,6 +72,7 @@ from utils.wo_storage import (
     mount_wo_local_storage_bridge,
     normalize_project_afes,
     normalize_project_names,
+    parse_actual_wo_value,
     parse_afe_value,
     parse_wo_backup_json_with_projects,
     parse_wo_backup_json_with_projects_and_afes,
@@ -79,6 +81,7 @@ from utils.wo_storage import (
     persist_wo_history,
     rename_project_name,
     update_project_details,
+    validate_actual_wo_input,
 )
 
 
@@ -4300,6 +4303,7 @@ def _enter_manager_qty_edit_mode(sel_rec: Dict[str, Any]) -> None:
         "project_site": str(sel_rec.get("project_site") or "").strip(),
         "contractor": str(sel_rec.get("contractor") or "").strip(),
         "work_description": str(sel_rec.get("work_description") or "").strip(),
+        "actual_work_order_value": parse_actual_wo_value(sel_rec.get("actual_work_order_value")),
         "items": copy.deepcopy(staged_items),
     }
 
@@ -4376,6 +4380,20 @@ def _detect_manager_all_edits(
             new_v = str(edit_draft.get(f_key, "") or "").strip()
             if old_v != new_v:
                 meta_diffs.append((f_lbl, old_v, new_v))
+        old_av = parse_actual_wo_value(edit_snap.get("actual_work_order_value"))
+        new_av = parse_actual_wo_value(edit_draft.get("actual_work_order_value"))
+        av_changed = (
+            (old_av is None) != (new_av is None)
+            or (old_av is not None and new_av is not None and abs(new_av - old_av) >= 0.005)
+        )
+        if av_changed:
+            meta_diffs.append(
+                (
+                    "Actual Work Order Value (القيمة الفعلية لأمر الشغل)",
+                    format_actual_wo_value(old_av, unset_text="غير محدد"),
+                    format_actual_wo_value(new_av, unset_text="غير محدد"),
+                )
+            )
     has_qty, qty_cnt = _detect_manager_qty_edits(qty_snap, qty_draft)
     return (bool(meta_diffs) or has_qty, meta_diffs, qty_cnt)
 
@@ -4425,6 +4443,8 @@ def _commit_manager_qty_edits(
         rec["contractor"] = str(meta.get("contractor") or "").strip()
     if "work_description" in meta:
         rec["work_description"] = str(meta.get("work_description") or "").strip()
+    if "actual_work_order_value" in meta:
+        rec["actual_work_order_value"] = parse_actual_wo_value(meta.get("actual_work_order_value"))
 
     updated_items: List[Dict[str, Any]] = []
     agr_sum = 0.0
@@ -4469,6 +4489,7 @@ def _commit_manager_qty_edits(
         "project_site": str(rec.get("project_site") or "").strip(),
         "contractor": str(rec.get("contractor") or "").strip(),
         "work_description": str(rec.get("work_description") or "").strip(),
+        "actual_work_order_value": parse_actual_wo_value(rec.get("actual_work_order_value")),
         "items": copy.deepcopy(updated_items),
     }
     next_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
@@ -8083,50 +8104,73 @@ def render_agreement_wo_section() -> None:
     )
 
     uploaded_xlsx = None
-    with st.container(key="agr_upload_panel"):
-        if _show_persisted_card:
-            _p_fname = str(_persisted_meta.get("filename") or "agreement.xlsx")
-            _p_rows = int(_persisted_meta.get("rows_count") or 0)
-            _p_at = str(_persisted_meta.get("uploaded_at") or "")
-            try:
-                _p_kb = os.path.getsize(st.session_state["agr_excel_path"]) / 1024.0
-                _p_size_txt = f"{_p_kb:.1f} KB"
-            except Exception:
-                _p_size_txt = ""
+    _is_mgr_editing_any_top = (
+        str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit"
+        and bool(st.session_state.get("manager_edit_wo_id"))
+    )
+    _up_panel_col, _up_proj_btn_col = st.columns([3.8, 1.2], gap="medium", vertical_alignment="center")
+    with _up_panel_col:
+        with st.container(key="agr_upload_panel"):
+            if _show_persisted_card:
+                _p_fname = str(_persisted_meta.get("filename") or "agreement.xlsx")
+                _p_rows = int(_persisted_meta.get("rows_count") or 0)
+                _p_at = str(_persisted_meta.get("uploaded_at") or "")
+                try:
+                    _p_kb = os.path.getsize(st.session_state["agr_excel_path"]) / 1024.0
+                    _p_size_txt = f"{_p_kb:.1f} KB"
+                except Exception:
+                    _p_size_txt = ""
 
-            st.markdown(
-                f"""<div class="agr-up-panel-hdr">
-                    <span class="agr-up-panel-title">📤 Upload Agreement Excel File (.xlsx):</span>
-                    <span class="agr-up-status-pill">✅ Uploaded &amp; Synced{f' ({html.escape(_p_at)})' if _p_at else ''}</span>
-                </div>""",
-                unsafe_allow_html=True,
-            )
-            _chip_row_kwargs: Dict[str, Any] = {"key": "agr_upload_chip_row"}
-            if "horizontal" in inspect.signature(st.container).parameters:
-                _chip_row_kwargs["horizontal"] = True
-                _chip_row_kwargs["horizontal_alignment"] = "left"
-                _chip_row_kwargs["vertical_alignment"] = "center"
-            with st.container(**_chip_row_kwargs):
                 st.markdown(
-                    f"""<div class="agr-up-file-pill">
-                        <span>📄 <strong style="color:#ffffff;">{html.escape(_p_fname)}</strong></span>
-                        {f'<span style="color:#94a3b8;">&nbsp;•&nbsp; {_p_size_txt}</span>' if _p_size_txt else ''}
-                        <span style="color:#6ee7b7;">&nbsp;•&nbsp; {_p_rows} items</span>
+                    f"""<div class="agr-up-panel-hdr">
+                        <span class="agr-up-panel-title">📤 Upload Agreement Excel File (.xlsx):</span>
+                        <span class="agr-up-status-pill">✅ Uploaded &amp; Synced{f' ({html.escape(_p_at)})' if _p_at else ''}</span>
                     </div>""",
                     unsafe_allow_html=True,
                 )
-                if st.button("✕", key="agr_remove_uploaded_file_btn", help="Remove uploaded Excel file"):
-                    st.session_state["pending_delete_action"] = "remove_uploaded_file"
-                    st.session_state["pending_delete_cost_plus_idx"] = None
-                    st.session_state["pending_delete_agr_rk"] = None
-                    st.session_state["play_delete_cost_plus_beep"] = True
-                    st.rerun()
-        else:
-            uploaded_xlsx = st.file_uploader(
-                "📤 Upload Agreement Excel File (.xlsx):",
-                type=["xlsx"],
-                key="agr_file_uploader",
-            )
+                _chip_row_kwargs: Dict[str, Any] = {"key": "agr_upload_chip_row"}
+                if "horizontal" in inspect.signature(st.container).parameters:
+                    _chip_row_kwargs["horizontal"] = True
+                    _chip_row_kwargs["horizontal_alignment"] = "left"
+                    _chip_row_kwargs["vertical_alignment"] = "center"
+                with st.container(**_chip_row_kwargs):
+                    st.markdown(
+                        f"""<div class="agr-up-file-pill">
+                            <span>📄 <strong style="color:#ffffff;">{html.escape(_p_fname)}</strong></span>
+                            {f'<span style="color:#94a3b8;">&nbsp;•&nbsp; {_p_size_txt}</span>' if _p_size_txt else ''}
+                            <span style="color:#6ee7b7;">&nbsp;•&nbsp; {_p_rows} items</span>
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                    if st.button("✕", key="agr_remove_uploaded_file_btn", help="Remove uploaded Excel file"):
+                        st.session_state["pending_delete_action"] = "remove_uploaded_file"
+                        st.session_state["pending_delete_cost_plus_idx"] = None
+                        st.session_state["pending_delete_agr_rk"] = None
+                        st.session_state["play_delete_cost_plus_beep"] = True
+                        st.rerun()
+            else:
+                uploaded_xlsx = st.file_uploader(
+                    "📤 Upload Agreement Excel File (.xlsx):",
+                    type=["xlsx"],
+                    key="agr_file_uploader",
+                )
+    with _up_proj_btn_col:
+        if st.button(
+            "⚙️ ادارة اسماء المشاريع",
+            key="agr_open_projects_mgr_btn",
+            disabled=_is_mgr_editing_any_top,
+            help=(
+                "التعديل نشط حالياً في Work Orders Manager — أنهِ التعديل أولاً"
+                if _is_mgr_editing_any_top
+                else "فتح نافذة إدارة أسماء المشاريع وميزانيات الـ AFE"
+            ),
+            width="stretch",
+        ):
+            st.session_state["agr_projects_mgr_open"] = True
+            st.session_state["agr_proj_pending_del_name"] = ""
+            st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
+            st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
+            st.rerun()
 
     if not _show_persisted_card and uploaded_xlsx is None:
         st.session_state["agr_last_processed_upload_token"] = None
@@ -8938,7 +8982,7 @@ def render_agreement_wo_section() -> None:
         """<div dir="rtl" style="
             width: 100%;
             box-sizing: border-box;
-            margin: 0 0 12px 0;
+            margin: 0 0 18px 0;
             padding: 10px 18px;
             border-radius: 12px;
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.94) 0%, rgba(30, 41, 59, 0.90) 100%);
@@ -8999,7 +9043,8 @@ def render_agreement_wo_section() -> None:
                     font-weight: 800;
                 ">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</span>
             </div>
-        </div>""",
+        </div>
+        <div style="height: 25px; width: 100%; display: block;"></div>""",
         unsafe_allow_html=True,
     )
     _is_mgr_editing_any = (
@@ -9007,7 +9052,7 @@ def render_agreement_wo_section() -> None:
         and bool(st.session_state.get("manager_edit_wo_id"))
     )
     _wo_is_open = bool(st.session_state.get("wo_package_panel_open", False)) or bool(st.session_state.get("wo_edit_mode", False))
-    _agr_h_l, _agr_h_l2, _agr_h_m, _agr_h_r = st.columns([0.92, 1.08, 1.95, 0.65], gap="small", vertical_alignment="center")
+    _agr_h_l, _agr_h_l2 = st.columns(2, gap="medium", vertical_alignment="center")
     with _agr_h_l:
         if st.button(
             "➕ Create new Work Order",
@@ -9045,12 +9090,12 @@ def render_agreement_wo_section() -> None:
             st.session_state["show_cancel_wo_creation_modal"] = True
             st.session_state["play_cancel_wo_creation_beep"] = True
             st.rerun()
-    with _agr_h_m:
-        if _wo_is_open:
-            st.markdown(
-                '<div class="section-center-wrap" style="margin:0;"><div class="section-center-title section-center-title-agr">1- 📋 Agreement Items</div></div>',
-                unsafe_allow_html=True,
-            )
+
+    if _wo_is_open:
+        st.markdown(
+            '<div class="section-center-wrap" style="margin:11px 0 6px 0;"><div class="section-center-title section-center-title-agr">1- 📋 Agreement Items</div></div>',
+            unsafe_allow_html=True,
+        )
 
     c_cart_info_ph = None
     cp_items_live: List[Dict[str, Any]] = list(st.session_state.get("agr_cost_plus_items") or [])
@@ -9340,6 +9385,73 @@ def render_agreement_wo_section() -> None:
             opacity: 0.52 !important;
             cursor: not-allowed !important;
         }
+        /* Distinct 3D Emerald-Teal Button for 'ادارة اسماء المشاريع' in Top Action Row */
+        .st-key-agr_open_projects_mgr_btn button {
+            height: 42px !important;
+            min-height: 42px !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            margin: 0 !important;
+            background: linear-gradient(180deg, #14b8a6 0%, #0f766e 48%, #0a4f4a 100%) !important;
+            color: #FEF08A !important;
+            border-top: 3px solid #5eead4 !important;
+            border-left: 3px solid #2dd4bf !important;
+            border-right: 3px solid #2dd4bf !important;
+            border-bottom: 5px solid #042f2e !important;
+            border-radius: 12px !important;
+            box-shadow:
+                0 5px 0 #022c22,
+                0 9px 18px rgba(0, 0, 0, 0.55),
+                inset 0 2px 1px rgba(255, 255, 255, 0.40),
+                inset 0 -2px 4px rgba(0, 0, 0, 0.30) !important;
+            text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.78) !important;
+            font-weight: 900 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            box-sizing: border-box !important;
+            transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.12s ease, transform 0.10s ease !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button p,
+        .st-key-agr_open_projects_mgr_btn button span {
+            color: #FEF08A !important;
+            font-weight: 900 !important;
+            letter-spacing: 0.2px !important;
+            text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.78) !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:hover:not(:disabled) {
+            background: linear-gradient(180deg, #2dd4bf 0%, #14b8a6 46%, #0f766e 100%) !important;
+            border-top-color: #ccfbf1 !important;
+            border-left-color: #99f6e4 !important;
+            border-right-color: #99f6e4 !important;
+            border-bottom-color: #064e3b !important;
+            box-shadow:
+                0 7px 0 #022c22,
+                0 12px 24px rgba(45, 212, 191, 0.45),
+                inset 0 2px 2px rgba(255, 255, 255, 0.50),
+                inset 0 -2px 4px rgba(0, 0, 0, 0.25) !important;
+            transform: translateY(-2px) !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:hover:not(:disabled) p,
+        .st-key-agr_open_projects_mgr_btn button:hover:not(:disabled) span {
+            color: #FFFFFF !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:active:not(:disabled) {
+            transform: translateY(3px) !important;
+            border-bottom-width: 3px !important;
+            box-shadow:
+                0 2px 0 #022c22,
+                0 3px 8px rgba(0, 0, 0, 0.45),
+                inset 0 2px 4px rgba(0, 0, 0, 0.35) !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:disabled {
+            background: rgba(30, 41, 59, 0.72) !important;
+            color: #94a3b8 !important;
+            border: 1.5px solid rgba(148, 163, 184, 0.35) !important;
+            box-shadow: none !important;
+            opacity: 0.52 !important;
+            cursor: not-allowed !important;
+        }
         .st-key-cancel_wo_create_confirm_btn button {
             background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%) !important;
             color: #ffffff !important;
@@ -9439,6 +9551,46 @@ def render_agreement_wo_section() -> None:
         }
         div[class*="st-key-mgr_ed_proj_site_"] [data-baseweb="select"] {
             cursor: pointer !important;
+        }
+        /* Visually Distinct Financial Card for 'Actual Work Order Value' in Work Orders Manager Edit Mode */
+        .st-key-mgr_actual_wo_value_card {
+            background: linear-gradient(135deg, rgba(6, 78, 59, 0.44) 0%, rgba(15, 118, 110, 0.32) 58%, rgba(180, 83, 9, 0.22) 100%) !important;
+            border: 2px solid #10b981 !important;
+            border-radius: 12px !important;
+            padding: 12px 16px 12px 16px !important;
+            margin: 6px 0 12px 0 !important;
+            box-shadow: 0 8px 22px rgba(6, 78, 59, 0.34), inset 0 1px 0 rgba(167, 243, 208, 0.24) !important;
+        }
+        .st-key-mgr_actual_wo_value_card [data-testid="stWidgetLabel"] p {
+            color: #a7f3d0 !important;
+            font-weight: 900 !important;
+            font-size: 0.96rem !important;
+        }
+        .st-key-mgr_actual_wo_value_card [data-baseweb="input"],
+        .st-key-mgr_actual_wo_value_card [data-baseweb="base-input"] {
+            background: #ecfdf5 !important;
+            border: 2px solid #10b981 !important;
+            border-radius: 8px !important;
+        }
+        .st-key-mgr_actual_wo_value_card [data-baseweb="input"]:focus-within,
+        .st-key-mgr_actual_wo_value_card [data-baseweb="base-input"]:focus-within {
+            border-color: #34d399 !important;
+            box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.36) !important;
+        }
+        .st-key-mgr_actual_wo_value_card input {
+            background: #ecfdf5 !important;
+            color: #064e3b !important;
+            font-size: 1.16rem !important;
+            font-weight: 900 !important;
+            font-variant-numeric: tabular-nums !important;
+            direction: ltr !important;
+            text-align: left !important;
+            caret-color: #047857 !important;
+            min-height: 44px !important;
+        }
+        .st-key-mgr_actual_wo_value_card input::placeholder {
+            color: #047857 !important;
+            opacity: 0.62 !important;
         }
         /* Read-Only Agreement Preview Panel + Close Buttons */
         .st-key-agr_preview_panel {
@@ -10174,9 +10326,7 @@ def render_agreement_wo_section() -> None:
             font-size: 0.88rem !important;
             color: inherit !important;
         }
-        /* Distinct Emerald-Teal Pill Style for 'ادارة اسماء المشاريع' Button + Exact Vertical Alignment with Read-Only AFE Panel */
-        .st-key-agr_open_projects_mgr_btn,
-        .st-key-agr_open_projects_mgr_btn [data-testid="stButton"],
+        /* Exact Vertical Alignment for Read-Only AFE Panel in Work Order Generation Form */
         div[data-testid="stElementContainer"]:has(.wo-proj-afe-readonly-note),
         div[data-testid="stMarkdownContainer"]:has(.wo-proj-afe-readonly-note),
         div[data-testid="stMarkdown"]:has(.wo-proj-afe-readonly-note) {
@@ -10184,64 +10334,6 @@ def render_agreement_wo_section() -> None:
             margin-bottom: 0 !important;
             padding-top: 0 !important;
             padding-bottom: 0 !important;
-        }
-        .st-key-agr_open_projects_mgr_btn button {
-            height: 42px !important;
-            min-height: 42px !important;
-            padding-top: 0 !important;
-            padding-bottom: 0 !important;
-            margin: 0 !important;
-            background: linear-gradient(180deg, #14b8a6 0%, #0f766e 48%, #0a4f4a 100%) !important;
-            color: #FEF08A !important;
-            border-top: 3px solid #5eead4 !important;
-            border-left: 3px solid #2dd4bf !important;
-            border-right: 3px solid #2dd4bf !important;
-            border-bottom: 5px solid #042f2e !important;
-            border-radius: 12px !important;
-            box-shadow:
-                0 5px 0 #022c22,
-                0 9px 18px rgba(0, 0, 0, 0.55),
-                inset 0 2px 1px rgba(255, 255, 255, 0.40),
-                inset 0 -2px 4px rgba(0, 0, 0, 0.30) !important;
-            text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.78) !important;
-            font-weight: 900 !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            box-sizing: border-box !important;
-            transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.12s ease, transform 0.10s ease !important;
-        }
-        .st-key-agr_open_projects_mgr_btn button p,
-        .st-key-agr_open_projects_mgr_btn button span {
-            color: #FEF08A !important;
-            font-weight: 900 !important;
-            letter-spacing: 0.2px !important;
-            text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.78) !important;
-        }
-        .st-key-agr_open_projects_mgr_btn button:hover {
-            background: linear-gradient(180deg, #2dd4bf 0%, #14b8a6 46%, #0f766e 100%) !important;
-            border-top-color: #ccfbf1 !important;
-            border-left-color: #99f6e4 !important;
-            border-right-color: #99f6e4 !important;
-            border-bottom-color: #064e3b !important;
-            box-shadow:
-                0 7px 0 #022c22,
-                0 12px 24px rgba(45, 212, 191, 0.45),
-                inset 0 2px 2px rgba(255, 255, 255, 0.50),
-                inset 0 -2px 4px rgba(0, 0, 0, 0.25) !important;
-            transform: translateY(-2px) !important;
-        }
-        .st-key-agr_open_projects_mgr_btn button:hover p,
-        .st-key-agr_open_projects_mgr_btn button:hover span {
-            color: #FFFFFF !important;
-        }
-        .st-key-agr_open_projects_mgr_btn button:active {
-            transform: translateY(3px) !important;
-            border-bottom-width: 3px !important;
-            box-shadow:
-                0 2px 0 #022c22,
-                0 3px 8px rgba(0, 0, 0, 0.45),
-                inset 0 2px 4px rgba(0, 0, 0, 0.35) !important;
         }
         .wo-proj-afe-readonly-note {
             height: 42px !important;
@@ -10836,8 +10928,8 @@ def render_agreement_wo_section() -> None:
                         # Keep legacy / deleted project name visible when editing an older Work Order
                         proj_options.append(cur_proj_state)
 
-                    proj_sel_col, proj_afe_col, proj_btn_col = st.columns(
-                        [1.85, 1.15, 1.15],
+                    proj_sel_col, proj_afe_col = st.columns(
+                        [2.25, 1.25],
                         gap="small",
                         vertical_alignment="bottom",
                     )
@@ -10879,17 +10971,6 @@ def render_agreement_wo_section() -> None:
                             f'</div>',
                             unsafe_allow_html=True,
                         )
-                    with proj_btn_col:
-                        if st.button(
-                            "⚙️ ادارة اسماء المشاريع",
-                            key="agr_open_projects_mgr_btn",
-                            **_BTN_STRETCH_KWARGS,
-                        ):
-                            st.session_state["agr_projects_mgr_open"] = True
-                            st.session_state["agr_proj_pending_del_name"] = ""
-                            st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
-                            st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
-                            st.rerun()
 
                 f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
                 with f_r2_c1:
@@ -11095,10 +11176,12 @@ def render_agreement_wo_section() -> None:
             now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             prev_created = now_ts
+            prev_actual_wo_val = None
             if is_updating:
                 for _h in history:
                     if str(_h.get("id", "")) == _editing_wo_id:
                         prev_created = str(_h.get("created_at") or now_ts)
+                        prev_actual_wo_val = parse_actual_wo_value(_h.get("actual_work_order_value"))
                         break
 
             wo_meta_raw = {
@@ -11115,6 +11198,7 @@ def render_agreement_wo_section() -> None:
                 "agreement_total": round(agr_total_sum, 2),
                 "cost_plus_total": round(cp_total_sum, 2),
                 "grand_total": grand_total,
+                "actual_work_order_value": prev_actual_wo_val if is_updating else None,
                 "created_at": prev_created,
                 "updated_at": now_ts,
                 "items": summary_rows,
@@ -11300,6 +11384,30 @@ def render_agreement_wo_section() -> None:
                         )
                         st.markdown(_sel_summary_html, unsafe_allow_html=True)
 
+                        _sel_actual_val = parse_actual_wo_value(sel_rec.get("actual_work_order_value"))
+                        _sel_actual_disp = (
+                            f"{_sel_actual_val:,.2f} EGP"
+                            if _sel_actual_val is not None
+                            else "غير محدد"
+                        )
+                        _sel_actual_val_color = "#fde68a" if _sel_actual_val is not None else "#94a3b8"
+                        st.markdown(
+                            f"""<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
+                                padding:9px 14px; margin:6px 0 10px 0; border-radius:10px;
+                                background:linear-gradient(135deg, rgba(6, 78, 59, 0.36) 0%, rgba(15, 118, 110, 0.24) 65%, rgba(180, 83, 9, 0.16) 100%);
+                                border:1.5px solid rgba(16, 185, 129, 0.58);
+                                box-shadow:0 4px 12px rgba(6, 78, 59, 0.22);">
+                                <div dir="auto" style="font-size:0.92rem; font-weight:900; color:#a7f3d0;">
+                                    💰 Actual Work Order Value <span style="color:#d1fae5;">(القيمة الفعلية لأمر الشغل)</span>
+                                </div>
+                                <div dir="ltr" style="font-size:1.05rem; font-weight:900; color:{_sel_actual_val_color}; font-variant-numeric:tabular-nums;
+                                    padding:2px 10px; border-radius:8px; background:rgba(2, 44, 34, 0.55); border:1px solid rgba(52, 211, 153, 0.38);">
+                                    {html.escape(_sel_actual_disp)}
+                                </div>
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+
                         if str(sel_rec.get("work_description") or "").strip():
                             _sel_wd_raw = str(sel_rec.get("work_description", ""))
                             _sel_wd_dir = _detect_text_dir(_sel_wd_raw)
@@ -11460,6 +11568,82 @@ def render_agreement_wo_section() -> None:
                                 on_change=_on_mgr_meta_change,
                                 args=("work_description", _m_desc_key),
                             )
+
+                        # ── Visually Distinct Financial Card: Actual Work Order Value (Strictly in Work Orders Manager Edit) ──
+                        _m_actual_key = f"mgr_ed_actual_val_{sel_id}_v{mgr_ver}"
+                        _cur_draft_actual = parse_actual_wo_value(mgr_ed_draft.get("actual_work_order_value"))
+                        st.session_state.setdefault(
+                            _m_actual_key,
+                            format_actual_wo_value(_cur_draft_actual, unset_text=""),
+                        )
+
+                        def _on_mgr_actual_val_change(w_key: str) -> None:
+                            raw_txt = str(st.session_state.get(w_key) or "").strip()
+                            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                            parsed_v, is_ok = validate_actual_wo_input(raw_txt)
+                            if not is_ok:
+                                st.session_state["agr_wo_mgr_error"] = (
+                                    "⚠️ قيمة غير صالحة لحقل «Actual Work Order Value (القيمة الفعلية لأمر الشغل)» "
+                                    "— يرجى إدخال رقم موجب فقط مع إمكانية استخدام فواصل الآلاف/الملايين والكسور العشرية (مثال: 12,450,000.00)."
+                                )
+                                next_v = int(st.session_state.get("manager_edit_version", 0)) + 1
+                                st.session_state["manager_edit_version"] = next_v
+                                st.session_state["manager_qty_editor_ver"] = next_v
+                                st.session_state["show_mgr_qty_confirm_popup"] = False
+                                st.session_state["play_mgr_qty_confirm_beep"] = False
+                                return
+
+                            st.session_state[w_key] = format_actual_wo_value(parsed_v, unset_text="")
+                            d_cur = dict(st.session_state.get("manager_edit_draft") or {})
+                            d_cur["actual_work_order_value"] = parsed_v
+                            st.session_state["manager_edit_draft"] = d_cur
+                            e_snap = st.session_state.get("manager_edit_snapshot") or {}
+                            q_snap = st.session_state.get("manager_qty_snapshot") or []
+                            q_draft = st.session_state.get("manager_qty_draft") or []
+                            has_any_chg, _, _ = _detect_manager_all_edits(e_snap, d_cur, q_snap, q_draft)
+                            if has_any_chg:
+                                st.session_state["show_mgr_qty_confirm_popup"] = True
+                                st.session_state["play_mgr_qty_confirm_beep"] = True
+
+                        with st.container(key="mgr_actual_wo_value_card"):
+                            st.markdown(
+                                """<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                                    <div style="font-size:0.96rem; font-weight:900; color:#a7f3d0;">
+                                        💰 Actual Work Order Value <span style="color:#fde68a;">(القيمة الفعلية لأمر الشغل)</span>
+                                    </div>
+                                    <div dir="auto" style="font-size:0.78rem; font-weight:800; color:#d1fae5;
+                                        padding:2px 9px; border-radius:999px; background:rgba(2, 44, 34, 0.55); border:1px solid rgba(52, 211, 153, 0.45);">
+                                        Financial Actual • #,##0.00 EGP
+                                    </div>
+                                </div>""",
+                                unsafe_allow_html=True,
+                            )
+                            av_inp_col, av_fmt_col = st.columns([1.85, 1.15], gap="small", vertical_alignment="bottom")
+                            with av_inp_col:
+                                st.text_input(
+                                    "Actual Work Order Value (القيمة الفعلية لأمر الشغل):",
+                                    key=_m_actual_key,
+                                    placeholder="e.g. 12,450,000.00 (اتركه فارغاً إذا كان غير محدد)",
+                                    on_change=_on_mgr_actual_val_change,
+                                    args=(_m_actual_key,),
+                                    label_visibility="collapsed",
+                                )
+                            with av_fmt_col:
+                                _av_preview_txt = (
+                                    f"{_cur_draft_actual:,.2f} EGP"
+                                    if _cur_draft_actual is not None
+                                    else "غير محدد"
+                                )
+                                _av_preview_clr = "#fde68a" if _cur_draft_actual is not None else "#cbd5e1"
+                                st.markdown(
+                                    f"""<div dir="auto" style="height:44px; min-height:44px; display:flex; align-items:center; justify-content:center;
+                                        padding:0 12px; border-radius:8px;
+                                        background:rgba(2, 44, 34, 0.68); border:1.5px solid rgba(251, 191, 36, 0.55);
+                                        color:{_av_preview_clr}; font-size:1.02rem; font-weight:900; font-variant-numeric:tabular-nums;">
+                                        <span dir="ltr">{html.escape(_av_preview_txt)}</span>
+                                    </div>""",
+                                    unsafe_allow_html=True,
+                                )
 
                     if not sel_df.empty and not _is_mgr_edit_this_wo:
                         _sel_rows_html: List[str] = []
