@@ -29,7 +29,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-from modules.agreement_wo import render_agreement_wo_section
+from modules.agreement_wo import render_agreement_wo_section, show_success_banner
 from utils.github_sync import (
     GitResult,
     check_remote_updates,
@@ -816,6 +816,9 @@ def _render_github_toolbar() -> None:
                 body += f" &nbsp; [مشاهدة على GitHub ↗]({commit_url})"
 
             if status == "success":
+                if not feedback.get("_rule01_shown"):
+                    feedback["_rule01_shown"] = True
+                    show_success_banner(str(feedback.get("title") or "تمت العملية بنجاح"), scope="screen")
                 st.success(body, icon="✅")
             elif status == "warning":
                 st.warning(body, icon="⚠️")

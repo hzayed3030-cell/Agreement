@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime
 import json
 import math
+import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -391,6 +392,8 @@ def get_projects_afe_map() -> Dict[str, float]:
     """Return the current user's saved `{project_name: afe_float}` map from session state."""
     if "agr_project_afes" not in st.session_state or not isinstance(st.session_state["agr_project_afes"], dict):
         st.session_state["agr_project_afes"] = {}
+    if "agr_project_contractors" not in st.session_state or not isinstance(st.session_state["agr_project_contractors"], dict):
+        st.session_state["agr_project_contractors"] = {}
     return dict(st.session_state["agr_project_afes"])
 
 
@@ -416,27 +419,126 @@ def persist_project_afes(afes: Dict[str, Any]) -> Dict[str, float]:
     return cleaned
 
 
-def persist_projects_list(projects: List[str]) -> List[str]:
-    """Update Projects / Sites list in session state and schedule browser localStorage write."""
-    cleaned = normalize_project_names(projects)
-    st.session_state["agr_projects_list"] = cleaned
-    # Keep AFE map casing aligned with cleaned projects list
-    cur_afes = st.session_state.get("agr_project_afes", {})
-    st.session_state["agr_project_afes"] = normalize_project_afes(cur_afes, valid_projects=cleaned)
+_CONTRACTOR_LETTERS_RE = re.compile(
+    r"^[A-Za-z\u0621-\u063A\u0641-\u065F\u0670-\u06D3\u06D5\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\s]+$"
+)
+_CONTRACTOR_HAS_LETTER_RE = re.compile(
+    r"[A-Za-z\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+
+
+def validate_contractor_name(raw: Any) -> Tuple[str, bool]:
+    """
+    Clean and validate Contractor Name (`اسم المقاول`):
+    - Must be non-empty.
+    - Must contain letters and spaces only (Arabic or English letters; no digits or symbols).
+    Returns `(cleaned_name, is_valid)`.
+    """
+    cleaned = " ".join(str(raw or "").split()).strip()
+    if not cleaned:
+        return "", False
+    if not _CONTRACTOR_HAS_LETTER_RE.search(cleaned):
+        return cleaned, False
+    if not _CONTRACTOR_LETTERS_RE.match(cleaned):
+        return cleaned, False
+    return cleaned, True
+
+
+def normalize_project_contractors(
+    raw_contractors: Any,
+    valid_projects: Optional[List[str]] = None,
+) -> Dict[str, str]:
+    """
+    Normalize a mapping of `{project_name: contractor_name}`:
+    - Cleans project names and contractor names, deduplicating keys case-insensitively.
+    - If `valid_projects` is supplied, aligns keys to canonical casing from `valid_projects`.
+    """
+    if not isinstance(raw_contractors, dict):
+        return {}
+    canonical_by_lower: Dict[str, str] = {}
+    if isinstance(valid_projects, list):
+        for p in normalize_project_names(valid_projects):
+            canonical_by_lower[p.lower()] = p
+
+    out: Dict[str, str] = {}
+    seen_lower: Dict[str, str] = {}
+    for raw_k, raw_v in raw_contractors.items():
+        name = " ".join(str(raw_k or "").split()).strip()
+        if not name:
+            continue
+        c_clean = " ".join(str(raw_v or "").split()).strip()
+        if not c_clean:
+            continue
+        low = name.lower()
+        key = canonical_by_lower.get(low, name)
+        if low in seen_lower:
+            out.pop(seen_lower[low], None)
+        seen_lower[low] = key
+        out[key] = c_clean
+    return out
+
+
+def get_projects_contractor_map() -> Dict[str, str]:
+    """Return the current user's saved `{project_name: contractor_name}` map from session state."""
+    if "agr_project_contractors" not in st.session_state or not isinstance(st.session_state["agr_project_contractors"], dict):
+        st.session_state["agr_project_contractors"] = {}
+    return dict(st.session_state["agr_project_contractors"])
+
+
+def get_project_contractor(project_name: str) -> str:
+    """Look up a project's saved Contractor Name (case-insensitive), or return `""` if unset."""
+    target = " ".join(str(project_name or "").split()).strip().lower()
+    if not target:
+        return ""
+    c_map = get_projects_contractor_map()
+    for k, v in c_map.items():
+        if " ".join(str(k or "").split()).strip().lower() == target:
+            return " ".join(str(v or "").split()).strip()
+    return ""
+
+
+def persist_project_contractors(contractors: Dict[str, Any]) -> Dict[str, str]:
+    """Update `{project_name: contractor}` in session state and schedule browser localStorage write."""
+    cleaned = normalize_project_contractors(contractors, valid_projects=get_projects_list())
+    st.session_state["agr_project_contractors"] = cleaned
     st.session_state["agr_wo_ls_hydrated"] = True
     st.session_state["agr_wo_ls_write_seq"] = int(st.session_state.get("agr_wo_ls_write_seq", 0)) + 1
     st.session_state["agr_wo_ls_needs_write"] = True
     return cleaned
 
 
-def add_project_name(name: str, afe: Optional[Any] = None) -> Tuple[bool, str, List[str]]:
-    """Add a new project name (and optional clean numeric AFE) if non-empty and not a duplicate."""
+def persist_projects_list(projects: List[str]) -> List[str]:
+    """Update Projects / Sites list in session state and schedule browser localStorage write."""
+    cleaned = normalize_project_names(projects)
+    st.session_state["agr_projects_list"] = cleaned
+    # Keep AFE and Contractor maps casing aligned with cleaned projects list
+    cur_afes = st.session_state.get("agr_project_afes", {})
+    st.session_state["agr_project_afes"] = normalize_project_afes(cur_afes, valid_projects=cleaned)
+    cur_contractors = st.session_state.get("agr_project_contractors", {})
+    st.session_state["agr_project_contractors"] = normalize_project_contractors(cur_contractors, valid_projects=cleaned)
+    st.session_state["agr_wo_ls_hydrated"] = True
+    st.session_state["agr_wo_ls_write_seq"] = int(st.session_state.get("agr_wo_ls_write_seq", 0)) + 1
+    st.session_state["agr_wo_ls_needs_write"] = True
+    return cleaned
+
+
+def add_project_name(
+    name: str,
+    afe: Optional[Any] = None,
+    contractor: Optional[Any] = None,
+) -> Tuple[bool, str, List[str]]:
+    """Add a new project name (with optional clean numeric AFE and letters-only contractor) if non-empty and not a duplicate."""
     cleaned_name = " ".join(str(name or "").split()).strip()
     if not cleaned_name:
         return False, "يرجى إدخال اسم المشروع أولاً.", get_projects_list()
     cur = get_projects_list()
     if any(p.lower() == cleaned_name.lower() for p in cur):
         return False, f"المشروع '{cleaned_name}' موجود بالفعل في القائمة.", cur
+    cleaned_contractor = ""
+    if contractor is not None:
+        cleaned_contractor, is_c_ok = validate_contractor_name(contractor)
+        if not is_c_ok:
+            return False, "يرجى إدخال اسم المقاول بشكل صحيح (حروف فقط بدون أرقام أو رموز).", cur
     parsed_afe: Optional[float] = None
     if afe is not None:
         parsed_afe = parse_afe_value(afe)
@@ -447,6 +549,10 @@ def add_project_name(name: str, afe: Optional[Any] = None) -> Tuple[bool, str, L
         afes = get_projects_afe_map()
         afes[cleaned_name] = parsed_afe
         st.session_state["agr_project_afes"] = afes
+    if cleaned_contractor:
+        c_map = get_projects_contractor_map()
+        c_map[cleaned_name] = cleaned_contractor
+        st.session_state["agr_project_contractors"] = c_map
     saved = persist_projects_list(cur)
     return True, f"تمت إضافة المشروع '{cleaned_name}' بنجاح.", saved
 
@@ -456,16 +562,23 @@ def update_project_details(
     new_name: str,
     afe: Any,
     update_existing_wos: bool = True,
+    contractor: Optional[Any] = None,
 ) -> Tuple[bool, str, int]:
     """
-    Update both an existing project's name and its numeric AFE budget in `agr_projects_list`
-    and `agr_project_afes`, preserving linked Work Orders (and cascading rename if changed).
-    Allows updating AFE only (same name), name only, or both together.
+    Update an existing project's name, contractor name, and numeric AFE budget in `agr_projects_list`,
+    `agr_project_contractors`, and `agr_project_afes`, preserving linked Work Orders (and cascading rename if changed).
     """
     old_clean = " ".join(str(old_name or "").split()).strip()
     new_clean = " ".join(str(new_name or "").split()).strip()
     if not old_clean or not new_clean:
         return False, "يرجى إدخال اسم المشروع.", 0
+
+    cleaned_contractor: Optional[str] = None
+    if contractor is not None:
+        c_val, is_c_ok = validate_contractor_name(contractor)
+        if not is_c_ok:
+            return False, "يرجى إدخال اسم المقاول بشكل صحيح (حروف فقط بدون أرقام أو رموز).", 0
+        cleaned_contractor = c_val
 
     parsed_afe = parse_afe_value(afe)
     if parsed_afe is None:
@@ -500,6 +613,19 @@ def update_project_details(
     afes[new_clean] = parsed_afe
     st.session_state["agr_project_afes"] = afes
 
+    # Update Contractor map cleanly
+    c_map = get_projects_contractor_map()
+    prev_contractor = get_project_contractor(old_clean)
+    c_map = {
+        k: v
+        for k, v in c_map.items()
+        if " ".join(str(k or "").split()).strip().lower() not in (old_low, new_low)
+    }
+    final_contractor = cleaned_contractor if cleaned_contractor is not None else prev_contractor
+    if final_contractor:
+        c_map[new_clean] = final_contractor
+    st.session_state["agr_project_contractors"] = c_map
+
     updated_wos = 0
     name_changed = old_clean != new_clean
     if name_changed and update_existing_wos:
@@ -518,7 +644,7 @@ def update_project_details(
     elif name_changed:
         msg = f"تم تعديل المشروع إلى '{new_clean}' (AFE: {afe_str}) بنجاح."
     else:
-        msg = f"تم تحديث ميزانية المشروع '{new_clean}' (AFE: {afe_str}) بنجاح."
+        msg = f"تم تحديث بيانات المشروع '{new_clean}' (AFE: {afe_str}) بنجاح."
     return True, msg, updated_wos
 
 
@@ -569,6 +695,18 @@ def rename_project_name(
         afes[new_clean] = existing_afe
         st.session_state["agr_project_afes"] = afes
 
+    # Carry over any existing Contractor Name to the renamed project
+    existing_contractor = get_project_contractor(old_clean)
+    if existing_contractor:
+        c_map = get_projects_contractor_map()
+        c_map = {
+            k: v
+            for k, v in c_map.items()
+            if " ".join(str(k or "").split()).strip().lower() not in (old_low, new_low)
+        }
+        c_map[new_clean] = existing_contractor
+        st.session_state["agr_project_contractors"] = c_map
+
     updated_wos = 0
     if update_existing_wos:
         hist = get_wo_history()
@@ -604,6 +742,13 @@ def delete_project_name(name: str) -> Tuple[bool, str]:
         if " ".join(str(k or "").split()).strip().lower() != target_low
     }
     st.session_state["agr_project_afes"] = afes
+    c_map = get_projects_contractor_map()
+    c_map = {
+        k: v
+        for k, v in c_map.items()
+        if " ".join(str(k or "").split()).strip().lower() != target_low
+    }
+    st.session_state["agr_project_contractors"] = c_map
     persist_projects_list(new_list)
     return True, f"تم حذف المشروع '{target}' من قائمة المشاريع (أوامر العمل السابقة محفوظة كما هي)."
 
@@ -616,12 +761,17 @@ def build_wo_backup_json(
     history: List[Dict[str, Any]],
     projects: Optional[List[str]] = None,
     project_afes: Optional[Dict[str, Any]] = None,
+    project_contractors: Optional[Dict[str, Any]] = None,
 ) -> bytes:
-    """Serialize Work Orders, Projects list, and Project AFEs into a versioned UTF-8 JSON backup file."""
+    """Serialize Work Orders, Projects list, Project AFEs, and Project Contractors into a versioned UTF-8 JSON backup file."""
     migrated = migrate_wo_history(history)
     proj_list = normalize_project_names(projects if projects is not None else get_projects_list())
     afe_map = normalize_project_afes(
         project_afes if project_afes is not None else get_projects_afe_map(),
+        valid_projects=proj_list,
+    )
+    contractor_map = normalize_project_contractors(
+        project_contractors if project_contractors is not None else get_projects_contractor_map(),
         valid_projects=proj_list,
     )
     payload = {
@@ -631,6 +781,7 @@ def build_wo_backup_json(
         "count": len(migrated),
         "projects": proj_list,
         "project_afes": afe_map,
+        "project_contractors": contractor_map,
         "work_orders": migrated,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
@@ -866,6 +1017,13 @@ def _on_wo_ls_bridge_change() -> None:
                 valid_projects=hydrated_projs,
             )
 
+            # Hydrate saved Project Contractors map (backward-compatible if missing)
+            raw_contractors = payload.get("project_contractors")
+            st.session_state["agr_project_contractors"] = normalize_project_contractors(
+                raw_contractors if isinstance(raw_contractors, dict) else {},
+                valid_projects=hydrated_projs,
+            )
+
             st.session_state["agr_wo_ls_hydrated"] = True
             st.session_state["agr_wo_ls_available"] = bool(payload.get("ls_available", True))
             st.session_state["_wo_one_time_purge_checked"] = WO_ONE_TIME_PURGE_TOKEN
@@ -912,6 +1070,8 @@ def mount_wo_local_storage_bridge() -> None:
         st.session_state["agr_projects_list"] = []
     if "agr_project_afes" not in st.session_state or not isinstance(st.session_state["agr_project_afes"], dict):
         st.session_state["agr_project_afes"] = {}
+    if "agr_project_contractors" not in st.session_state or not isinstance(st.session_state["agr_project_contractors"], dict):
+        st.session_state["agr_project_contractors"] = {}
     if "agr_wo_ls_hydrated" not in st.session_state:
         st.session_state["agr_wo_ls_hydrated"] = False
     if "agr_wo_ls_available" not in st.session_state:
@@ -960,7 +1120,7 @@ def mount_wo_local_storage_bridge() -> None:
             try {{
               var store = (window.parent && window.parent.localStorage) ? window.parent.localStorage : window.localStorage;
               var raw = store.getItem(STORAGE_KEY);
-              var res = {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}}, one_time_purged: false }};
+              var res = {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}}, project_contractors: {{}}, one_time_purged: false }};
               if (raw) {{
                 var parsed = JSON.parse(raw);
                 if (Array.isArray(parsed)) {{
@@ -968,13 +1128,15 @@ def mount_wo_local_storage_bridge() -> None:
                 }} else if (parsed && Array.isArray(parsed.work_orders)) {{
                   var hasP = Object.prototype.hasOwnProperty.call(parsed, 'projects') && Array.isArray(parsed.projects);
                   var afesObj = (parsed.project_afes && typeof parsed.project_afes === 'object' && !Array.isArray(parsed.project_afes)) ? parsed.project_afes : {{}};
+                  var contractorsObj = (parsed.project_contractors && typeof parsed.project_contractors === 'object' && !Array.isArray(parsed.project_contractors)) ? parsed.project_contractors : {{}};
                   res.records = parsed.work_orders;
                   res.has_projects_key = hasP;
                   res.projects = hasP ? parsed.projects : [];
                   res.project_afes = afesObj;
+                  res.project_contractors = contractorsObj;
                 }}
               }}
-              // Strictly one-time purge of saved Work Orders (preserving Projects & AFEs)
+              // Strictly one-time purge of saved Work Orders (preserving Projects, AFEs & Contractors)
               if (store.getItem(PURGE_KEY) !== PURGE_TOKEN) {{
                 var cleanedEnv = {{
                   format: {json.dumps(WO_BACKUP_FORMAT)},
@@ -982,6 +1144,7 @@ def mount_wo_local_storage_bridge() -> None:
                   updated_at: new Date().toISOString(),
                   projects: res.projects,
                   project_afes: res.project_afes,
+                  project_contractors: res.project_contractors,
                   work_orders: []
                 }};
                 store.setItem(STORAGE_KEY, JSON.stringify(cleanedEnv));
@@ -993,7 +1156,7 @@ def mount_wo_local_storage_bridge() -> None:
               return res;
             }} catch (err) {{
               console.warn('WO localStorage read error:', err);
-              return {{ ls_available: false, records: [], has_projects_key: false, projects: [], project_afes: {{}}, one_time_purged: false }};
+              return {{ ls_available: false, records: [], has_projects_key: false, projects: [], project_afes: {{}}, project_contractors: {{}}, one_time_purged: false }};
             }}
           }}
 
@@ -1011,6 +1174,7 @@ def mount_wo_local_storage_bridge() -> None:
                 has_projects_key: res.has_projects_key,
                 projects: res.projects,
                 project_afes: res.project_afes,
+                project_contractors: res.project_contractors,
                 one_time_purged: res.one_time_purged
               }});
               var proto = ((window.parent && window.parent.HTMLInputElement) || window.HTMLInputElement).prototype;
@@ -1123,6 +1287,10 @@ def mount_wo_local_storage_bridge() -> None:
             "projects": _norm_projs,
             "project_afes": normalize_project_afes(
                 st.session_state.get("agr_project_afes", {}),
+                valid_projects=_norm_projs,
+            ),
+            "project_contractors": normalize_project_contractors(
+                st.session_state.get("agr_project_contractors", {}),
                 valid_projects=_norm_projs,
             ),
             "work_orders": st.session_state.get("agr_wo_history", []),

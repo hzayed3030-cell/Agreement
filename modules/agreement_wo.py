@@ -64,7 +64,9 @@ from utils.wo_storage import (
     format_actual_wo_value,
     format_afe_value,
     get_project_afe,
+    get_project_contractor,
     get_projects_afe_map,
+    get_projects_contractor_map,
     get_projects_list,
     get_wo_history,
     merge_wo_histories,
@@ -82,6 +84,7 @@ from utils.wo_storage import (
     rename_project_name,
     update_project_details,
     validate_actual_wo_input,
+    validate_contractor_name,
 )
 
 
@@ -789,118 +792,125 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
         var scopeMode = {scope_json};
         var durationMs = {duration_ms};
 
-        var topPos = '50%';
-        var leftPos = '50%';
-        if (scopeMode === 'panel') {{
-          var dlg = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || pDoc.querySelector('[role="dialog"]');
-          if (dlg) {{
-            var rect = dlg.getBoundingClientRect();
-            if (rect && rect.width > 40 && rect.height > 40) {{
-              topPos = Math.round(rect.top + rect.height / 2) + 'px';
-              leftPos = Math.round(rect.left + rect.width / 2) + 'px';
+        function mountBanner() {{
+          try {{
+            var prev = pDoc.getElementById(BANNER_ID);
+            if (prev) prev.remove();
+
+            var topPos = '50%';
+            var leftPos = '50%';
+            if (scopeMode === 'panel') {{
+              var dlg = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || pDoc.querySelector('[role="dialog"]');
+              if (dlg) {{
+                var rect = dlg.getBoundingClientRect();
+                if (rect && rect.width > 40 && rect.height > 40) {{
+                  topPos = Math.round(rect.top + rect.height / 2) + 'px';
+                  leftPos = Math.round(rect.left + rect.width / 2) + 'px';
+                }}
+              }}
             }}
-          }}
+
+            var box = pDoc.createElement('div');
+            box.id = BANNER_ID;
+            box.setAttribute('dir', 'rtl');
+            box.style.cssText = [
+              'position:fixed',
+              'top:' + topPos,
+              'left:' + leftPos,
+              'transform:translate(-50%,-50%)',
+              'z-index:2147483647',
+              'pointer-events:auto',
+              'background:#2E7D32',
+              'border:2.5px solid #86efac',
+              'border-radius:12px',
+              'padding:16px 24px',
+              'min-width:300px',
+              'max-width:min(560px,90vw)',
+              'display:flex',
+              'align-items:center',
+              'justify-content:center',
+              'gap:12px',
+              'color:#ffffff',
+              'font-family:Segoe UI,Tahoma,Arial,sans-serif',
+              'font-size:15.5px',
+              'font-weight:800',
+              'line-height:1.45',
+              'box-shadow:0 20px 50px rgba(0,0,0,0.55),0 0 0 1px rgba(220,252,231,0.35)',
+              'opacity:0',
+              'transition:opacity 0.20s ease'
+            ].join(';');
+
+            var chk = pDoc.createElement('span');
+            chk.textContent = '✓';
+            chk.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,0.22);font-size:16px;font-weight:900;flex-shrink:0;';
+
+            var txt = pDoc.createElement('span');
+            txt.style.cssText = 'flex:1;text-align:center;';
+            txt.textContent = msgText.replace(/^✅\\s*/, '');
+
+            var clsBtn = pDoc.createElement('button');
+            clsBtn.type = 'button';
+            clsBtn.textContent = '×';
+            clsBtn.setAttribute('aria-label', 'إغلاق');
+            clsBtn.style.cssText = 'background:transparent;border:none;color:#ffffff;font-size:20px;font-weight:900;cursor:pointer;line-height:1;padding:0 4px;flex-shrink:0;';
+            clsBtn.onclick = function() {{
+              try {{ if (box && box.parentNode) box.parentNode.removeChild(box); }} catch (e) {{}}
+            }};
+
+            box.appendChild(chk);
+            box.appendChild(txt);
+            box.appendChild(clsBtn);
+            // Always mount on pDoc.body with max z-index so React dialog reconciliation never removes or clips it
+            (pDoc.body || pDoc.documentElement).appendChild(box);
+
+            // RULE_01: Calm 3-note ascending Web Audio success chime (C5 -> E5 -> G5)
+            try {{
+              var ACtx = pWin.AudioContext || pWin.webkitAudioContext;
+              if (ACtx) {{
+                pWin.__agrSuccessAudioCtx = pWin.__agrSuccessAudioCtx || new ACtx();
+                var sCtx = pWin.__agrSuccessAudioCtx;
+                var playChime = function() {{
+                  var t0 = sCtx.currentTime + 0.02;
+                  [[523.25, 0, 0.14, 0.16], [659.25, 0.10, 0.16, 0.18], [783.99, 0.20, 0.26, 0.16]].forEach(function(n) {{
+                    var o = sCtx.createOscillator();
+                    var g = sCtx.createGain();
+                    o.type = 'sine';
+                    o.frequency.setValueAtTime(n[0], t0 + n[1]);
+                    g.gain.setValueAtTime(0.0001, t0 + n[1]);
+                    g.gain.linearRampToValueAtTime(n[3], t0 + n[1] + 0.015);
+                    g.gain.exponentialRampToValueAtTime(0.0001, t0 + n[1] + n[2]);
+                    o.connect(g);
+                    g.connect(sCtx.destination);
+                    o.start(t0 + n[1]);
+                    o.stop(t0 + n[1] + n[2] + 0.02);
+                  }});
+                }};
+                if (sCtx.state === 'suspended') {{
+                  sCtx.resume().then(playChime).catch(function() {{}});
+                }} else {{
+                  playChime();
+                }}
+              }}
+            }} catch (e) {{}}
+
+            pWin.requestAnimationFrame(function() {{
+              try {{ box.style.opacity = '1'; }} catch (e) {{}}
+            }});
+
+            pWin.__agrToastBannerTimer = pWin.setTimeout(function() {{
+              try {{
+                box.style.opacity = '0';
+                pWin.__agrToastBannerRemoveTimer = pWin.setTimeout(function() {{
+                  try {{
+                    if (box && box.parentNode) box.parentNode.removeChild(box);
+                  }} catch (e) {{}}
+                }}, 260);
+              }} catch (e) {{}}
+            }}, durationMs);
+          }} catch (e) {{}}
         }}
 
-        var box = pDoc.createElement('div');
-        box.id = BANNER_ID;
-        box.setAttribute('dir', 'rtl');
-        box.style.cssText = [
-          'position:fixed',
-          'top:' + topPos,
-          'left:' + leftPos,
-          'transform:translate(-50%,-50%)',
-          'z-index:9999999',
-          'pointer-events:auto',
-          'background:#2E7D32',
-          'border:2px solid #86efac',
-          'border-radius:12px',
-          'padding:16px 24px',
-          'min-width:290px',
-          'max-width:min(560px,90vw)',
-          'display:flex',
-          'align-items:center',
-          'justify-content:center',
-          'gap:12px',
-          'color:#ffffff',
-          'font-family:Segoe UI,Tahoma,Arial,sans-serif',
-          'font-size:15.5px',
-          'font-weight:800',
-          'line-height:1.45',
-          'box-shadow:0 16px 40px rgba(46,125,50,0.52),0 0 0 1px rgba(220,252,231,0.28)',
-          'opacity:0',
-          'transition:opacity 0.22s ease'
-        ].join(';');
-
-        var chk = pDoc.createElement('span');
-        chk.textContent = '✓';
-        chk.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,0.22);font-size:16px;font-weight:900;flex-shrink:0;';
-
-        var txt = pDoc.createElement('span');
-        txt.style.cssText = 'flex:1;text-align:center;';
-        txt.textContent = msgText.replace(/^✅\\s*/, '');
-
-        var clsBtn = pDoc.createElement('button');
-        clsBtn.type = 'button';
-        clsBtn.textContent = '×';
-        clsBtn.setAttribute('aria-label', 'إغلاق');
-        clsBtn.style.cssText = 'background:transparent;border:none;color:#ffffff;font-size:20px;font-weight:900;cursor:pointer;line-height:1;padding:0 4px;flex-shrink:0;';
-        clsBtn.onclick = function() {{
-          try {{ if (box && box.parentNode) box.parentNode.removeChild(box); }} catch (e) {{}}
-        }};
-
-        box.appendChild(chk);
-        box.appendChild(txt);
-        box.appendChild(clsBtn);
-        var host = (scopeMode === 'panel')
-          ? (pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || pDoc.querySelector('[role="dialog"]') || pDoc.body)
-          : pDoc.body;
-        host.appendChild(box);
-
-        // RULE_01: Calm 3-note ascending Web Audio success chime (C5 -> E5 -> G5)
-        try {{
-          var ACtx = pWin.AudioContext || pWin.webkitAudioContext;
-          if (ACtx) {{
-            pWin.__agrSuccessAudioCtx = pWin.__agrSuccessAudioCtx || new ACtx();
-            var sCtx = pWin.__agrSuccessAudioCtx;
-            var playChime = function() {{
-              var t0 = sCtx.currentTime + 0.02;
-              [[523.25, 0, 0.14, 0.16], [659.25, 0.10, 0.16, 0.18], [783.99, 0.20, 0.26, 0.16]].forEach(function(n) {{
-                var o = sCtx.createOscillator();
-                var g = sCtx.createGain();
-                o.type = 'sine';
-                o.frequency.setValueAtTime(n[0], t0 + n[1]);
-                g.gain.setValueAtTime(0.0001, t0 + n[1]);
-                g.gain.linearRampToValueAtTime(n[3], t0 + n[1] + 0.015);
-                g.gain.exponentialRampToValueAtTime(0.0001, t0 + n[1] + n[2]);
-                o.connect(g);
-                g.connect(sCtx.destination);
-                o.start(t0 + n[1]);
-                o.stop(t0 + n[1] + n[2] + 0.02);
-              }});
-            }};
-            if (sCtx.state === 'suspended') {{
-              sCtx.resume().then(playChime).catch(function() {{}});
-            }} else {{
-              playChime();
-            }}
-          }}
-        }} catch (e) {{}}
-
-        pWin.requestAnimationFrame(function() {{
-          try {{ box.style.opacity = '1'; }} catch (e) {{}}
-        }});
-
-        pWin.__agrToastBannerTimer = pWin.setTimeout(function() {{
-          try {{
-            box.style.opacity = '0';
-            pWin.__agrToastBannerRemoveTimer = pWin.setTimeout(function() {{
-              try {{
-                if (box && box.parentNode) box.parentNode.removeChild(box);
-              }} catch (e) {{}}
-            }}, 260);
-          }} catch (e) {{}}
-        }}, durationMs);
+        pWin.setTimeout(mountBanner, 30);
       }} catch (e) {{}}
     }})();
     </script></body></html>"""
@@ -5574,6 +5584,7 @@ def _show_wo_preview_dialog() -> None:
         **_BTN_STRETCH_KWARGS,
     ):
         show_success_banner(f"تم تصدير ملف الإكسل ({safe_fname}.xlsx) بنجاح", scope="screen")
+        _render_toast_banner("screen")
 
 
 def _sanitize_wo_excel_filename(wo_name: str) -> str:
@@ -6220,6 +6231,220 @@ def _bind_project_name_auto_bidi(input_key: str, current_value: str) -> None:
     render_html_iframe(js_code, height=1, width=1, hidden=True)
 
 
+def _bind_contractor_letters_bidi(input_key: str, current_value: str) -> None:
+    """
+    Restrict Contractor Name (`اسم المقاول`) to letters and spaces only (Arabic or English;
+    no digits or symbols) AND dynamically switch direction & text alignment in real time:
+    - English text -> LTR, left-aligned (cursor on the left)
+    - Arabic text  -> RTL, right-aligned (cursor on the right)
+    - Empty input  -> defaults to RTL / right-aligned inside the Arabic dialog
+    """
+    raw_txt = str(current_value or "")
+    has_ar = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", raw_txt))
+    has_en = bool(re.search(r"[A-Za-z]", raw_txt))
+    if has_en and not has_ar:
+        init_dir = "ltr"
+    elif has_ar and not has_en:
+        init_dir = "rtl"
+    elif has_ar and has_en:
+        init_dir = _detect_text_dir(raw_txt)
+    else:
+        init_dir = "rtl"
+    init_align = "right" if init_dir == "rtl" else "left"
+    key_json = json.dumps(str(input_key), ensure_ascii=False)
+    sync_token = f"{input_key}_{init_dir}_{len(raw_txt)}"
+
+    st.markdown(
+        f"""<style>
+        .st-key-{input_key} input {{
+            direction: {init_dir} !important;
+            text-align: {init_align} !important;
+            unicode-bidi: isolate !important;
+        }}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- contractor-letters-bidi:{sync_token} -->
+    <script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var TARGET_KEY = {key_json};
+        var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/g;
+        var EN_RE = /[A-Za-z]/g;
+        var LETTER_SPACE_RE = /^[A-Za-z\\u0621-\\u063A\\u0641-\\u065F\\u0670-\\u06D3\\u06D5\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF\\s]+$/;
+        var ALLOWED_KEYS = {{
+          'Backspace': 1, 'Delete': 1, 'Tab': 1, 'Enter': 1, 'Escape': 1,
+          'ArrowLeft': 1, 'ArrowRight': 1, 'ArrowUp': 1, 'ArrowDown': 1,
+          'Home': 1, 'End': 1
+        }};
+
+        function detectDir(val) {{
+          var s = String(val || '');
+          var arMatches = s.match(AR_RE);
+          var enMatches = s.match(EN_RE);
+          var arCnt = arMatches ? arMatches.length : 0;
+          var enCnt = enMatches ? enMatches.length : 0;
+          if (arCnt === 0 && enCnt === 0) return 'rtl';
+          if (enCnt > arCnt) return 'ltr';
+          return 'rtl';
+        }}
+
+        function applyDir(inp) {{
+          if (!inp) return;
+          var d = detectDir(inp.value);
+          var align = (d === 'rtl') ? 'right' : 'left';
+          inp.setAttribute('dir', d);
+          inp.style.setProperty('direction', d, 'important');
+          inp.style.setProperty('text-align', align, 'important');
+          inp.style.setProperty('unicode-bidi', 'isolate', 'important');
+        }}
+
+        function attach() {{
+          var inp = pDoc.querySelector('.st-key-' + TARGET_KEY + ' input');
+          if (!inp) return false;
+          applyDir(inp);
+          if (inp.dataset.contractorLettersBidiBound !== TARGET_KEY) {{
+            inp.dataset.contractorLettersBidiBound = TARGET_KEY;
+            var dirHandler = function() {{ applyDir(inp); }};
+            inp.addEventListener('keydown', function(ev) {{
+              if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+              if (ALLOWED_KEYS[ev.key]) return;
+              if (ev.key && ev.key.length === 1 && !LETTER_SPACE_RE.test(ev.key)) {{
+                ev.preventDefault();
+              }}
+            }}, true);
+            inp.addEventListener('beforeinput', function(ev) {{
+              if (ev.inputType && ev.inputType.indexOf('insert') === 0 && ev.data) {{
+                if (!LETTER_SPACE_RE.test(String(ev.data))) {{
+                  ev.preventDefault();
+                }}
+              }}
+            }}, true);
+            inp.addEventListener('paste', function(ev) {{
+              var clip = (ev.clipboardData || window.clipboardData);
+              var txt = clip ? String(clip.getData('text') || '') : '';
+              if (txt && !LETTER_SPACE_RE.test(txt)) {{
+                ev.preventDefault();
+              }} else {{
+                setTimeout(dirHandler, 10);
+              }}
+            }}, true);
+            inp.addEventListener('input', dirHandler, false);
+            inp.addEventListener('keyup', dirHandler, false);
+            inp.addEventListener('focus', dirHandler, false);
+          }}
+          return true;
+        }}
+
+        if (!attach()) {{
+          var tries = 0;
+          var t = setInterval(function() {{
+            tries++;
+            if (attach() || tries > 25) clearInterval(t);
+          }}, 60);
+        }}
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
+
+
+def _bind_actual_val_numeric_only_input(input_key: str) -> None:
+    """
+    Restrict the Actual Work Order Value input field to numeric characters only
+    (digits, at most one decimal point, and optional thousands commas on paste;
+    strictly no letters or other symbols) in real time on keydown / beforeinput / paste.
+    """
+    key_json = json.dumps(str(input_key), ensure_ascii=False)
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- actual-val-numeric:{input_key} -->
+    <script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var TARGET_KEY = {key_json};
+        var CHAR_OK_RE = /^[0-9\\u0660-\\u0669\\u06F0-\\u06F9.,\\u066B\\u066C]+$/;
+        var DEC_CHAR_RE = /^[.\\u066B]$/;
+        var ALLOWED_KEYS = {{
+          'Backspace': 1, 'Delete': 1, 'Tab': 1, 'Enter': 1, 'Escape': 1,
+          'ArrowLeft': 1, 'ArrowRight': 1, 'ArrowUp': 1, 'ArrowDown': 1,
+          'Home': 1, 'End': 1
+        }};
+
+        function hasDecimalAlready(inp) {{
+          var val = String(inp.value || '');
+          var selStart = inp.selectionStart || 0;
+          var selEnd = inp.selectionEnd || 0;
+          var remaining = val.slice(0, selStart) + val.slice(selEnd);
+          return /[.\\u066B]/.test(remaining);
+        }}
+
+        function attach() {{
+          var inp = pDoc.querySelector('.st-key-' + TARGET_KEY + ' input');
+          if (!inp) return false;
+          inp.setAttribute('inputmode', 'decimal');
+          inp.setAttribute('autocomplete', 'off');
+          if (inp.dataset.actualValNumBound !== TARGET_KEY) {{
+            inp.dataset.actualValNumBound = TARGET_KEY;
+            inp.addEventListener('keydown', function(ev) {{
+              if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+              if (ALLOWED_KEYS[ev.key]) return;
+              if (ev.key && ev.key.length === 1) {{
+                if (!CHAR_OK_RE.test(ev.key)) {{
+                  ev.preventDefault();
+                  return;
+                }}
+                if (DEC_CHAR_RE.test(ev.key) && hasDecimalAlready(inp)) {{
+                  ev.preventDefault();
+                }}
+              }}
+            }}, true);
+            inp.addEventListener('beforeinput', function(ev) {{
+              if (ev.inputType && ev.inputType.indexOf('insert') === 0 && ev.data) {{
+                var raw = String(ev.data).replace(/\\s/g, '');
+                if (!raw || !CHAR_OK_RE.test(raw)) {{
+                  ev.preventDefault();
+                  return;
+                }}
+                var decs = raw.match(/[.\\u066B]/g);
+                if (decs && (decs.length > 1 || hasDecimalAlready(inp))) {{
+                  ev.preventDefault();
+                }}
+              }}
+            }}, true);
+            inp.addEventListener('paste', function(ev) {{
+              var clip = (ev.clipboardData || window.clipboardData);
+              var txt = clip ? String(clip.getData('text') || '').trim().replace(/\\s/g, '') : '';
+              if (!txt || !CHAR_OK_RE.test(txt)) {{
+                ev.preventDefault();
+                return;
+              }}
+              var decs = txt.match(/[.\\u066B]/g);
+              if (decs && (decs.length > 1 || hasDecimalAlready(inp))) {{
+                ev.preventDefault();
+              }}
+            }}, true);
+          }}
+          return true;
+        }}
+
+        if (!attach()) {{
+          var tries = 0;
+          var t = setInterval(function() {{
+            tries++;
+            if (attach() || tries > 25) clearInterval(t);
+          }}, 60);
+        }}
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
+
+
 def _bind_afe_digits_only_input(input_key: str) -> None:
     """
     Restrict the AFE input field to digits only (no letters, symbols, or decimal points)
@@ -6366,7 +6591,7 @@ def _bind_projects_mgr_exit_guard(
 
 @st.dialog(
     "🏗️ إدارة أسماء المشاريع (Projects / Sites Manager)",
-    width="medium",
+    width="large",
     dismissible=False,
 )
 def _show_projects_manager_dialog() -> None:
@@ -6783,23 +7008,24 @@ def _show_projects_manager_dialog() -> None:
         return s.replace(",", "").replace("٬", "").replace(" ", "").replace("\u00a0", "").strip()
 
     # ═════════════════════════════════════════════════════════════════════════
-    # MODE 1: Add New Project Name + AFE (ميزانية المشروع)
+    # MODE 1: Add New Project Name + Contractor Name + AFE (ميزانية المشروع)
     # ═════════════════════════════════════════════════════════════════════════
     if active_tab == "add":
         with st.container(border=True):
             st.markdown(
                 '<div class="proj-mgr-card-hdr proj-mgr-hdr-add" dir="auto">'
-                '<span>➕ إضافة مشروع جديد وميزانيته (AFE)</span>'
+                '<span>➕ إضافة مشروع جديد واسم المقاول وميزانيته (AFE)</span>'
                 '<span style="font-size:0.78rem; opacity:0.9;">يظهر في قائمة Project / Site</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
             add_name_key = f"agr_proj_add_name_v{pm_ver}"
+            add_contractor_key = f"agr_proj_add_contractor_v{pm_ver}"
             add_afe_key = f"agr_proj_add_afe_v{pm_ver}"
             guard_name_key = add_name_key
             guard_afe_key = add_afe_key
 
-            add_c1, add_c2 = st.columns([1.45, 1.0], gap="small")
+            add_c1, add_c2, add_c3 = st.columns([1.25, 1.15, 0.95], gap="small")
             with add_c1:
                 new_proj_val = st.text_input(
                     "اسم المشروع / الموقع الجديد:",
@@ -6807,6 +7033,12 @@ def _show_projects_manager_dialog() -> None:
                     key=add_name_key,
                 )
             with add_c2:
+                new_contractor_val = st.text_input(
+                    "اسم المقاول:",
+                    placeholder="",
+                    key=add_contractor_key,
+                )
+            with add_c3:
                 new_afe_raw = st.text_input(
                     "AFE (ميزانية المشروع):",
                     placeholder="",
@@ -6815,32 +7047,52 @@ def _show_projects_manager_dialog() -> None:
                     args=(add_afe_key,),
                 )
             _bind_project_name_auto_bidi(add_name_key, new_proj_val)
+            _bind_contractor_letters_bidi(add_contractor_key, new_contractor_val)
             _bind_afe_digits_only_input(add_afe_key)
 
-            is_dirty_now = bool(str(new_proj_val or "").strip()) or bool(_norm_afe_cmp(new_afe_raw))
+            is_dirty_now = (
+                bool(str(new_proj_val or "").strip())
+                or bool(str(new_contractor_val or "").strip())
+                or bool(_norm_afe_cmp(new_afe_raw))
+            )
 
             def _execute_add_save() -> None:
                 cleaned_new = " ".join(str(new_proj_val or "").split()).strip()
+                cleaned_contractor, is_contractor_ok = validate_contractor_name(new_contractor_val)
                 parsed_new_afe = parse_afe_value(new_afe_raw)
 
-                # Mandatory Completeness Validation (Rule_03)
-                if not cleaned_new and parsed_new_afe is None:
+                # Mandatory 3-Field Completeness & Format Validation (Project Name + Contractor + AFE)
+                missing_fields: List[str] = []
+                first_target_key = ""
+                if not cleaned_new:
+                    missing_fields.append("اسم المشروع")
+                    first_target_key = first_target_key or add_name_key
+                if not is_contractor_ok:
+                    missing_fields.append("اسم المقاول")
+                    first_target_key = first_target_key or add_contractor_key
+                if parsed_new_afe is None:
+                    missing_fields.append("AFE (ميزانية المشروع)")
+                    first_target_key = first_target_key or add_afe_key
+
+                if len(missing_fields) > 1:
+                    fields_joined = " و ".join(missing_fields)
                     st.session_state["agr_proj_mgr_error"] = (
-                        "⚠️ يرجى استكمال اسم المشروع وقيمة AFE (ميزانية المشروع) قبل الحفظ."
+                        f"⚠️ يرجى استكمال الحقول الإلزامية التالية بشكل صحيح قبل الحفظ: {fields_joined}."
                     )
                     st.session_state["agr_proj_val_alert"] = {
                         "title": "⚠️ تنبيه — حقول إلزامية ناقصة (Rule_03)",
-                        "main": "لا يمكن الحفظ قبل إدخال اسم المشروع وميزانية المشروع (AFE).",
-                        "sub": "يرجى إدخال اسم المشروع ثم إدخال قيمة رقمية صحيحة وموجبة في حقل AFE (ميزانية المشروع).",
-                        "target_key": add_name_key,
+                        "main": "لا يمكن الحفظ قبل إدخال اسم المشروع، واسم المقاول (حروف فقط)، وقيمة AFE (ميزانية المشروع).",
+                        "sub": f"الحقول المطلوبة أو غير الصالحة حالياً: {fields_joined}.",
+                        "target_key": first_target_key,
                     }
                     st.rerun()
+
                 if not cleaned_new:
                     st.session_state["agr_proj_mgr_error"] = "⚠️ يرجى إدخال اسم المشروع قبل الحفظ."
                     st.session_state["agr_proj_val_alert"] = {
                         "title": "⚠️ تنبيه — اسم المشروع مطلوب (Rule_03)",
-                        "main": "يرجى إدخال اسم المشروع / الموقع قبل الحفظ.",
-                        "sub": "تم الإبقاء على قيمة AFE المدخلة — اضغط حسناً للعودة مباشرة إلى حقل اسم المشروع.",
+                        "main": "يرجى إدخال اسم المشروع / الموقع قبل الحفظ (الحقول الإلزامية: اسم المشروع، اسم المقاول، و AFE).",
+                        "sub": "تم الإبقاء على باقي القيم المدخلة — اضغط حسناً للعودة مباشرة إلى حقل اسم المشروع.",
                         "target_key": add_name_key,
                     }
                     st.rerun()
@@ -6849,6 +7101,22 @@ def _show_projects_manager_dialog() -> None:
                 if is_dup:
                     st.session_state["agr_proj_dup_alert_name"] = cleaned_new
                     st.session_state["agr_proj_dup_alert_key"] = add_name_key
+                    st.rerun()
+
+                if not is_contractor_ok:
+                    _c_empty = not str(new_contractor_val or "").strip()
+                    _c_reason = (
+                        "حقل اسم المقاول فارغ — يرجى إدخال اسم المقاول (حروف فقط) قبل الحفظ."
+                        if _c_empty
+                        else "اسم المقاول غير صالح — يرجى إدخال حروف فقط (عربية أو إنجليزية) بدون أرقام أو رموز."
+                    )
+                    st.session_state["agr_proj_mgr_error"] = f"⚠️ {_c_reason}"
+                    st.session_state["agr_proj_val_alert"] = {
+                        "title": "⚠️ تنبيه — حقل اسم المقاول مطلوب (Rule_03)",
+                        "main": _c_reason,
+                        "sub": "الحقول الإلزامية للحفظ هي: اسم المشروع، اسم المقاول، و AFE — اضغط حسناً للعودة إلى حقل اسم المقاول.",
+                        "target_key": add_contractor_key,
+                    }
                     st.rerun()
 
                 if parsed_new_afe is None:
@@ -6862,16 +7130,20 @@ def _show_projects_manager_dialog() -> None:
                     st.session_state["agr_proj_val_alert"] = {
                         "title": "⚠️ تنبيه — حقل AFE (ميزانية المشروع) مطلوب (Rule_03)",
                         "main": _afe_reason,
-                        "sub": "تم الإبقاء على اسم المشروع المدخل — اضغط حسناً للعودة مباشرة إلى حقل AFE (ميزانية المشروع).",
+                        "sub": "الحقول الإلزامية للحفظ هي: اسم المشروع، اسم المقاول، و AFE — اضغط حسناً للعودة إلى حقل AFE.",
                         "target_key": add_afe_key,
                     }
                     st.rerun()
 
-                ok, msg, _saved = add_project_name(cleaned_new, afe=parsed_new_afe)
+                ok, msg, _saved = add_project_name(
+                    cleaned_new,
+                    afe=parsed_new_afe,
+                    contractor=cleaned_contractor,
+                )
                 if ok:
                     afe_fmt = format_afe_value(parsed_new_afe)
                     show_success_banner(
-                        f"تمت إضافة المشروع '{cleaned_new}' (AFE: {afe_fmt}) بنجاح",
+                        f"تمت إضافة المشروع '{cleaned_new}' (المقاول: {cleaned_contractor} | AFE: {afe_fmt}) بنجاح",
                         scope="panel",
                     )
                     st.session_state["proj_mgmt_version"] = pm_ver + 1
@@ -6888,14 +7160,14 @@ def _show_projects_manager_dialog() -> None:
                 _execute_add_save()
 
     # ═════════════════════════════════════════════════════════════════════════
-    # MODE 2: Edit Existing Project Name & AFE (Completely Separate from Delete)
+    # MODE 2: Edit Existing Project Name, Contractor & AFE (Completely Separate from Delete)
     # ═════════════════════════════════════════════════════════════════════════
     elif active_tab == "edit":
         with st.container(border=True):
             st.markdown(
                 '<div class="proj-mgr-card-hdr proj-mgr-hdr-edit" dir="auto">'
-                '<span>✏️ تعديل اسم المشروع وميزانيته (AFE)</span>'
-                '<span style="font-size:0.78rem; opacity:0.9;">Edit Project & AFE</span>'
+                '<span>✏️ تعديل اسم المشروع واسم المقاول وميزانيته (AFE)</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Edit Project, Contractor & AFE</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
@@ -6919,16 +7191,19 @@ def _show_projects_manager_dialog() -> None:
                 )
                 if sel_proj == _PROJ_MGR_NONE_OPTION:
                     st.markdown(
-                        '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ اختر اسم مشروع من القائمة أعلاه لتعديل اسمه وميزانيته (AFE).</div>',
+                        '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ اختر اسم مشروع من القائمة أعلاه لتعديل اسمه واسم المقاول وميزانيته (AFE).</div>',
                         unsafe_allow_html=True,
                     )
                 else:
                     linked_cnt = proj_wo_counts.get(sel_proj.strip().lower(), 0)
                     cur_proj_afe = get_project_afe(sel_proj)
+                    cur_proj_contractor = get_project_contractor(sel_proj)
                     cur_afe_caption = format_afe_value(cur_proj_afe, unset_text="غير محدد")
+                    cur_contractor_caption = cur_proj_contractor if cur_proj_contractor else "غير محدد"
                     st.markdown(
                         f'<div class="proj-mgr-rtl-caption" dir="rtl">'
                         f'📌 مرتبط حالياً بـ <strong>{linked_cnt}</strong> أمر عمل محفوظ'
+                        f' &nbsp;|&nbsp; 🏢 المقاول الحالي: <strong dir="auto">{html.escape(cur_contractor_caption)}</strong>'
                         f' &nbsp;|&nbsp; 💰 AFE الحالي: <strong dir="ltr">{html.escape(cur_afe_caption)}</strong>'
                         f'</div>',
                         unsafe_allow_html=True,
@@ -6936,10 +7211,13 @@ def _show_projects_manager_dialog() -> None:
 
                     _sel_hash = hashlib.md5(sel_proj.encode("utf-8")).hexdigest()[:8]
                     edit_name_key = f"agr_proj_edit_name_{_sel_hash}_v{pm_ver}"
+                    edit_contractor_key = f"agr_proj_edit_contractor_{_sel_hash}_v{pm_ver}"
                     edit_afe_key = f"agr_proj_edit_afe_{_sel_hash}_v{pm_ver}"
                     orig_edit_afe_str = format_afe_value(cur_proj_afe) if cur_proj_afe is not None else ""
                     if edit_name_key not in st.session_state:
                         st.session_state[edit_name_key] = sel_proj
+                    if edit_contractor_key not in st.session_state:
+                        st.session_state[edit_contractor_key] = cur_proj_contractor
                     if edit_afe_key not in st.session_state:
                         st.session_state[edit_afe_key] = orig_edit_afe_str
 
@@ -6948,7 +7226,7 @@ def _show_projects_manager_dialog() -> None:
                     guard_orig_name = sel_proj
                     guard_orig_afe = orig_edit_afe_str
 
-                    edit_c1, edit_c2 = st.columns([1.45, 1.0], gap="small")
+                    edit_c1, edit_c2, edit_c3 = st.columns([1.25, 1.15, 0.95], gap="small")
                     with edit_c1:
                         renamed_val = st.text_input(
                             "اسم المشروع:",
@@ -6956,6 +7234,12 @@ def _show_projects_manager_dialog() -> None:
                             key=edit_name_key,
                         )
                     with edit_c2:
+                        edit_contractor_val = st.text_input(
+                            "اسم المقاول:",
+                            placeholder="",
+                            key=edit_contractor_key,
+                        )
+                    with edit_c3:
                         edit_afe_raw = st.text_input(
                             "AFE (ميزانية المشروع):",
                             placeholder="",
@@ -6964,10 +7248,12 @@ def _show_projects_manager_dialog() -> None:
                             args=(edit_afe_key,),
                         )
                     _bind_project_name_auto_bidi(edit_name_key, renamed_val)
+                    _bind_contractor_letters_bidi(edit_contractor_key, edit_contractor_val)
                     _bind_afe_digits_only_input(edit_afe_key)
 
                     is_dirty_now = (
                         str(renamed_val or "") != str(sel_proj)
+                        or str(edit_contractor_val or "") != str(cur_proj_contractor)
                         or _norm_afe_cmp(edit_afe_raw) != _norm_afe_cmp(orig_edit_afe_str)
                     )
 
@@ -6982,26 +7268,41 @@ def _show_projects_manager_dialog() -> None:
 
                     def _execute_edit_save() -> None:
                         cleaned_ren = " ".join(str(renamed_val or "").split()).strip()
+                        cleaned_edit_contractor, is_edit_contractor_ok = validate_contractor_name(edit_contractor_val)
                         parsed_edit_afe = parse_afe_value(edit_afe_raw)
 
-                        # Mandatory Completeness Validation (Rule_03)
-                        if not cleaned_ren and parsed_edit_afe is None:
+                        # Mandatory 3-Field Completeness & Format Validation (Project Name + Contractor + AFE)
+                        missing_fields: List[str] = []
+                        first_target_key = ""
+                        if not cleaned_ren:
+                            missing_fields.append("اسم المشروع")
+                            first_target_key = first_target_key or edit_name_key
+                        if not is_edit_contractor_ok:
+                            missing_fields.append("اسم المقاول")
+                            first_target_key = first_target_key or edit_contractor_key
+                        if parsed_edit_afe is None:
+                            missing_fields.append("AFE (ميزانية المشروع)")
+                            first_target_key = first_target_key or edit_afe_key
+
+                        if len(missing_fields) > 1:
+                            fields_joined = " و ".join(missing_fields)
                             st.session_state["agr_proj_mgr_error"] = (
-                                "⚠️ يرجى استكمال اسم المشروع وقيمة AFE (ميزانية المشروع) قبل الحفظ."
+                                f"⚠️ يرجى استكمال الحقول الإلزامية التالية بشكل صحيح قبل الحفظ: {fields_joined}."
                             )
                             st.session_state["agr_proj_val_alert"] = {
                                 "title": "⚠️ تنبيه — حقول إلزامية ناقصة (Rule_03)",
-                                "main": "لا يمكن حفظ التعديلات قبل إدخال اسم المشروع وميزانية المشروع (AFE).",
-                                "sub": "يرجى إدخال اسم المشروع وقيمة رقمية صحيحة وموجبة لحقل AFE (ميزانية المشروع).",
-                                "target_key": edit_name_key,
+                                "main": "لا يمكن حفظ التعديلات قبل إدخال اسم المشروع، واسم المقاول (حروف فقط)، وقيمة AFE (ميزانية المشروع).",
+                                "sub": f"الحقول المطلوبة أو غير الصالحة حالياً: {fields_joined}.",
+                                "target_key": first_target_key,
                             }
                             st.rerun()
+
                         if not cleaned_ren:
                             st.session_state["agr_proj_mgr_error"] = "⚠️ يرجى إدخال اسم المشروع قبل الحفظ."
                             st.session_state["agr_proj_val_alert"] = {
                                 "title": "⚠️ تنبيه — اسم المشروع مطلوب (Rule_03)",
-                                "main": "يرجى إدخال اسم المشروع قبل حفظ التعديلات.",
-                                "sub": "تم الإبقاء على قيمة AFE المدخلة — اضغط حسناً للعودة مباشرة إلى حقل اسم المشروع.",
+                                "main": "يرجى إدخال اسم المشروع قبل حفظ التعديلات (الحقول الإلزامية: اسم المشروع، اسم المقاول، و AFE).",
+                                "sub": "تم الإبقاء على باقي القيم المدخلة — اضغط حسناً للعودة مباشرة إلى حقل اسم المشروع.",
                                 "target_key": edit_name_key,
                             }
                             st.rerun()
@@ -7015,6 +7316,22 @@ def _show_projects_manager_dialog() -> None:
                             st.session_state["agr_proj_dup_alert_key"] = edit_name_key
                             st.rerun()
 
+                        if not is_edit_contractor_ok:
+                            _c_empty = not str(edit_contractor_val or "").strip()
+                            _c_reason = (
+                                "حقل اسم المقاول فارغ — يرجى إدخال اسم المقاول (حروف فقط) قبل حفظ التعديلات."
+                                if _c_empty
+                                else "اسم المقاول غير صالح — يرجى إدخال حروف فقط (عربية أو إنجليزية) بدون أرقام أو رموز."
+                            )
+                            st.session_state["agr_proj_mgr_error"] = f"⚠️ {_c_reason}"
+                            st.session_state["agr_proj_val_alert"] = {
+                                "title": "⚠️ تنبيه — حقل اسم المقاول مطلوب (Rule_03)",
+                                "main": _c_reason,
+                                "sub": "الحقول الإلزامية للحفظ هي: اسم المشروع، اسم المقاول، و AFE — اضغط حسناً للعودة إلى حقل اسم المقاول.",
+                                "target_key": edit_contractor_key,
+                            }
+                            st.rerun()
+
                         if parsed_edit_afe is None:
                             _afe_empty = not str(edit_afe_raw or "").strip()
                             _afe_reason = (
@@ -7026,7 +7343,7 @@ def _show_projects_manager_dialog() -> None:
                             st.session_state["agr_proj_val_alert"] = {
                                 "title": "⚠️ تنبيه — حقل AFE (ميزانية المشروع) مطلوب (Rule_03)",
                                 "main": _afe_reason,
-                                "sub": "تم الإبقاء على اسم المشروع المدخل — اضغط حسناً للعودة مباشرة إلى حقل AFE (ميزانية المشروع).",
+                                "sub": "الحقول الإلزامية للحفظ هي: اسم المشروع، اسم المقاول، و AFE — اضغط حسناً للعودة إلى حقل AFE.",
                                 "target_key": edit_afe_key,
                             }
                             st.rerun()
@@ -7036,13 +7353,13 @@ def _show_projects_manager_dialog() -> None:
                             cleaned_ren,
                             parsed_edit_afe,
                             update_existing_wos=True,
+                            contractor=cleaned_edit_contractor,
                         )
                         if ok:
                             new_clean = cleaned_ren
                             afe_fmt = format_afe_value(parsed_edit_afe)
-                            st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
                             show_success_banner(
-                                f"تم حفظ تعديلات المشروع '{new_clean}' (AFE: {afe_fmt}) بنجاح",
+                                f"تم حفظ تعديلات المشروع '{new_clean}' (المقاول: {cleaned_edit_contractor} | AFE: {afe_fmt}) بنجاح",
                                 scope="panel",
                             )
                             st.session_state["proj_mgmt_version"] = pm_ver + 1
@@ -7153,7 +7470,6 @@ def _show_projects_manager_dialog() -> None:
                                         if st.button("تأكيد الحذف", key="proj_del_confirm_btn", **_BTN_STRETCH_KWARGS):
                                             ok, msg = delete_project_name(sel_del_proj)
                                             if ok:
-                                                st.session_state["agr_proj_mgr_notice"] = f"🗑️ {msg}"
                                                 show_success_banner(f"تم حذف اسم المشروع '{sel_del_proj}' من القائمة بنجاح", scope="panel")
                                                 st.session_state["proj_mgmt_version"] = pm_ver + 1
                                                 if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_del_proj.strip().lower():
@@ -7231,15 +7547,24 @@ def _show_projects_manager_dialog() -> None:
 
     # ── Bottom Summary of Current Names in Project / Site Dropdown ──
     if projects_list:
-        pills_html = "".join(
-            f'<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:999px; '
-            f'background:rgba(30,58,138,0.28); border:1px solid rgba(96,165,250,0.45); color:#e2e8f0; '
-            f'font-size:0.78rem; font-weight:700;">🏗️ {html.escape(p)} '
-            f'<span style="color:#93c5fd;">({proj_wo_counts.get(p.strip().lower(), 0)} W.O)</span> '
-            f'<span style="color:#fde68a; font-variant-numeric:tabular-nums;" dir="auto">'
-            f'• AFE: {html.escape(format_afe_value(get_project_afe(p)))}</span></span>'
-            for p in projects_list
-        )
+        def _proj_pill_html(p_name: str) -> str:
+            c_txt = get_project_contractor(p_name)
+            c_span = (
+                f' <span style="color:#a7f3d0;" dir="auto">• 🏢 {html.escape(c_txt)}</span>'
+                if c_txt
+                else ""
+            )
+            return (
+                f'<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:999px; '
+                f'background:rgba(30,58,138,0.28); border:1px solid rgba(96,165,250,0.45); color:#e2e8f0; '
+                f'font-size:0.78rem; font-weight:700;">🏗️ {html.escape(p_name)} '
+                f'<span style="color:#93c5fd;">({proj_wo_counts.get(p_name.strip().lower(), 0)} W.O)</span>'
+                f'{c_span} '
+                f'<span style="color:#fde68a; font-variant-numeric:tabular-nums;" dir="auto">'
+                f'• AFE: {html.escape(format_afe_value(get_project_afe(p_name)))}</span></span>'
+            )
+
+        pills_html = "".join(_proj_pill_html(p) for p in projects_list)
         st.markdown(
             f"""<div dir="rtl" style="margin-top:2px; padding-top:6px; text-align:right;
                 border-top:1px solid rgba(148,163,184,0.28); height:auto;">
@@ -7932,6 +8257,7 @@ def render_agreement_wo_section() -> None:
             st.session_state["agr_wo_success_msg"] = (
                 f"✏️ Loaded saved Work Order '{_rec['wo_number']}' into Work Order Generation Form for editing."
             )
+            show_success_banner(f"تم تحميل أمر الشغل '{_rec['wo_number']}' بنجاح", scope="screen")
 
     if st.session_state.pop("_agr_pending_wo_cancel_edit", False):
         # Discard pending edit changes without overwriting the saved record and return to Work Orders Manager
@@ -8253,6 +8579,7 @@ def render_agreement_wo_section() -> None:
                     sheet_name=used_sheet,
                     rows_count=len(df_synced),
                 )
+                show_success_banner(f"تم رفع ومزامنة ملف الإكسيل ({up_name}) بنجاح", scope="screen")
                 st.session_state["agr_df"] = df_synced
                 st.session_state["agr_sheet_name"] = used_sheet
                 st.session_state["agr_sync_status"] = f"{status_msg} [Uploaded: {up_name}]"
@@ -9480,7 +9807,7 @@ def render_agreement_wo_section() -> None:
             background: #18181b !important;
             border-color: #ffffff !important;
         }
-        /* Sleek Manager Edit Mode Banner Panel + Left-Side 'إنهاء التعديل' Button */
+        /* Sleek Manager Edit Mode Banner Panel + Action-Row 'إنهاء التعديل' Button */
         .st-key-mgr_edit_mode_banner_panel {
             background: linear-gradient(135deg, rgba(120, 53, 15, 0.45) 0%, rgba(30, 41, 59, 0.92) 60%, rgba(15, 23, 42, 0.96) 100%) !important;
             border: 2px solid rgba(251, 191, 36, 0.78) !important;
@@ -9492,18 +9819,21 @@ def render_agreement_wo_section() -> None:
         div[class*="st-key-mgr_exit_edit_hdr_btn_"] button {
             background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
             color: #ffffff !important;
-            border: 1.5px solid #fca5a5 !important;
+            border: 2px solid #fca5a5 !important;
             font-weight: 900 !important;
-            font-size: 0.92rem !important;
-            border-radius: 10px !important;
-            min-height: 44px !important;
-            box-shadow: 0 5px 16px rgba(220, 38, 38, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
+            border-radius: 9px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
             transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
         }
         div[class*="st-key-mgr_exit_edit_hdr_btn_"] button:hover {
             filter: brightness(1.10) !important;
             transform: translateY(-1px) !important;
-            box-shadow: 0 7px 20px rgba(220, 38, 38, 0.58) !important;
+            box-shadow: 0 6px 18px rgba(220, 38, 38, 0.58) !important;
+        }
+        div[class*="st-key-mgr_exit_edit_hdr_btn_"] button p,
+        div[class*="st-key-mgr_exit_edit_hdr_btn_"] button span {
+            color: #ffffff !important;
+            font-weight: 900 !important;
         }
         /* Editable Metadata & Work Description Frame Matching 'Required Quantity' Amber/Gold Style */
         .st-key-mgr_edit_fields_frame {
@@ -9975,20 +10305,25 @@ def render_agreement_wo_section() -> None:
             font-weight: 800 !important;
         }
         div[class*="st-key-agr_wo_mgr_close_"] button {
-            border: 2px solid #94A3B8 !important;
+            background: rgba(153, 27, 27, 0.24) !important;
+            color: #FCA5A5 !important;
+            border: 2px solid #991B1B !important;
             border-radius: 9px !important;
-            font-weight: 800 !important;
-            box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.20) !important;
-            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease !important;
+            font-weight: 700 !important;
+            box-shadow: 0 0 0 2px rgba(153, 27, 27, 0.20) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
         }
-        div[class*="st-key-agr_wo_mgr_close_"] button:hover {
-            border-color: #E2E8F0 !important;
-            box-shadow: 0 0 0 3px rgba(226, 232, 240, 0.34) !important;
+        div[class*="st-key-agr_wo_mgr_close_"] button:hover:not(:disabled) {
+            background: #991B1B !important;
+            border-color: #EF4444 !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.36) !important;
             transform: translateY(-1px) !important;
         }
         div[class*="st-key-agr_wo_mgr_close_"] button p,
         div[class*="st-key-agr_wo_mgr_close_"] button span {
-            font-weight: 800 !important;
+            color: inherit !important;
+            font-weight: 700 !important;
         }
         div[class*="st-key-agr_wo_mgr_preview_"] button {
             border: 2px solid #0284C7 !important;
@@ -10041,7 +10376,7 @@ def render_agreement_wo_section() -> None:
             box-shadow: 0 0 0 2px rgba(153, 27, 27, 0.20) !important;
             transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
         }
-        div[class*="st-key-agr_wo_mgr_del_"] button:hover {
+        div[class*="st-key-agr_wo_mgr_del_"] button:hover:not(:disabled) {
             background: #991B1B !important;
             border-color: #EF4444 !important;
             color: #FFFFFF !important;
@@ -10052,6 +10387,30 @@ def render_agreement_wo_section() -> None:
         div[class*="st-key-agr_wo_mgr_del_"] button span {
             color: inherit !important;
             font-weight: 700 !important;
+        }
+        /* Unified Disabled Gray State for Work Orders Manager Action Buttons (Edit, Download Excel, Download PDF, Close, Delete) */
+        div[class*="st-key-agr_wo_mgr_edit_"] button:disabled,
+        div[class*="st-key-agr_wo_mgr_dl_"] button:disabled,
+        div[class*="st-key-agr_wo_mgr_close_"] button:disabled,
+        div[class*="st-key-agr_wo_mgr_del_"] button:disabled {
+            background: #334155 !important;
+            background-color: #334155 !important;
+            color: #94A3B8 !important;
+            border: 2px solid #64748B !important;
+            opacity: 0.42 !important;
+            box-shadow: none !important;
+            transform: none !important;
+            cursor: not-allowed !important;
+        }
+        div[class*="st-key-agr_wo_mgr_edit_"] button:disabled p,
+        div[class*="st-key-agr_wo_mgr_edit_"] button:disabled span,
+        div[class*="st-key-agr_wo_mgr_dl_"] button:disabled p,
+        div[class*="st-key-agr_wo_mgr_dl_"] button:disabled span,
+        div[class*="st-key-agr_wo_mgr_close_"] button:disabled p,
+        div[class*="st-key-agr_wo_mgr_close_"] button:disabled span,
+        div[class*="st-key-agr_wo_mgr_del_"] button:disabled p,
+        div[class*="st-key-agr_wo_mgr_del_"] button:disabled span {
+            color: #94A3B8 !important;
         }
         .st-key-agr_wo_backup_restore_card .bk-upload-summary {
             display: flex;
@@ -10935,7 +11294,7 @@ def render_agreement_wo_section() -> None:
                     )
                     with proj_sel_col:
                         project_site_sel = st.selectbox(
-                            "🏗️ Project / Site:",
+                            "🏗️ Project Name:",
                             options=proj_options,
                             key="agr_wo_project_site_input",
                         )
@@ -10972,12 +11331,38 @@ def render_agreement_wo_section() -> None:
                             unsafe_allow_html=True,
                         )
 
+                _sel_proj_contractor = get_project_contractor(project_site) if project_site else ""
+                st.session_state["agr_wo_contractor_input"] = _sel_proj_contractor
+                _wo_c_dir = _detect_text_dir(_sel_proj_contractor) if _sel_proj_contractor else "ltr"
+                _wo_c_align = "right" if _wo_c_dir == "rtl" else "left"
+                st.markdown(
+                    f"""<style>
+                    .st-key-agr_wo_contractor_input input:disabled {{
+                        direction: {_wo_c_dir} !important;
+                        text-align: {_wo_c_align} !important;
+                        unicode-bidi: isolate !important;
+                        color: #f8fafc !important;
+                        -webkit-text-fill-color: #f8fafc !important;
+                        font-weight: 700 !important;
+                        opacity: 0.92 !important;
+                        cursor: not-allowed !important;
+                    }}
+                    .st-key-agr_wo_contractor_input [data-baseweb="base-input"] {{
+                        background: rgba(15, 23, 42, 0.72) !important;
+                        border: 1.5px solid rgba(148, 163, 184, 0.45) !important;
+                        cursor: not-allowed !important;
+                    }}
+                    </style>""",
+                    unsafe_allow_html=True,
+                )
+
                 f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
                 with f_r2_c1:
                     contractor_name = st.text_input(
-                        "🏢 Contractor / Company Name:",
-                        placeholder="Enter contractor or company name...",
+                        "🏢 Contractor:",
+                        placeholder="Auto-filled from selected Project Name...",
                         key="agr_wo_contractor_input",
+                        disabled=True,
                     )
                 with f_r2_c2:
                     exec_duration = st.text_input(
@@ -11115,9 +11500,9 @@ def render_agreement_wo_section() -> None:
         if not issue_date_clean:
             missing_fields.append("Issue Date (تاريخ الإصدار)")
         if not project_site_clean:
-            missing_fields.append("Project / Site (المشروع / الموقع)")
+            missing_fields.append("Project Name (اسم المشروع)")
         if not contractor_clean:
-            missing_fields.append("Contractor / Company Name (اسم المقاول / الشركة)")
+            missing_fields.append("Contractor (اسم المقاول)")
         if not work_desc_clean:
             missing_fields.append("Work Description / Scope of Work (وصف الأعمال / نطاق العمل)")
         if not selected_agr_pairs and not selected_cp_list:
@@ -11407,20 +11792,6 @@ def render_agreement_wo_section() -> None:
                             </div>""",
                             unsafe_allow_html=True,
                         )
-
-                        if str(sel_rec.get("work_description") or "").strip():
-                            _sel_wd_raw = str(sel_rec.get("work_description", ""))
-                            _sel_wd_dir = _detect_text_dir(_sel_wd_raw)
-                            _sel_wd_align = "right" if _sel_wd_dir == "rtl" else "left"
-                            st.markdown(
-                                f"""<div style="padding:8px 12px; margin:4px 0 10px 0;
-                                    border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);
-                                    color:#e2e8f0; font-size:0.9rem;">
-                                    <div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📝 Work Description / Scope of Work:</strong></div>
-                                    <div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>
-                                </div>""",
-                                unsafe_allow_html=True,
-                            )
                     else:
                         mgr_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0)))
                         mgr_ed_draft: Dict[str, Any] = st.session_state.get("manager_edit_draft") or {}
@@ -11469,27 +11840,16 @@ def render_agreement_wo_section() -> None:
                                 st.session_state["play_mgr_qty_confirm_beep"] = True
 
                         with st.container(key="mgr_edit_mode_banner_panel"):
-                            _ed_hdr_left, _ed_hdr_right = st.columns([1.25, 4.25], gap="medium", vertical_alignment="center")
-                            with _ed_hdr_left:
-                                if st.button(
-                                    "✖️ إنهاء التعديل",
-                                    key=f"mgr_exit_edit_hdr_btn_{sel_id}",
-                                    help="الخروج من وضع التعديل وإعادة تفعيل جميع الأزرار",
-                                    width="stretch",
-                                ):
-                                    _exit_manager_qty_edit_mode()
-                                    st.rerun()
-                            with _ed_hdr_right:
-                                st.markdown(
-                                    (
-                                        '<div style="display:flex; align-items:center; padding:2px 6px;" dir="ltr">'
-                                        f'<div style="font-size:1.02rem; font-weight:900; color:#fde68a; letter-spacing:0.01em;">'
-                                        f'✏️ Editing Saved Work Order: <span style="color:#ffffff;">{html.escape(sel_no)}</span>'
-                                        f'</div>'
-                                        '</div>'
-                                    ),
-                                    unsafe_allow_html=True,
-                                )
+                            st.markdown(
+                                (
+                                    '<div style="display:flex; align-items:center; padding:2px 6px;" dir="ltr">'
+                                    f'<div style="font-size:1.02rem; font-weight:900; color:#fde68a; letter-spacing:0.01em;">'
+                                    f'✏️ Editing Saved Work Order: <span style="color:#ffffff;">{html.escape(sel_no)}</span>'
+                                    f'</div>'
+                                    '</div>'
+                                ),
+                                unsafe_allow_html=True,
+                            )
 
                         _m_wo_key = f"mgr_ed_wo_no_{sel_id}_v{mgr_ver}"
                         _m_dt_key = f"mgr_ed_issue_date_{sel_id}_v{mgr_ver}"
@@ -11623,11 +11983,12 @@ def render_agreement_wo_section() -> None:
                                 st.text_input(
                                     "Actual Work Order Value (القيمة الفعلية لأمر الشغل):",
                                     key=_m_actual_key,
-                                    placeholder="e.g. 12,450,000.00 (اتركه فارغاً إذا كان غير محدد)",
+                                    placeholder="اتركه فارغاً إذا كان غير محدد",
                                     on_change=_on_mgr_actual_val_change,
                                     args=(_m_actual_key,),
                                     label_visibility="collapsed",
                                 )
+                                _bind_actual_val_numeric_only_input(_m_actual_key)
                             with av_fmt_col:
                                 _av_preview_txt = (
                                     f"{_cur_draft_actual:,.2f} EGP"
@@ -11645,74 +12006,101 @@ def render_agreement_wo_section() -> None:
                                     unsafe_allow_html=True,
                                 )
 
-                    if not sel_df.empty and not _is_mgr_edit_this_wo:
-                        _sel_rows_html: List[str] = []
-                        for _, _r_it in sel_df.iterrows():
-                            _src_val = clean_cell_str(_r_it.get("Source", "")) or "Agreement"
-                            _ic_val = clean_cell_str(_r_it.get("Item_Code", "")) or "—"
-                            _desc_val = clean_cell_str(_r_it.get("Description", "")) or "—"
-                            _unit_val = clean_cell_str(_r_it.get("Unit", "")) or "—"
-                            _rt_val = clean_cell_str(_r_it.get("Rate_Type", "")) or "—"
-                            _qty_val = clean_float(_r_it.get("W.O Qty", 0.0))
-                            _up_val = clean_float(_r_it.get("Unit_Price", 0.0))
-                            _tp_val = clean_float(_r_it.get("Total_Price", 0.0))
-                            _src_badge = (
-                                '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
-                                'background:rgba(16,185,129,0.22);border:1px solid #34d399;color:#6ee7b7;'
-                                'font-size:0.75rem;font-weight:800;">Cost Plus</span>'
-                                if _src_val.lower() == "cost plus"
-                                else '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
-                                'background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#bae6fd;'
-                                'font-size:0.75rem;font-weight:800;">Agreement</span>'
+                    if not _is_mgr_edit_this_wo:
+                        _view_blocks_html: List[str] = []
+                        if str(sel_rec.get("work_description") or "").strip():
+                            _sel_wd_raw = str(sel_rec.get("work_description", ""))
+                            _sel_wd_dir = _detect_text_dir(_sel_wd_raw)
+                            _sel_wd_align = "right" if _sel_wd_dir == "rtl" else "left"
+                            _view_blocks_html.append(
+                                f'<div style="padding:8px 12px; margin:0 0 6px 0;'
+                                f' border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);'
+                                f' color:#e2e8f0; font-size:0.9rem;">'
+                                f'<div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📝 Work Description / Scope of Work:</strong></div>'
+                                f'<div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>'
+                                f'</div>'
                             )
-                            _sel_rows_html.append(
-                                "<tr>"
-                                f'<td class="sel-compact">{_src_badge}</td>'
-                                f'<td class="sel-compact" dir="auto">{html.escape(_ic_val)}</td>'
-                                f'<td class="sel-desc" dir="auto">{html.escape(_desc_val).replace(chr(10), "<br/>")}</td>'
-                                f'<td class="sel-compact" dir="auto">{html.escape(_unit_val)}</td>'
-                                f'<td class="sel-compact" dir="auto">{html.escape(_rt_val)}</td>'
-                                f'<td class="sel-num">{format_num(_qty_val)}</td>'
-                                f'<td class="sel-num">{format_num(_up_val)}</td>'
-                                f'<td class="sel-num">{format_num(_tp_val)}</td>'
-                                "</tr>"
+                        if not sel_df.empty:
+                            _sel_rows_html: List[str] = []
+                            for _, _r_it in sel_df.iterrows():
+                                _src_val = clean_cell_str(_r_it.get("Source", "")) or "Agreement"
+                                _ic_val = clean_cell_str(_r_it.get("Item_Code", "")) or "—"
+                                _desc_val = clean_cell_str(_r_it.get("Description", "")) or "—"
+                                _unit_val = clean_cell_str(_r_it.get("Unit", "")) or "—"
+                                _rt_val = clean_cell_str(_r_it.get("Rate_Type", "")) or "—"
+                                _qty_val = clean_float(_r_it.get("W.O Qty", 0.0))
+                                _up_val = clean_float(_r_it.get("Unit_Price", 0.0))
+                                _tp_val = clean_float(_r_it.get("Total_Price", 0.0))
+                                _src_badge = (
+                                    '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
+                                    'background:rgba(16,185,129,0.22);border:1px solid #34d399;color:#6ee7b7;'
+                                    'font-size:0.75rem;font-weight:800;">Cost Plus</span>'
+                                    if _src_val.lower() == "cost plus"
+                                    else '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
+                                    'background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#bae6fd;'
+                                    'font-size:0.75rem;font-weight:800;">Agreement</span>'
+                                )
+                                _sel_rows_html.append(
+                                    "<tr>"
+                                    f'<td class="sel-compact">{_src_badge}</td>'
+                                    f'<td class="sel-compact" dir="auto">{html.escape(_ic_val)}</td>'
+                                    f'<td class="sel-desc" dir="auto">{html.escape(_desc_val).replace(chr(10), "<br/>")}</td>'
+                                    f'<td class="sel-compact" dir="auto">{html.escape(_unit_val)}</td>'
+                                    f'<td class="sel-compact" dir="auto">{html.escape(_rt_val)}</td>'
+                                    f'<td class="sel-num">{format_num(_qty_val)}</td>'
+                                    f'<td class="sel-num">{format_num(_up_val)}</td>'
+                                    f'<td class="sel-num">{format_num(_tp_val)}</td>'
+                                    "</tr>"
+                                )
+                            _view_blocks_html.append(
+                                '<div class="wo-sel-items-table-wrap" style="margin-top:0;">'
+                                '<table class="wo-sel-items-table">'
+                                '<thead><tr>'
+                                '<th>Source</th>'
+                                '<th>Item Code</th>'
+                                '<th>Description</th>'
+                                '<th>Unit</th>'
+                                '<th>Rate Type</th>'
+                                '<th>Required Quantity</th>'
+                                '<th>Unit Price</th>'
+                                '<th>Total Price</th>'
+                                '</tr></thead>'
+                                f'<tbody>{"".join(_sel_rows_html)}</tbody>'
+                                '</table></div>'
                             )
-                        _sel_tbl_html = (
-                            '<div class="wo-sel-items-table-wrap">'
-                            '<table class="wo-sel-items-table">'
-                            '<thead><tr>'
-                            '<th>Source</th>'
-                            '<th>Item Code</th>'
-                            '<th>Description</th>'
-                            '<th>Unit</th>'
-                            '<th>Rate Type</th>'
-                            '<th>Required Quantity</th>'
-                            '<th>Unit Price</th>'
-                            '<th>Total Price</th>'
-                            '</tr></thead>'
-                            f'<tbody>{"".join(_sel_rows_html)}</tbody>'
-                            '</table></div>'
-                        )
-                        st.markdown(_sel_tbl_html, unsafe_allow_html=True)
+                        if _view_blocks_html:
+                            with st.container(key=f"mgr_view_desc_and_items_{sel_id}"):
+                                st.markdown("".join(_view_blocks_html), unsafe_allow_html=True)
                     elif _is_mgr_edit_this_wo:
-                        mgr_snap: List[Dict[str, Any]] = st.session_state.get("manager_qty_snapshot") or []
-                        mgr_draft: List[Dict[str, Any]] = st.session_state.get("manager_qty_draft") or mgr_snap
-                        mgr_ver = int(st.session_state.get("manager_qty_editor_ver", 0))
-                        mgr_edit_html = _build_manager_edit_items_table_html(
-                            wo_no=sel_no,
-                            snap_items=mgr_snap,
-                            draft_items=mgr_draft,
-                            editor_ver=mgr_ver,
-                        )
-                        mgr_est_h = min(640, 230 + max(1, len(mgr_snap)) * 46)
-                        render_html_iframe(mgr_edit_html, height=mgr_est_h, scrolling=False)
+                        with st.container(key=f"mgr_edit_items_iframe_box_{sel_id}"):
+                            mgr_snap: List[Dict[str, Any]] = st.session_state.get("manager_qty_snapshot") or []
+                            mgr_draft: List[Dict[str, Any]] = st.session_state.get("manager_qty_draft") or mgr_snap
+                            mgr_ver = int(st.session_state.get("manager_qty_editor_ver", 0))
+                            mgr_edit_html = _build_manager_edit_items_table_html(
+                                wo_no=sel_no,
+                                snap_items=mgr_snap,
+                                draft_items=mgr_draft,
+                                editor_ver=mgr_ver,
+                            )
+                            mgr_est_h = min(640, 230 + max(1, len(mgr_snap)) * 46)
+                            render_html_iframe(mgr_edit_html, height=mgr_est_h, scrolling=False)
 
                     # Action Buttons (placed below Selected Work Order Details)
                     sel_xlsx = export_wo_to_excel(sel_rec, sel_df)
                     sel_pdf = export_wo_to_pdf(sel_rec, sel_df)
                     sel_safe_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", sel_no)
 
-                    act_c1, act_c2, act_c2b, act_c3, act_c4 = st.columns([0.95, 1.30, 1.25, 0.90, 0.95])
+                    if _is_mgr_edit_this_wo:
+                        act_c1, act_c_exit, act_c2, act_c2b, act_c3, act_c4 = st.columns(
+                            [0.80, 1.05, 1.25, 1.15, 1.35, 0.85],
+                            vertical_alignment="center",
+                        )
+                    else:
+                        act_c1, act_c2, act_c2b, act_c3, act_c4 = st.columns(
+                            [0.85, 1.25, 1.20, 1.35, 0.90],
+                            vertical_alignment="center",
+                        )
+                        act_c_exit = None
                     with act_c1:
                         if st.button(
                             "✏️ Edit",
@@ -11725,7 +12113,19 @@ def render_agreement_wo_section() -> None:
                             _enter_manager_qty_edit_mode(sel_rec)
                             st.session_state["agr_wo_mgr_pending_del_rec"] = None
                             st.session_state["agr_wo_mgr_preview_rec"] = None
+                            st.session_state["_agr_scroll_target"] = "wo_mgr"
                             st.rerun()
+                    if act_c_exit is not None:
+                        with act_c_exit:
+                            if st.button(
+                                "✖️ End Edit",
+                                key=f"mgr_exit_edit_hdr_btn_{sel_id}",
+                                help="Exit edit mode and re-enable all buttons",
+                                **_BTN_STRETCH_KWARGS,
+                            ):
+                                _exit_manager_qty_edit_mode()
+                                st.session_state["_agr_scroll_target"] = "wo_mgr"
+                                st.rerun()
                     with act_c2:
                         if st.download_button(
                             label="📥 Download Excel",
@@ -11750,10 +12150,10 @@ def render_agreement_wo_section() -> None:
                             show_success_banner(f"تم تصدير ملف الـ PDF ({sel_safe_fn}.pdf) بنجاح", scope="screen")
                     with act_c3:
                         if st.button(
-                            "✖️ إغلاق",
+                            "✖️ Close Work Order",
                             key=f"agr_wo_mgr_close_{sel_id}",
                             disabled=_is_mgr_edit_this_wo,
-                            help="إغلاق المعاينة وإعادة القائمة إلى لم يتم اختيار Work Order",
+                            help="Close preview and reset selection in Work Orders Manager",
                             **_BTN_STRETCH_KWARGS,
                         ):
                             st.session_state["agr_wo_mgr_preview_rec"] = None
@@ -11761,6 +12161,7 @@ def render_agreement_wo_section() -> None:
                             st.session_state["opened_wo_key"] = None
                             _exit_manager_qty_edit_mode()
                             st.session_state["_agr_reset_wo_mgr_select"] = True
+                            st.session_state["_agr_scroll_target"] = "wo_mgr"
                             st.rerun()
                     with act_c4:
                         if st.button(
@@ -11802,10 +12203,10 @@ def render_agreement_wo_section() -> None:
                     ):
                         st.session_state["agr_detailed_cost_proj_filter"] = _PROJECT_FILTER_ALL
 
-                    dc_flt_col, dc_sum_col = st.columns([1.3, 2.7], gap="small", vertical_alignment="bottom")
+                    dc_flt_col, dc_sum_col = st.columns([1.2, 2.8], gap="small", vertical_alignment="bottom")
                     with dc_flt_col:
                         dc_selected_proj = st.selectbox(
-                            "🔍 Filter by Project / Site:",
+                            "🔍 Filter by Project:",
                             options=dc_proj_options,
                             index=0,
                             key="agr_detailed_cost_proj_filter",
@@ -11867,16 +12268,79 @@ def render_agreement_wo_section() -> None:
                         if dc_selected_proj != _PROJECT_FILTER_ALL
                         else "All Projects"
                     )
+                    if dc_selected_proj != _PROJECT_FILTER_ALL:
+                        _dc_contractor_raw = get_project_contractor(dc_selected_proj)
+                        if not _dc_contractor_raw:
+                            for _r_c in dc_filtered_history:
+                                _c_fb = str(_r_c.get("contractor") or "").strip() if isinstance(_r_c, dict) else ""
+                                if _c_fb:
+                                    _dc_contractor_raw = _c_fb
+                                    break
+                        _dc_contractor_lbl = html.escape(_dc_contractor_raw) if _dc_contractor_raw else "—"
+                        _dc_eff_afe = get_project_afe(dc_selected_proj)
+                        _dc_afe_title = f"Project AFE — {dc_selected_proj}"
+                    else:
+                        _dc_all_contractors: List[str] = []
+                        _dc_seen_c: set[str] = set()
+                        for _p_c in dc_projects:
+                            _pc_val = get_project_contractor(_p_c)
+                            if _pc_val and _pc_val.lower() not in _dc_seen_c:
+                                _dc_seen_c.add(_pc_val.lower())
+                                _dc_all_contractors.append(_pc_val)
+                        for _r_c in dc_filtered_history:
+                            _rc_val = str(_r_c.get("contractor") or "").strip() if isinstance(_r_c, dict) else ""
+                            if _rc_val and _rc_val.lower() not in _dc_seen_c:
+                                _dc_seen_c.add(_rc_val.lower())
+                                _dc_all_contractors.append(_rc_val)
+                        if len(_dc_all_contractors) == 1:
+                            _dc_contractor_lbl = html.escape(_dc_all_contractors[0])
+                        elif len(_dc_all_contractors) > 1:
+                            _dc_contractor_lbl = f"All Contractors ({len(_dc_all_contractors)})"
+                        else:
+                            _dc_contractor_lbl = "—"
+                        _dc_all_afe_vals = [
+                            _v for _v in (get_project_afe(_p_a) for _p_a in dc_projects)
+                            if _v is not None
+                        ]
+                        _dc_eff_afe = sum(_dc_all_afe_vals) if _dc_all_afe_vals else None
+                        _dc_afe_title = "Total Projects AFE (All Projects)"
+
                     with dc_sum_col:
                         st.markdown(
                             f'<div class="dc-summary-pill" dir="auto">'
-                            f'<span>🏗️ Scope: <strong>{_dc_scope_lbl}</strong></span>'
+                            f'<span>🏗️ Project: <strong>{_dc_scope_lbl}</strong></span>'
+                            f'<span>🏢 Contractor: <strong>{_dc_contractor_lbl}</strong></span>'
                             f'<span>📄 Work Orders: <strong>{format_int(len(wo_groups))}</strong></span>'
                             f'<span>📦 Items: <strong>{format_int(_dc_total_items)}</strong></span>'
                             f'<span>💰 Total Cost: <strong>{format_num(_dc_grand_total)} EGP</strong></span>'
                             f'</div>',
                             unsafe_allow_html=True,
                         )
+
+                    # Distinct Project AFE Panel
+                    _dc_afe_disp = (
+                        f"{format_afe_value(_dc_eff_afe)} EGP"
+                        if _dc_eff_afe is not None
+                        else "غير محدد"
+                    )
+                    _dc_afe_val_clr = "#fde68a" if _dc_eff_afe is not None else "#cbd5e1"
+                    st.markdown(
+                        f'<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; '
+                        f'flex-wrap:wrap; gap:10px; padding:9px 14px; margin:8px 0 8px 0; border-radius:10px; '
+                        f'background:linear-gradient(135deg, rgba(120, 53, 15, 0.42) 0%, rgba(15, 23, 42, 0.88) 70%, rgba(30, 58, 138, 0.32) 100%); '
+                        f'border:1.5px solid rgba(251, 191, 36, 0.65); '
+                        f'box-shadow:0 4px 14px rgba(180, 83, 9, 0.22);">'
+                        f'<div style="font-size:0.93rem; font-weight:900; color:#fef3c7;">'
+                        f'💰 {html.escape(_dc_afe_title)} <span style="color:#fde68a; font-weight:700;">(ميزانية المشروع)</span>'
+                        f'</div>'
+                        f'<div dir="ltr" style="font-size:1.06rem; font-weight:900; color:{_dc_afe_val_clr}; '
+                        f'font-variant-numeric:tabular-nums; padding:3px 12px; border-radius:8px; '
+                        f'background:rgba(15, 23, 42, 0.72); border:1px solid rgba(251, 191, 36, 0.55);">'
+                        f'{html.escape(_dc_afe_disp)}'
+                        f'</div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
 
                     if wo_groups:
                         tbody_parts: List[str] = []
@@ -11940,8 +12404,67 @@ def render_agreement_wo_section() -> None:
                             '</table></div>'
                         )
                         st.markdown(table_html, unsafe_allow_html=True)
+
+                        # Clear Bottom Bar: Difference between Project AFE and Total Cost
+                        if _dc_eff_afe is not None:
+                            _dc_afe_diff = round(float(_dc_eff_afe) - float(_dc_grand_total), 2)
+                            _dc_is_surplus = _dc_afe_diff >= 0.0
+                            _diff_bg = (
+                                "linear-gradient(135deg, rgba(6, 78, 59, 0.72) 0%, rgba(15, 23, 42, 0.90) 100%)"
+                                if _dc_is_surplus
+                                else "linear-gradient(135deg, rgba(153, 27, 27, 0.72) 0%, rgba(69, 10, 10, 0.92) 100%)"
+                            )
+                            _diff_bdr = "2px solid #22c55e" if _dc_is_surplus else "2px solid #ef4444"
+                            _diff_clr = "#4ade80" if _dc_is_surplus else "#fca5a5"
+                            _diff_icon = "✅" if _dc_is_surplus else "⚠️"
+                            _diff_status = "Remaining Balance (المتبقي من الـ AFE)" if _dc_is_surplus else "Over Budget (تجاوز الـ AFE)"
+                            _diff_sign = "+" if _dc_afe_diff > 0 else ("-" if _dc_afe_diff < 0 else "")
+                            _diff_val_str = f"{_diff_sign}{format_num(abs(_dc_afe_diff))} EGP"
+                            st.markdown(
+                                f'<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; '
+                                f'flex-wrap:wrap; gap:12px; padding:10px 16px; margin-top:8px; border-radius:10px; '
+                                f'background:{_diff_bg}; border:{_diff_bdr}; '
+                                f'box-shadow:0 5px 16px rgba(0, 0, 0, 0.30);">'
+                                f'<div style="font-size:0.95rem; font-weight:900; color:#f8fafc;">'
+                                f'{_diff_icon} <span style="color:{_diff_clr};">{_diff_status}</span>'
+                                f'</div>'
+                                f'<div dir="ltr" style="flex:1 1 auto; text-align:center; font-size:1.05rem; font-weight:900; '
+                                f'color:#e2e8f0; font-variant-numeric:tabular-nums;">'
+                                f'AFE: <strong style="color:#fde68a;">{format_afe_value(_dc_eff_afe)}</strong>'
+                                f' &nbsp;−&nbsp; Total Cost: <strong style="color:#93c5fd;">{format_num(_dc_grand_total)}</strong>'
+                                f'</div>'
+                                f'<div dir="ltr" style="font-size:1.08rem; font-weight:900; color:{_diff_clr}; '
+                                f'font-variant-numeric:tabular-nums; padding:3px 12px; border-radius:8px; '
+                                f'background:rgba(15, 23, 42, 0.72); border:1px solid {_diff_clr};">'
+                                f'{_diff_val_str}</div>'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
+                            if not _dc_is_surplus:
+                                st.markdown(
+                                    f'<div dir="ltr" style="margin-top:6px; padding:8px 14px; border-radius:8px; '
+                                    f'background:rgba(127, 29, 29, 0.55); border:1.5px solid #f87171; '
+                                    f'color:#fee2e2; font-size:0.92rem; font-weight:800; text-align:left; '
+                                    f'font-variant-numeric:tabular-nums;">'
+                                    f'⚠️ Over Budget: Total Cost exceeds Project AFE by '
+                                    f'<strong style="color:#fde047;">{format_num(abs(_dc_afe_diff))} EGP</strong>.'
+                                    f'</div>',
+                                    unsafe_allow_html=True,
+                                )
+                        else:
+                            st.markdown(
+                                f'<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; '
+                                f'flex-wrap:wrap; gap:10px; padding:10px 16px; margin-top:8px; border-radius:10px; '
+                                f'background:rgba(30, 41, 59, 0.78); border:1.5px solid rgba(148, 163, 184, 0.45);">'
+                                f'<div style="font-size:0.92rem; font-weight:800; color:#e2e8f0;">'
+                                f'ℹ️ AFE − Total Cost (الفرق بين الميزانية والتكلفة الإجمالية)</div>'
+                                f'<div style="font-size:0.92rem; font-weight:800; color:#cbd5e1;">'
+                                f'AFE غير محدد — يرجى تحديد قيمة AFE للمشروع من «إدارة أسماء المشاريع»</div>'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
                     else:
-                        st.info("ℹ️ No line items found for the selected Project / Site.")
+                        st.info("ℹ️ No line items found for the selected Project.")
 
     # ── 8. Standalone Collapsible Section (Last Section): Backup and Restore Work Orders (JSON) ──
     bk_exp_kwargs: Dict[str, Any] = {"expanded": False}
@@ -12077,6 +12600,8 @@ def render_agreement_wo_section() -> None:
             '<div aria-hidden="true" style="height:60vh; pointer-events:none;"></div>',
             unsafe_allow_html=True,
         )
+
+    _render_toast_banner("screen")
 
     _live_dup_wo = str(st.session_state.pop("_agr_live_dup_wo_modal", "") or "").strip()
     if _live_dup_wo:
