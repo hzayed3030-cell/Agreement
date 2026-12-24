@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -209,8 +210,51 @@ def migrate_wo_history(records: Any) -> List[Dict[str, Any]]:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Projects / Sites List Helpers
+# Projects / Sites List & AFE Budget Helpers
 # ═════════════════════════════════════════════════════════════════════════════
+
+_AFE_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def parse_afe_value(raw: Any) -> Optional[int]:
+    """
+    Parse an AFE (project budget) value into a clean positive integer (digits only, no decimals).
+    Accepts Western/Arabic-Indic digits and thousands commas (`,`, `٬`) from formatted display.
+    Rejects letters, symbols, decimal points (`.`, `٫`), empty strings, and values <= 0.
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or raw <= 0.0:
+            return None
+        return int(round(raw))
+    text = str(raw).strip()
+    if not text:
+        return None
+    # Strictly reject any decimal point / Arabic decimal separator
+    if "." in text or "٫" in text:
+        return None
+    text = text.translate(_AFE_DIGIT_TRANS)
+    # Strip thousands separators and spaces
+    text = text.replace(",", "").replace("٬", "").replace(" ", "").replace("\u00a0", "")
+    if not text or not text.isdigit():
+        return None
+    try:
+        val = int(text)
+    except Exception:
+        return None
+    return val if val > 0 else None
+
+
+def format_afe_value(val: Any, unset_text: str = "غير محدد") -> str:
+    """Format an integer AFE value with thousands separators (`#,##0`, no decimals), or return `unset_text`."""
+    parsed = parse_afe_value(val)
+    if parsed is None:
+        return unset_text
+    return f"{parsed:,}"
+
 
 def normalize_project_names(projects: Any) -> List[str]:
     """Clean, strip, and deduplicate (case-insensitive) a list of project names."""
@@ -227,6 +271,41 @@ def normalize_project_names(projects: Any) -> List[str]:
             continue
         seen_lower.add(low)
         out.append(name)
+    return out
+
+
+def normalize_project_afes(
+    raw_afes: Any,
+    valid_projects: Optional[List[str]] = None,
+) -> Dict[str, float]:
+    """
+    Normalize a mapping of `{project_name: afe_numeric_value}`:
+    - Cleans project names and deduplicates case-insensitively.
+    - Parses and stores clean positive float values only.
+    - If `valid_projects` is supplied, aligns keys to canonical casing from `valid_projects`.
+    """
+    if not isinstance(raw_afes, dict):
+        return {}
+    canonical_by_lower: Dict[str, str] = {}
+    if isinstance(valid_projects, list):
+        for p in normalize_project_names(valid_projects):
+            canonical_by_lower[p.lower()] = p
+
+    out: Dict[str, float] = {}
+    seen_lower: Dict[str, str] = {}
+    for raw_k, raw_v in raw_afes.items():
+        name = " ".join(str(raw_k or "").split()).strip()
+        if not name:
+            continue
+        parsed = parse_afe_value(raw_v)
+        if parsed is None:
+            continue
+        low = name.lower()
+        key = canonical_by_lower.get(low, name)
+        if low in seen_lower:
+            out.pop(seen_lower[low], None)
+        seen_lower[low] = key
+        out[key] = parsed
     return out
 
 
@@ -249,27 +328,139 @@ def get_projects_list() -> List[str]:
     return list(st.session_state["agr_projects_list"])
 
 
-def persist_projects_list(projects: List[str]) -> List[str]:
-    """Update Projects / Sites list in session state and schedule browser localStorage write."""
-    cleaned = normalize_project_names(projects)
-    st.session_state["agr_projects_list"] = cleaned
+def get_projects_afe_map() -> Dict[str, float]:
+    """Return the current user's saved `{project_name: afe_float}` map from session state."""
+    if "agr_project_afes" not in st.session_state or not isinstance(st.session_state["agr_project_afes"], dict):
+        st.session_state["agr_project_afes"] = {}
+    return dict(st.session_state["agr_project_afes"])
+
+
+def get_project_afe(project_name: str) -> Optional[float]:
+    """Look up a project's numeric AFE value (case-insensitive), or return `None` if unset."""
+    target = " ".join(str(project_name or "").split()).strip().lower()
+    if not target:
+        return None
+    afe_map = get_projects_afe_map()
+    for k, v in afe_map.items():
+        if " ".join(str(k or "").split()).strip().lower() == target:
+            return parse_afe_value(v)
+    return None
+
+
+def persist_project_afes(afes: Dict[str, Any]) -> Dict[str, float]:
+    """Update `{project_name: afe}` in session state and schedule browser localStorage write."""
+    cleaned = normalize_project_afes(afes, valid_projects=get_projects_list())
+    st.session_state["agr_project_afes"] = cleaned
     st.session_state["agr_wo_ls_hydrated"] = True
     st.session_state["agr_wo_ls_write_seq"] = int(st.session_state.get("agr_wo_ls_write_seq", 0)) + 1
     st.session_state["agr_wo_ls_needs_write"] = True
     return cleaned
 
 
-def add_project_name(name: str) -> Tuple[bool, str, List[str]]:
-    """Add a new project name if non-empty and not a duplicate (case-insensitive)."""
+def persist_projects_list(projects: List[str]) -> List[str]:
+    """Update Projects / Sites list in session state and schedule browser localStorage write."""
+    cleaned = normalize_project_names(projects)
+    st.session_state["agr_projects_list"] = cleaned
+    # Keep AFE map casing aligned with cleaned projects list
+    cur_afes = st.session_state.get("agr_project_afes", {})
+    st.session_state["agr_project_afes"] = normalize_project_afes(cur_afes, valid_projects=cleaned)
+    st.session_state["agr_wo_ls_hydrated"] = True
+    st.session_state["agr_wo_ls_write_seq"] = int(st.session_state.get("agr_wo_ls_write_seq", 0)) + 1
+    st.session_state["agr_wo_ls_needs_write"] = True
+    return cleaned
+
+
+def add_project_name(name: str, afe: Optional[Any] = None) -> Tuple[bool, str, List[str]]:
+    """Add a new project name (and optional clean numeric AFE) if non-empty and not a duplicate."""
     cleaned_name = " ".join(str(name or "").split()).strip()
     if not cleaned_name:
         return False, "يرجى إدخال اسم المشروع أولاً.", get_projects_list()
     cur = get_projects_list()
     if any(p.lower() == cleaned_name.lower() for p in cur):
         return False, f"المشروع '{cleaned_name}' موجود بالفعل في القائمة.", cur
+    parsed_afe: Optional[float] = None
+    if afe is not None:
+        parsed_afe = parse_afe_value(afe)
+        if parsed_afe is None:
+            return False, "يرجى إدخال قيمة رقمية صحيحة لحقل AFE (ميزانية المشروع).", cur
     cur.append(cleaned_name)
+    if parsed_afe is not None:
+        afes = get_projects_afe_map()
+        afes[cleaned_name] = parsed_afe
+        st.session_state["agr_project_afes"] = afes
     saved = persist_projects_list(cur)
     return True, f"تمت إضافة المشروع '{cleaned_name}' بنجاح.", saved
+
+
+def update_project_details(
+    old_name: str,
+    new_name: str,
+    afe: Any,
+    update_existing_wos: bool = True,
+) -> Tuple[bool, str, int]:
+    """
+    Update both an existing project's name and its numeric AFE budget in `agr_projects_list`
+    and `agr_project_afes`, preserving linked Work Orders (and cascading rename if changed).
+    Allows updating AFE only (same name), name only, or both together.
+    """
+    old_clean = " ".join(str(old_name or "").split()).strip()
+    new_clean = " ".join(str(new_name or "").split()).strip()
+    if not old_clean or not new_clean:
+        return False, "يرجى إدخال اسم المشروع.", 0
+
+    parsed_afe = parse_afe_value(afe)
+    if parsed_afe is None:
+        return False, "يرجى إدخال قيمة رقمية صحيحة لحقل AFE (ميزانية المشروع).", 0
+
+    cur = get_projects_list()
+    old_low = old_clean.lower()
+    new_low = new_clean.lower()
+
+    # Prevent collision with a different existing project
+    if new_low != old_low and any(p.lower() == new_low for p in cur):
+        return False, f"يوجد مشروع آخر بنفس الاسم '{new_clean}'.", 0
+
+    replaced = False
+    new_list: List[str] = []
+    for p in cur:
+        if p.lower() == old_low and not replaced:
+            new_list.append(new_clean)
+            replaced = True
+        else:
+            new_list.append(p)
+    if not replaced:
+        new_list.append(new_clean)
+
+    # Update AFE map cleanly (remove old key casing if any, store under new_clean)
+    afes = get_projects_afe_map()
+    afes = {
+        k: v
+        for k, v in afes.items()
+        if " ".join(str(k or "").split()).strip().lower() not in (old_low, new_low)
+    }
+    afes[new_clean] = parsed_afe
+    st.session_state["agr_project_afes"] = afes
+
+    updated_wos = 0
+    name_changed = old_clean != new_clean
+    if name_changed and update_existing_wos:
+        hist = get_wo_history()
+        for rec in hist:
+            if isinstance(rec, dict) and str(rec.get("project_site") or "").strip().lower() == old_low:
+                rec["project_site"] = new_clean
+                updated_wos += 1
+        if updated_wos > 0:
+            st.session_state["agr_wo_history"] = migrate_wo_history(hist)
+
+    persist_projects_list(new_list)
+    afe_str = format_afe_value(parsed_afe)
+    if name_changed and updated_wos > 0:
+        msg = f"تم تعديل المشروع إلى '{new_clean}' (AFE: {afe_str}) وتحديث {updated_wos} أمر عمل مرتبط به."
+    elif name_changed:
+        msg = f"تم تعديل المشروع إلى '{new_clean}' (AFE: {afe_str}) بنجاح."
+    else:
+        msg = f"تم تحديث ميزانية المشروع '{new_clean}' (AFE: {afe_str}) بنجاح."
+    return True, msg, updated_wos
 
 
 def rename_project_name(
@@ -278,8 +469,8 @@ def rename_project_name(
     update_existing_wos: bool = True,
 ) -> Tuple[bool, str, int]:
     """
-    Rename an existing project in `agr_projects_list`, and optionally cascade the
-    rename to all saved Work Orders whose `project_site` matches `old_name`.
+    Rename an existing project in `agr_projects_list`, preserve its AFE entry under the new name,
+    and optionally cascade the rename to all saved Work Orders whose `project_site` matches `old_name`.
     """
     old_clean = " ".join(str(old_name or "").split()).strip()
     new_clean = " ".join(str(new_name or "").split()).strip()
@@ -307,6 +498,18 @@ def rename_project_name(
     if not replaced:
         new_list.append(new_clean)
 
+    # Carry over any existing AFE value to the renamed project
+    existing_afe = get_project_afe(old_clean)
+    if existing_afe is not None:
+        afes = get_projects_afe_map()
+        afes = {
+            k: v
+            for k, v in afes.items()
+            if " ".join(str(k or "").split()).strip().lower() not in (old_low, new_low)
+        }
+        afes[new_clean] = existing_afe
+        st.session_state["agr_project_afes"] = afes
+
     updated_wos = 0
     if update_existing_wos:
         hist = get_wo_history()
@@ -326,7 +529,7 @@ def rename_project_name(
 
 
 def delete_project_name(name: str) -> Tuple[bool, str]:
-    """Remove a project name from the Projects list without deleting any saved Work Orders."""
+    """Remove a project name from the Projects list (and its AFE entry) without deleting any saved Work Orders."""
     target = " ".join(str(name or "").split()).strip()
     if not target:
         return False, "لم يتم تحديد مشروع للحذف."
@@ -335,6 +538,13 @@ def delete_project_name(name: str) -> Tuple[bool, str]:
     new_list = [p for p in cur if p.lower() != target_low]
     if len(new_list) == len(cur):
         return False, f"المشروع '{target}' غير موجود في القائمة."
+    afes = get_projects_afe_map()
+    afes = {
+        k: v
+        for k, v in afes.items()
+        if " ".join(str(k or "").split()).strip().lower() != target_low
+    }
+    st.session_state["agr_project_afes"] = afes
     persist_projects_list(new_list)
     return True, f"تم حذف المشروع '{target}' من قائمة المشاريع (أوامر العمل السابقة محفوظة كما هي)."
 
@@ -346,33 +556,39 @@ def delete_project_name(name: str) -> Tuple[bool, str]:
 def build_wo_backup_json(
     history: List[Dict[str, Any]],
     projects: Optional[List[str]] = None,
+    project_afes: Optional[Dict[str, Any]] = None,
 ) -> bytes:
-    """Serialize Work Orders and Projects list into a versioned UTF-8 JSON backup file."""
+    """Serialize Work Orders, Projects list, and Project AFEs into a versioned UTF-8 JSON backup file."""
     migrated = migrate_wo_history(history)
     proj_list = normalize_project_names(projects if projects is not None else get_projects_list())
+    afe_map = normalize_project_afes(
+        project_afes if project_afes is not None else get_projects_afe_map(),
+        valid_projects=proj_list,
+    )
     payload = {
         "format": WO_BACKUP_FORMAT,
         "schema_version": WO_SCHEMA_VERSION,
         "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "count": len(migrated),
         "projects": proj_list,
+        "project_afes": afe_map,
         "work_orders": migrated,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-def parse_wo_backup_json_with_projects(
+def parse_wo_backup_json_with_projects_and_afes(
     raw_bytes: bytes,
-) -> Tuple[List[Dict[str, Any]], List[str], str]:
+) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, float], str]:
     """
-    Parse an uploaded JSON backup file and return `(records, projects, error_msg)`.
-    Backward-compatible with older backups that did not include a `projects` key.
+    Parse an uploaded JSON backup file and return `(records, projects, project_afes, error_msg)`.
+    Backward-compatible with older backups that did not include `projects` or `project_afes`.
     """
     try:
         text = raw_bytes.decode("utf-8-sig")
         data = json.loads(text)
     except Exception as exc:
-        return [], [], f"Invalid JSON file: {exc}"
+        return [], [], {}, f"Invalid JSON file: {exc}"
 
     if isinstance(data, dict):
         if isinstance(data.get("work_orders"), list):
@@ -382,19 +598,31 @@ def parse_wo_backup_json_with_projects(
                 projects = normalize_project_names(raw_projs + extract_projects_from_history(records))
             else:
                 projects = extract_projects_from_history(records)
-            return records, projects, ""
+            afes = normalize_project_afes(data.get("project_afes"), valid_projects=projects)
+            return records, projects, afes, ""
         # Also tolerate a single Work Order dict
         if "wo_number" in data and isinstance(data.get("items"), list):
             single = migrate_wo_record(data)
             recs = [single] if single else []
-            return recs, extract_projects_from_history(recs), ""
-        return [], [], "JSON object does not contain a valid 'work_orders' list."
+            return recs, extract_projects_from_history(recs), {}, ""
+        return [], [], {}, "JSON object does not contain a valid 'work_orders' list."
 
     if isinstance(data, list):
         records = migrate_wo_history(data)
-        return records, extract_projects_from_history(records), ""
+        return records, extract_projects_from_history(records), {}, ""
 
-    return [], [], "Unsupported JSON structure. Expected a Work Orders backup file."
+    return [], [], {}, "Unsupported JSON structure. Expected a Work Orders backup file."
+
+
+def parse_wo_backup_json_with_projects(
+    raw_bytes: bytes,
+) -> Tuple[List[Dict[str, Any]], List[str], str]:
+    """
+    Parse an uploaded JSON backup file and return `(records, projects, error_msg)`.
+    Backward-compatible with older backups that did not include a `projects` key.
+    """
+    records, projects, _afes, err = parse_wo_backup_json_with_projects_and_afes(raw_bytes)
+    return records, projects, err
 
 
 def parse_wo_backup_json(raw_bytes: bytes) -> Tuple[List[Dict[str, Any]], str]:
@@ -566,9 +794,17 @@ def _on_wo_ls_bridge_change() -> None:
             has_projects_key = bool(payload.get("has_projects_key", False))
             raw_projects = payload.get("projects")
             if has_projects_key and isinstance(raw_projects, list):
-                st.session_state["agr_projects_list"] = normalize_project_names(raw_projects)
+                hydrated_projs = normalize_project_names(raw_projects)
             else:
-                st.session_state["agr_projects_list"] = extract_projects_from_history(migrated)
+                hydrated_projs = extract_projects_from_history(migrated)
+            st.session_state["agr_projects_list"] = hydrated_projs
+
+            # Hydrate saved Project AFEs map (backward-compatible if missing)
+            raw_afes = payload.get("project_afes")
+            st.session_state["agr_project_afes"] = normalize_project_afes(
+                raw_afes if isinstance(raw_afes, dict) else {},
+                valid_projects=hydrated_projs,
+            )
 
             st.session_state["agr_wo_ls_hydrated"] = True
             st.session_state["agr_wo_ls_available"] = bool(payload.get("ls_available", True))
@@ -604,6 +840,8 @@ def mount_wo_local_storage_bridge() -> None:
         st.session_state["agr_wo_history"] = []
     if "agr_projects_list" not in st.session_state:
         st.session_state["agr_projects_list"] = []
+    if "agr_project_afes" not in st.session_state or not isinstance(st.session_state["agr_project_afes"], dict):
+        st.session_state["agr_project_afes"] = {}
     if "agr_wo_ls_hydrated" not in st.session_state:
         st.session_state["agr_wo_ls_hydrated"] = False
     if "agr_wo_ls_available" not in st.session_state:
@@ -650,17 +888,18 @@ def mount_wo_local_storage_bridge() -> None:
             try {{
               var store = (window.parent && window.parent.localStorage) ? window.parent.localStorage : window.localStorage;
               var raw = store.getItem(STORAGE_KEY);
-              if (!raw) return {{ ls_available: true, records: [], has_projects_key: false, projects: [] }};
+              if (!raw) return {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}} }};
               var parsed = JSON.parse(raw);
-              if (Array.isArray(parsed)) return {{ ls_available: true, records: parsed, has_projects_key: false, projects: [] }};
+              if (Array.isArray(parsed)) return {{ ls_available: true, records: parsed, has_projects_key: false, projects: [], project_afes: {{}} }};
               if (parsed && Array.isArray(parsed.work_orders)) {{
                 var hasP = Object.prototype.hasOwnProperty.call(parsed, 'projects') && Array.isArray(parsed.projects);
-                return {{ ls_available: true, records: parsed.work_orders, has_projects_key: hasP, projects: hasP ? parsed.projects : [] }};
+                var afesObj = (parsed.project_afes && typeof parsed.project_afes === 'object' && !Array.isArray(parsed.project_afes)) ? parsed.project_afes : {{}};
+                return {{ ls_available: true, records: parsed.work_orders, has_projects_key: hasP, projects: hasP ? parsed.projects : [], project_afes: afesObj }};
               }}
-              return {{ ls_available: true, records: [], has_projects_key: false, projects: [] }};
+              return {{ ls_available: true, records: [], has_projects_key: false, projects: [], project_afes: {{}} }};
             }} catch (err) {{
               console.warn('WO localStorage read error:', err);
-              return {{ ls_available: false, records: [], has_projects_key: false, projects: [] }};
+              return {{ ls_available: false, records: [], has_projects_key: false, projects: [], project_afes: {{}} }};
             }}
           }}
 
@@ -676,7 +915,8 @@ def mount_wo_local_storage_bridge() -> None:
                 ls_available: res.ls_available,
                 records: res.records,
                 has_projects_key: res.has_projects_key,
-                projects: res.projects
+                projects: res.projects,
+                project_afes: res.project_afes
               }});
               var proto = ((window.parent && window.parent.HTMLInputElement) || window.HTMLInputElement).prototype;
               var desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -711,11 +951,16 @@ def mount_wo_local_storage_bridge() -> None:
     if st.session_state.get("agr_wo_ls_needs_write", False):
         st.session_state["agr_wo_ls_needs_write"] = False
         write_seq = int(st.session_state.get("agr_wo_ls_write_seq", 0))
+        _norm_projs = normalize_project_names(st.session_state.get("agr_projects_list", []))
         envelope = {
             "format": WO_BACKUP_FORMAT,
             "schema_version": WO_SCHEMA_VERSION,
             "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "projects": normalize_project_names(st.session_state.get("agr_projects_list", [])),
+            "projects": _norm_projs,
+            "project_afes": normalize_project_afes(
+                st.session_state.get("agr_project_afes", {}),
+                valid_projects=_norm_projs,
+            ),
             "work_orders": st.session_state.get("agr_wo_history", []),
         }
         payload_js = _safe_json_for_script(envelope)

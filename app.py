@@ -225,11 +225,12 @@ def _inject_global_styles() -> None:
         }
         .agr-app-header h1 {
             margin: 0;
-            font-size: 1.85rem;
+            font-size: 1.665rem;
             font-weight: 900;
             color: #fb923c;
             letter-spacing: 0.015em;
             text-align: center;
+            transform: translateX(-2cm);
         }
         .agr-app-header p {
             margin: 6px 0 0 0;

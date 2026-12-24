@@ -61,16 +61,24 @@ from utils.wo_storage import (
     build_wo_backup_json,
     delete_project_name,
     extract_projects_from_history,
+    format_afe_value,
+    get_project_afe,
+    get_projects_afe_map,
     get_projects_list,
     get_wo_history,
     merge_wo_histories,
     migrate_wo_record,
     mount_wo_local_storage_bridge,
+    normalize_project_afes,
     normalize_project_names,
+    parse_afe_value,
     parse_wo_backup_json_with_projects,
+    parse_wo_backup_json_with_projects_and_afes,
+    persist_project_afes,
     persist_projects_list,
     persist_wo_history,
     rename_project_name,
+    update_project_details,
 )
 
 
@@ -748,10 +756,12 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
     banner_scope = "panel" if str(banner.get("scope") or "screen") == "panel" else "screen"
     if banner_scope != target_scope:
         return
+    # Consume once so it renders cleanly for its full duration without re-triggering on later clicks
+    st.session_state.pop("toast_banner", None)
 
     text_json = json.dumps(str(banner.get("text") or ""), ensure_ascii=False)
     scope_json = json.dumps(banner_scope, ensure_ascii=False)
-    duration_ms = max(250, min(2500, int(remaining_s * 1000)))
+    duration_ms = max(2500, int(remaining_s * 1000))
     nonce_val = int(banner.get("nonce") or time.time_ns())
 
     banner_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- agr-toast-nonce:{nonce_val} --><script>
@@ -797,7 +807,7 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
           'top:' + topPos,
           'left:' + leftPos,
           'transform:translate(-50%,-50%)',
-          'z-index:999999',
+          'z-index:9999999',
           'pointer-events:auto',
           'background:#2E7D32',
           'border:2px solid #86efac',
@@ -839,7 +849,10 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
         box.appendChild(chk);
         box.appendChild(txt);
         box.appendChild(clsBtn);
-        pDoc.body.appendChild(box);
+        var host = (scopeMode === 'panel')
+          ? (pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || pDoc.querySelector('[role="dialog"]') || pDoc.body)
+          : pDoc.body;
+        host.appendChild(box);
 
         // RULE_01: Calm 3-note ascending Web Audio success chime (C5 -> E5 -> G5)
         try {{
@@ -1203,6 +1216,155 @@ def _render_project_duplicate_error_modal(
         backdrop.appendChild(card);
 
         /* Mount INSIDE the active Projects Manager [role="dialog"] so BaseWeb focus-lock / inert never blocks OK or X clicks */
+        var host = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)')
+                || pDoc.querySelector('[role="dialog"]')
+                || pDoc.body;
+        host.appendChild(backdrop);
+        pWin.setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 35);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(modal_html, height=1, hidden=True)
+
+
+def _render_project_validation_alert_modal(
+    title_text: str,
+    main_msg: str,
+    sub_msg: str,
+    target_input_key: str,
+) -> None:
+    """
+    RULE_03: Render a centered amber/red validation alert modal inside the Projects Manager dialog.
+    Keeps the dialog open with existing inputs intact and returns focus/attention to `target_input_key`
+    when dismissed via OK, X, backdrop click, Enter, or Escape.
+    """
+    title_json = json.dumps(str(title_text or "⚠️ تنبيه — بيانات إلزامية ناقصة"), ensure_ascii=False)
+    main_json = json.dumps(str(main_msg or "يرجى استكمال جميع الحقول المطلوبة قبل الحفظ."), ensure_ascii=False)
+    sub_json = json.dumps(str(sub_msg or ""), ensure_ascii=False)
+    key_json = json.dumps(str(target_input_key or ""), ensure_ascii=False)
+    nonce_ns = time.time_ns()
+
+    modal_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- proj-val-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pWin = window.parent || window;
+        var pDoc = (pWin && pWin.document) ? pWin.document : document;
+        var MODAL_ID = 'agr-proj-validation-err-modal';
+        var old = pDoc.getElementById(MODAL_ID);
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        if (pWin.__agrProjValKeyHandler) {{
+          try {{ pWin.removeEventListener('keydown', pWin.__agrProjValKeyHandler, true); }} catch(e) {{}}
+          pWin.__agrProjValKeyHandler = null;
+        }}
+
+        var titleTxt = {title_json};
+        var mainTxt = {main_json};
+        var subTxt = {sub_json};
+        var targetKey = {key_json};
+
+        pWin.__agrCloseProjValModal = function(ev) {{
+          try {{
+            if (ev) {{
+              if (typeof ev.preventDefault === 'function') ev.preventDefault();
+              if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+              if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            }}
+          }} catch(e) {{}}
+          try {{
+            if (pWin.__agrProjValKeyHandler) {{
+              pWin.removeEventListener('keydown', pWin.__agrProjValKeyHandler, true);
+              pWin.__agrProjValKeyHandler = null;
+            }}
+          }} catch(e) {{}}
+          try {{
+            var m = pDoc.getElementById(MODAL_ID);
+            if (m && m.parentNode) m.parentNode.removeChild(m);
+          }} catch(e) {{}}
+          pWin.setTimeout(function() {{
+            try {{
+              var inp = null;
+              if (targetKey) {{
+                inp = pDoc.querySelector('.st-key-' + targetKey + ' input');
+              }}
+              if (!inp) {{
+                inp = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stTextInput"] input');
+              }}
+              if (inp) {{
+                inp.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+                inp.focus();
+                if (typeof inp.select === 'function') {{
+                  inp.select();
+                }}
+              }}
+            }} catch(e) {{}}
+          }}, 45);
+          return false;
+        }};
+
+        pWin.__agrProjValKeyHandler = function(ev) {{
+          if (!pDoc.getElementById(MODAL_ID)) {{
+            try {{ pWin.removeEventListener('keydown', pWin.__agrProjValKeyHandler, true); }} catch(e) {{}}
+            pWin.__agrProjValKeyHandler = null;
+            return;
+          }}
+          if (ev.key === 'Escape' || ev.key === 'Enter') {{
+            pWin.__agrCloseProjValModal(ev);
+          }}
+        }};
+
+        var backdrop = pDoc.createElement('div');
+        backdrop.id = MODAL_ID;
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:9999999;pointer-events:auto;background:rgba(0,0,0,0.65);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;';
+        backdrop.setAttribute('onclick', 'if(event.target===this && window.__agrCloseProjValModal){{window.__agrCloseProjValModal(event);}}');
+
+        var card = pDoc.createElement('div');
+        card.style.cssText = 'pointer-events:auto;background:linear-gradient(145deg,#b45309 0%,#991b1b 100%);border:2.5px solid #fcd34d;border-radius:14px;max-width:520px;width:94%;color:#ffffff;box-shadow:0 22px 60px rgba(180,83,9,0.56),0 0 0 1px rgba(254,243,199,0.34);overflow:hidden;text-align:center;';
+        card.setAttribute('onclick', 'event.stopPropagation();');
+
+        var hdr = pDoc.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(120,53,15,0.88);border-bottom:1.5px solid rgba(253,224,71,0.42);';
+        var title = pDoc.createElement('div');
+        title.style.cssText = 'font-size:16.5px;font-weight:900;color:#fef3c7;letter-spacing:0.01em;';
+        title.textContent = titleTxt;
+        var closeX = pDoc.createElement('button');
+        closeX.type = 'button';
+        closeX.textContent = '✕';
+        closeX.style.cssText = 'pointer-events:auto;background:rgba(255,255,255,0.16);border:1.5px solid #fde68a;color:#ffffff;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;';
+        closeX.setAttribute('onclick', 'return window.__agrCloseProjValModal ? window.__agrCloseProjValModal(event) : false;');
+        hdr.appendChild(title);
+        hdr.appendChild(closeX);
+
+        var body = pDoc.createElement('div');
+        body.style.cssText = 'padding:22px 24px;font-size:16px;line-height:1.7;color:#ffffff;';
+
+        var mainEl = pDoc.createElement('div');
+        mainEl.style.cssText = 'font-size:17px;font-weight:900;color:#ffffff;margin-bottom:10px;';
+        mainEl.textContent = mainTxt;
+        body.appendChild(mainEl);
+
+        if (subTxt) {{
+          var subBox = pDoc.createElement('div');
+          subBox.style.cssText = 'padding:11px 15px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid rgba(253,224,71,0.45);font-size:14.5px;font-weight:800;color:#fef3c7;';
+          subBox.textContent = subTxt;
+          body.appendChild(subBox);
+        }}
+
+        var footer = pDoc.createElement('div');
+        footer.style.cssText = 'padding:13px 20px;background:rgba(0,0,0,0.22);border-top:1px solid rgba(253,224,71,0.32);display:flex;justify-content:center;';
+        var okBtn = pDoc.createElement('button');
+        okBtn.type = 'button';
+        okBtn.textContent = 'حسناً (OK)';
+        okBtn.style.cssText = 'pointer-events:auto;padding:9px 36px;border-radius:8px;border:2px solid #fef3c7;background:#991b1b;color:#ffffff;font-size:15.5px;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.32);';
+        okBtn.setAttribute('onclick', 'return window.__agrCloseProjValModal ? window.__agrCloseProjValModal(event) : false;');
+        footer.appendChild(okBtn);
+
+        pWin.addEventListener('keydown', pWin.__agrProjValKeyHandler, true);
+
+        card.appendChild(hdr);
+        card.appendChild(body);
+        card.appendChild(footer);
+        backdrop.appendChild(card);
+
         var host = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)')
                 || pDoc.querySelector('[role="dialog"]')
                 || pDoc.body;
@@ -5871,14 +6033,20 @@ def _show_import_json_confirm_dialog() -> None:
             merged_hist, added_n, archived_n = merge_wo_histories(
                 cur_hist, parsed_recs, mode=mode_key
             )
+            parsed_afes = pending.get("parsed_afes") if isinstance(pending.get("parsed_afes"), dict) else {}
             if mode_key == "replace":
                 merged_projs = normalize_project_names(
                     parsed_projs + extract_projects_from_history(merged_hist)
                 )
+                merged_afes = normalize_project_afes(parsed_afes, valid_projects=merged_projs)
             else:
                 merged_projs = normalize_project_names(
                     get_projects_list() + parsed_projs + extract_projects_from_history(merged_hist)
                 )
+                combined_afes = get_projects_afe_map()
+                combined_afes.update(parsed_afes)
+                merged_afes = normalize_project_afes(combined_afes, valid_projects=merged_projs)
+            st.session_state["agr_project_afes"] = merged_afes
             persist_projects_list(merged_projs)
             persist_wo_history(merged_hist)
             st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(merged_hist)
@@ -5906,36 +6074,296 @@ def _show_import_json_confirm_dialog() -> None:
 # ═════════════════════════════════════════════════════════════════════════════
 
 _PROJECT_NONE_OPTION = "لم يتم اختيار مشروع"
+_PROJ_MGR_NONE_OPTION = "لم يتم اختيار اسم مشروع"
 _PROJECT_FILTER_ALL = "الكل (All Projects)"
 
 
 def _dismiss_projects_manager_modal() -> None:
-    """Close the Projects / Sites Manager modal and clear pending delete confirmation."""
+    """Close the Projects / Sites Manager modal and clear pending alerts/confirmations."""
     st.session_state["agr_projects_mgr_open"] = False
     st.session_state["agr_proj_pending_del_name"] = ""
+    st.session_state["agr_proj_pending_add"] = None
+    st.session_state["agr_proj_pending_edit"] = None
+    st.session_state["agr_proj_confirm_exit"] = False
+    st.session_state["play_exit_proj_beep"] = False
     st.session_state["play_delete_proj_beep"] = False
+    st.session_state["play_add_proj_beep"] = False
+    st.session_state["play_edit_proj_beep"] = False
     st.session_state["agr_proj_dup_alert_name"] = ""
     st.session_state["agr_proj_dup_alert_key"] = ""
+    st.session_state["agr_proj_val_alert"] = None
+    st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
+    st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
+    st.session_state["proj_mgmt_version"] = int(st.session_state.get("proj_mgmt_version", 0)) + 1
+
+
+def _format_afe_input_cb(state_key: str) -> None:
+    """Safely format an AFE text input with thousands separators (`#,##0.00`) on change."""
+    raw_val = str(st.session_state.get(state_key, "") or "").strip()
+    if not raw_val:
+        return
+    parsed = parse_afe_value(raw_val)
+    if parsed is not None:
+        st.session_state[state_key] = format_afe_value(parsed)
+
+
+def _bind_project_name_auto_bidi(input_key: str, current_value: str) -> None:
+    """
+    Dynamically switch Project Name input direction & text alignment in real time as the user types:
+    - English text -> LTR, left-aligned (cursor on the left)
+    - Arabic text  -> RTL, right-aligned (cursor on the right)
+    - Empty input  -> defaults to RTL / right-aligned inside the Arabic dialog
+    """
+    raw_txt = str(current_value or "")
+    has_ar = bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", raw_txt))
+    has_en = bool(re.search(r"[A-Za-z]", raw_txt))
+    if has_en and not has_ar:
+        init_dir = "ltr"
+    elif has_ar and not has_en:
+        init_dir = "rtl"
+    elif has_ar and has_en:
+        init_dir = _detect_text_dir(raw_txt)
+    else:
+        init_dir = "rtl"
+    init_align = "right" if init_dir == "rtl" else "left"
+    key_json = json.dumps(str(input_key), ensure_ascii=False)
+    sync_token = f"{input_key}_{init_dir}_{len(raw_txt)}"
+
+    st.markdown(
+        f"""<style>
+        .st-key-{input_key} input {{
+            direction: {init_dir} !important;
+            text-align: {init_align} !important;
+            unicode-bidi: isolate !important;
+        }}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- proj-bidi:{sync_token} -->
+    <script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var TARGET_KEY = {key_json};
+        var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/g;
+        var EN_RE = /[A-Za-z]/g;
+
+        function detectDir(val) {{
+          var s = String(val || '');
+          var arMatches = s.match(AR_RE);
+          var enMatches = s.match(EN_RE);
+          var arCnt = arMatches ? arMatches.length : 0;
+          var enCnt = enMatches ? enMatches.length : 0;
+          if (arCnt === 0 && enCnt === 0) return 'rtl';
+          if (enCnt > arCnt) return 'ltr';
+          return 'rtl';
+        }}
+
+        function applyDir(inp) {{
+          if (!inp) return;
+          var d = detectDir(inp.value);
+          var align = (d === 'rtl') ? 'right' : 'left';
+          inp.setAttribute('dir', d);
+          inp.style.setProperty('direction', d, 'important');
+          inp.style.setProperty('text-align', align, 'important');
+          inp.style.setProperty('unicode-bidi', 'isolate', 'important');
+        }}
+
+        function attach() {{
+          var inp = pDoc.querySelector('.st-key-' + TARGET_KEY + ' input');
+          if (!inp) return false;
+          applyDir(inp);
+          if (inp.dataset.projBidiBound !== TARGET_KEY) {{
+            inp.dataset.projBidiBound = TARGET_KEY;
+            var handler = function() {{ applyDir(inp); }};
+            inp.addEventListener('input', handler, false);
+            inp.addEventListener('keyup', handler, false);
+            inp.addEventListener('paste', function() {{ setTimeout(handler, 10); }}, false);
+            inp.addEventListener('focus', handler, false);
+          }}
+          return true;
+        }}
+
+        if (!attach()) {{
+          var tries = 0;
+          var t = setInterval(function() {{
+            tries++;
+            if (attach() || tries > 25) clearInterval(t);
+          }}, 60);
+        }}
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
+
+
+def _bind_afe_digits_only_input(input_key: str) -> None:
+    """
+    Restrict the AFE input field to digits only (no letters, symbols, or decimal points)
+    in real time on keydown / beforeinput / paste while preserving navigation & shortcut keys.
+    """
+    key_json = json.dumps(str(input_key), ensure_ascii=False)
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- afe-digits:{input_key} -->
+    <script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var TARGET_KEY = {key_json};
+        var DIGIT_RE = /^[0-9\\u0660-\\u0669\\u06F0-\\u06F9]+$/;
+        var ALLOWED_KEYS = {{
+          'Backspace': 1, 'Delete': 1, 'Tab': 1, 'Enter': 1, 'Escape': 1,
+          'ArrowLeft': 1, 'ArrowRight': 1, 'ArrowUp': 1, 'ArrowDown': 1,
+          'Home': 1, 'End': 1
+        }};
+
+        function attach() {{
+          var inp = pDoc.querySelector('.st-key-' + TARGET_KEY + ' input');
+          if (!inp) return false;
+          inp.setAttribute('inputmode', 'numeric');
+          inp.setAttribute('autocomplete', 'off');
+          if (inp.dataset.afeDigitsBound !== TARGET_KEY) {{
+            inp.dataset.afeDigitsBound = TARGET_KEY;
+            inp.addEventListener('keydown', function(ev) {{
+              if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+              if (ALLOWED_KEYS[ev.key]) return;
+              if (ev.key && ev.key.length === 1 && !DIGIT_RE.test(ev.key)) {{
+                ev.preventDefault();
+              }}
+            }}, true);
+            inp.addEventListener('beforeinput', function(ev) {{
+              if (ev.inputType && ev.inputType.indexOf('insert') === 0 && ev.data) {{
+                var clean = String(ev.data).replace(/[,\\u066C\\s]/g, '');
+                if (!clean || !DIGIT_RE.test(clean)) {{
+                  ev.preventDefault();
+                }}
+              }}
+            }}, true);
+            inp.addEventListener('paste', function(ev) {{
+              var clip = (ev.clipboardData || window.clipboardData);
+              var txt = clip ? String(clip.getData('text') || '').trim() : '';
+              var clean = txt.replace(/[,\\u066C\\s]/g, '');
+              if (!clean || !DIGIT_RE.test(clean)) {{
+                ev.preventDefault();
+              }}
+            }}, true);
+          }}
+          return true;
+        }}
+
+        if (!attach()) {{
+          var tries = 0;
+          var t = setInterval(function() {{
+            tries++;
+            if (attach() || tries > 25) clearInterval(t);
+          }}, 60);
+        }}
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
+
+
+def _bind_projects_mgr_exit_guard(
+    active_tab: str,
+    name_input_key: str = "",
+    afe_input_key: str = "",
+    orig_name: str = "",
+    orig_afe: str = "",
+    has_pending_confirm: bool = False,
+) -> None:
+    """
+    Locks Projects Manager selectbox inputs (`agr_proj_edit_select`, `agr_proj_del_select`)
+    as strictly read-only (no caret, no typing/erasing) and cleans up any legacy JS close listeners.
+    Unsaved-changes close protection is handled 100% in Python via `dismissible=False`
+    and the controlled `✕` button (`agr_proj_mgr_close_x_btn`).
+    """
+    _ = (active_tab, name_input_key, afe_input_key, orig_name, orig_afe, has_pending_confirm)
+    nonce_ns = time.time_ns()
+
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- proj-sel-lock:{nonce_ns} -->
+    <script>
+    (function() {{
+      try {{
+        var pWin = window.parent || window;
+        var pDoc = (pWin && pWin.document) ? pWin.document : document;
+
+        if (typeof pWin.__agrProjMgrGuardCleanup === 'function') {{
+          try {{ pWin.__agrProjMgrGuardCleanup(); }} catch (e) {{}}
+          pWin.__agrProjMgrGuardCleanup = null;
+        }}
+        pWin.__agrProjMgrGuardVer = 0;
+        var oldModal = pDoc.getElementById('agr-proj-unsaved-exit-modal');
+        if (oldModal && oldModal.parentNode) {{
+          oldModal.parentNode.removeChild(oldModal);
+        }}
+
+        function lockSelectboxInputs() {{
+          try {{
+            var sels = pDoc.querySelectorAll(
+              '.st-key-agr_proj_edit_select input, .st-key-agr_proj_del_select input'
+            );
+            for (var i = 0; i < sels.length; i++) {{
+              var inp = sels[i];
+              inp.readOnly = true;
+              inp.setAttribute('readonly', 'readonly');
+              inp.setAttribute('inputmode', 'none');
+              inp.setAttribute('tabindex', '-1');
+              inp.style.setProperty('caret-color', 'transparent', 'important');
+              inp.style.setProperty('user-select', 'none', 'important');
+              inp.style.setProperty('pointer-events', 'none', 'important');
+              if (inp.dataset.projSelLocked !== '1') {{
+                inp.dataset.projSelLocked = '1';
+                inp.addEventListener('keydown', function(e) {{
+                  if (e.key !== 'Escape' && e.key !== 'Tab' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') {{
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                }}, true);
+                inp.addEventListener('beforeinput', function(e) {{
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}, true);
+              }}
+            }}
+          }} catch (e) {{}}
+        }}
+
+        lockSelectboxInputs();
+        pWin.setTimeout(lockSelectboxInputs, 120);
+        pWin.setTimeout(lockSelectboxInputs, 380);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
 
 
 @st.dialog(
     "🏗️ إدارة أسماء المشاريع (Projects / Sites Manager)",
     width="medium",
-    dismissible=True,
-    on_dismiss=_dismiss_projects_manager_modal,
+    dismissible=False,
 )
 def _show_projects_manager_dialog() -> None:
     """
-    Redesigned Projects / Sites Manager modal with 3 cleanly separated modes:
-    1) Add Project Name
-    2) Rename Project Name (completely separate from delete)
+    Projects / Sites Manager modal with 3 cleanly separated modes:
+    1) Add Project Name & AFE (ميزانية المشروع) side-by-side
+    2) Edit Project Name & AFE (ميزانية المشروع) side-by-side (preserving linked Work Orders)
     3) Remove Project Name from Project/Site dropdown (with whistle + red warning confirmation)
     """
+    st.session_state.setdefault("proj_mgmt_version", 0)
+    pm_ver = int(st.session_state.get("proj_mgmt_version", 0))
+
     st.markdown(
         """<style>
         /* Balanced Compact RTL Layout for Projects / Sites Manager Dialog (Zero Overlap, Dynamic Height) */
         [data-testid="stDialog"]:has(.proj-mgr-dialog-marker) {
             overflow-y: auto !important;
+            background: rgba(2, 6, 23, 0.62) !important;
         }
         [data-testid="stDialog"]:has(.proj-mgr-dialog-marker) > div {
             align-items: safe center !important;
@@ -5949,11 +6377,16 @@ def _show_projects_manager_dialog() -> None:
             max-height: none !important;
             overflow: visible !important;
             margin: auto !important;
+            background: linear-gradient(160deg, #0b2926 0%, #0f3d38 52%, #134e4a 100%) !important;
+            border: 2px solid rgba(45, 212, 191, 0.55) !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(94, 234, 212, 0.22) !important;
         }
         [role="dialog"]:has(.proj-mgr-dialog-marker) > div {
             height: auto !important;
             max-height: none !important;
             overflow: visible !important;
+            background: transparent !important;
         }
         .proj-mgr-pills-wrap {
             display: flex;
@@ -5984,6 +6417,9 @@ def _show_projects_manager_dialog() -> None:
         [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stLayoutWrapper"] > div[style*="border"] {
             padding: 0.75rem 0.90rem !important;
             box-sizing: border-box !important;
+            background: rgba(6, 30, 28, 0.48) !important;
+            border-color: rgba(45, 212, 191, 0.38) !important;
+            border-radius: 12px !important;
         }
         [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stWidgetLabel"],
         [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stWidgetLabel"] p,
@@ -5996,12 +6432,38 @@ def _show_projects_manager_dialog() -> None:
             unicode-bidi: plaintext !important;
         }
         [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stTextInput"] input {
-            direction: rtl !important;
+            font-size: 1.18rem !important;
+            font-weight: 700 !important;
+            min-height: 44px !important;
+            line-height: 1.35 !important;
+        }
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [class*="st-key-agr_proj_add_afe_"] input,
+        [role="dialog"]:has(.proj-mgr-dialog-marker) [class*="st-key-agr_proj_edit_afe_"] input {
+            direction: ltr !important;
             text-align: right !important;
+            font-variant-numeric: tabular-nums !important;
+            font-size: 1.18rem !important;
+            font-weight: 700 !important;
         }
         [role="dialog"]:has(.proj-mgr-dialog-marker) [data-testid="stButton"] button {
             min-height: 38px !important;
             padding: 0.30rem 0.75rem !important;
+        }
+        /* Non-editable Selectbox: user selects from dropdown only (no text cursor or erasing) */
+        .st-key-agr_proj_edit_select [data-baseweb="select"],
+        .st-key-agr_proj_del_select [data-baseweb="select"],
+        .st-key-agr_proj_edit_select [data-baseweb="select"] *,
+        .st-key-agr_proj_del_select [data-baseweb="select"] * {
+            cursor: pointer !important;
+            user-select: none !important;
+            -webkit-user-select: none !important;
+        }
+        .st-key-agr_proj_edit_select input,
+        .st-key-agr_proj_del_select input {
+            caret-color: transparent !important;
+            pointer-events: none !important;
+            user-select: none !important;
+            -webkit-user-select: none !important;
         }
         .proj-mgr-card-hdr {
             padding: 6px 12px;
@@ -6066,20 +6528,29 @@ def _show_projects_manager_dialog() -> None:
             padding: 2px 2px;
             line-height: 1.45;
         }
+        /* RULE_05: Primary Execution Buttons (Red before execution -> Green RULE_01 on completion) */
+        .st-key-agr_proj_add_btn button,
+        .st-key-agr_proj_save_edit_btn button,
         .st-key-agr_proj_req_del_btn button {
-            background: linear-gradient(135deg, #b91c1c 0%, #991b1b 100%) !important;
+            background: linear-gradient(135deg, #C62828 0%, #991b1b 100%) !important;
             color: #ffffff !important;
             border: 1.5px solid #fca5a5 !important;
-            font-weight: 800 !important;
+            font-weight: 900 !important;
             border-radius: 8px !important;
-            min-height: 38px !important;
+            min-height: 40px !important;
+            box-shadow: 0 4px 12px rgba(198, 40, 40, 0.32) !important;
         }
+        .st-key-agr_proj_add_btn button:hover,
+        .st-key-agr_proj_save_edit_btn button:hover,
         .st-key-agr_proj_req_del_btn button:hover {
             background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
             filter: brightness(1.06) !important;
         }
+        /* RULE_02: Confirmation Buttons (Red #C62828 Confirm / Neutral Gray Cancel) */
+        .st-key-proj_add_confirm_btn button,
+        .st-key-proj_edit_confirm_btn button,
         .st-key-proj_del_confirm_btn button {
-            background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
+            background: linear-gradient(135deg, #C62828 0%, #991b1b 100%) !important;
             color: #ffffff !important;
             border: 2px solid #ffffff !important;
             font-weight: 900 !important;
@@ -6087,34 +6558,121 @@ def _show_projects_manager_dialog() -> None:
             min-height: 40px !important;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35) !important;
         }
+        .st-key-proj_add_confirm_btn button:hover,
+        .st-key-proj_edit_confirm_btn button:hover,
         .st-key-proj_del_confirm_btn button:hover {
             background: linear-gradient(135deg, #b91c1c 0%, #7f1d1d 100%) !important;
         }
+        .st-key-proj_add_cancel_btn button,
+        .st-key-proj_edit_cancel_btn button,
         .st-key-proj_del_cancel_btn button {
-            background: #000000 !important;
+            background: #475569 !important;
             color: #ffffff !important;
-            border: 1.5px solid rgba(255, 255, 255, 0.78) !important;
+            border: 1.5px solid #cbd5e1 !important;
             font-weight: 800 !important;
             border-radius: 8px !important;
             min-height: 40px !important;
         }
-        .st-key-proj_del_cancel_btn button:hover {
-            background: #18181b !important;
+        .st-key-proj_add_cancel_btn button:hover,
+        .st-key-proj_edit_cancel_btn button:hover,
+        .st-key-proj_del_cancel_btn button:hover,
+        .st-key-proj_exit_stay_btn button:hover {
+            background: #334155 !important;
+        }
+        .st-key-agr_proj_mgr_close_x_btn button {
+            background: rgba(185, 28, 28, 0.32) !important;
+            color: #fecaca !important;
+            border: 1.5px solid rgba(248, 113, 113, 0.72) !important;
+            font-size: 0.92rem !important;
+            font-weight: 900 !important;
+            white-space: nowrap !important;
+            border-radius: 8px !important;
+            padding: 0.25rem 0.65rem !important;
+            min-height: 38px !important;
+            height: 100% !important;
+        }
+        .st-key-agr_proj_mgr_close_x_btn button:hover {
+            background: #C62828 !important;
+            color: #ffffff !important;
+            border-color: #ffffff !important;
+        }
+        .st-key-agr_proj_exit_backdrop,
+        .st-key-agr_proj_del_backdrop {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            z-index: 999999 !important;
+            background: rgba(9, 13, 24, 0.82) !important;
+            backdrop-filter: blur(5px) !important;
+            -webkit-backdrop-filter: blur(5px) !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            padding: 20px !important;
+            margin: 0 !important;
+            pointer-events: auto !important;
+        }
+        .st-key-agr_proj_exit_card,
+        .st-key-agr_proj_del_card {
+            width: min(510px, 92vw) !important;
+            max-width: 510px !important;
+            margin: auto !important;
+            background: linear-gradient(155deg, #b91c1c 0%, #881313 55%, #5c0b0b 100%) !important;
+            border: 2.5px solid #fecaca !important;
+            border-radius: 16px !important;
+            padding: 20px 22px 18px 22px !important;
+            box-shadow: 0 28px 70px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(254, 202, 202, 0.35), 0 0 36px rgba(220, 38, 38, 0.45) !important;
+            color: #ffffff !important;
+        }
+        .st-key-proj_exit_save_btn button {
+            background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #bbf7d0 !important;
+            font-weight: 900 !important;
+            font-size: 0.94rem !important;
+            border-radius: 9px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38) !important;
+        }
+        .st-key-proj_exit_save_btn button:hover {
+            background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%) !important;
+        }
+        .st-key-proj_exit_discard_btn button {
+            background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #ffffff !important;
+            font-weight: 900 !important;
+            font-size: 0.94rem !important;
+            border-radius: 9px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38) !important;
+        }
+        .st-key-proj_exit_discard_btn button:hover {
+            background: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%) !important;
+        }
+        .st-key-proj_exit_stay_btn button {
+            background: linear-gradient(135deg, #334155 0%, #1e293b 100%) !important;
+            color: #ffffff !important;
+            border: 1.5px solid #cbd5e1 !important;
+            font-weight: 800 !important;
+            font-size: 0.94rem !important;
+            border-radius: 9px !important;
+            min-height: 42px !important;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32) !important;
         }
         </style><div class="proj-mgr-dialog-marker" style="display:none;"></div>""",
         unsafe_allow_html=True,
     )
-
-    if st.session_state.pop("_agr_clear_proj_add_input", False):
-        st.session_state["agr_proj_add_input"] = ""
 
     if "agr_proj_mgr_tab" not in st.session_state:
         st.session_state["agr_proj_mgr_tab"] = "add"
 
     active_tab = str(st.session_state.get("agr_proj_mgr_tab") or "add")
 
-    # ── Top Navigation Bar (3 Separate Modes: Add | Rename | Remove from List) ──
-    nav_c1, nav_c2, nav_c3 = st.columns([1.0, 1.0, 1.38], gap="small")
+    # ── Top Navigation Bar (3 Separate Modes + Controlled Close '✕ خروج' Button) ──
+    nav_c1, nav_c2, nav_c3, nav_close = st.columns([1.0, 1.0, 1.28, 0.62], gap="small")
     with nav_c1:
         if st.button(
             "➕ إضافة اسم مشروع",
@@ -6124,6 +6682,9 @@ def _show_projects_manager_dialog() -> None:
         ):
             st.session_state["agr_proj_mgr_tab"] = "add"
             st.session_state["agr_proj_pending_del_name"] = ""
+            st.session_state["agr_proj_pending_add"] = None
+            st.session_state["agr_proj_pending_edit"] = None
+            st.session_state["agr_proj_confirm_exit"] = False
             st.rerun()
     with nav_c2:
         if st.button(
@@ -6134,6 +6695,10 @@ def _show_projects_manager_dialog() -> None:
         ):
             st.session_state["agr_proj_mgr_tab"] = "edit"
             st.session_state["agr_proj_pending_del_name"] = ""
+            st.session_state["agr_proj_pending_add"] = None
+            st.session_state["agr_proj_pending_edit"] = None
+            st.session_state["agr_proj_confirm_exit"] = False
+            st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
             st.rerun()
     with nav_c3:
         if st.button(
@@ -6144,7 +6709,18 @@ def _show_projects_manager_dialog() -> None:
         ):
             st.session_state["agr_proj_mgr_tab"] = "delete"
             st.session_state["agr_proj_pending_del_name"] = ""
+            st.session_state["agr_proj_pending_add"] = None
+            st.session_state["agr_proj_pending_edit"] = None
+            st.session_state["agr_proj_confirm_exit"] = False
+            st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
             st.rerun()
+    with nav_close:
+        close_x_clicked = st.button(
+            "✕ خروج",
+            key="agr_proj_mgr_close_x_btn",
+            help="إغلاق نافذة إدارة أسماء المشاريع",
+            **_BTN_STRETCH_KWARGS,
+        )
 
     _render_toast_banner("panel")
 
@@ -6171,34 +6747,113 @@ def _show_projects_manager_dialog() -> None:
             if _ps:
                 proj_wo_counts[_ps] = proj_wo_counts.get(_ps, 0) + 1
 
+    exit_warn_slot = st.container()
+
+    guard_name_key = ""
+    guard_afe_key = ""
+    guard_orig_name = ""
+    guard_orig_afe = ""
+    guard_has_pending = False
+    is_dirty_now = False
+    exit_save_callback = None
+
+    def _norm_afe_cmp(raw_s: Any) -> str:
+        s = str(raw_s or "").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789"))
+        return s.replace(",", "").replace("٬", "").replace(" ", "").replace("\u00a0", "").strip()
+
     # ═════════════════════════════════════════════════════════════════════════
-    # MODE 1: Add New Project Name
+    # MODE 1: Add New Project Name + AFE (ميزانية المشروع)
     # ═════════════════════════════════════════════════════════════════════════
     if active_tab == "add":
         with st.container(border=True):
             st.markdown(
                 '<div class="proj-mgr-card-hdr proj-mgr-hdr-add" dir="auto">'
-                '<span>➕ إضافة اسم مشروع جديد</span>'
+                '<span>➕ إضافة مشروع جديد وميزانيته (AFE)</span>'
                 '<span style="font-size:0.78rem; opacity:0.9;">يظهر في قائمة Project / Site</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
-            new_proj_val = st.text_input(
-                "اسم المشروع / الموقع الجديد:",
-                placeholder="اكتب اسم المشروع أو الموقع...",
-                key="agr_proj_add_input",
-            )
-            if st.button("➕ إضافة إلى قائمة المشاريع", key="agr_proj_add_btn", type="primary", **_BTN_STRETCH_KWARGS):
+            add_name_key = f"agr_proj_add_name_v{pm_ver}"
+            add_afe_key = f"agr_proj_add_afe_v{pm_ver}"
+            guard_name_key = add_name_key
+            guard_afe_key = add_afe_key
+
+            add_c1, add_c2 = st.columns([1.45, 1.0], gap="small")
+            with add_c1:
+                new_proj_val = st.text_input(
+                    "اسم المشروع / الموقع الجديد:",
+                    placeholder="",
+                    key=add_name_key,
+                )
+            with add_c2:
+                new_afe_raw = st.text_input(
+                    "AFE (ميزانية المشروع):",
+                    placeholder="",
+                    key=add_afe_key,
+                    on_change=_format_afe_input_cb,
+                    args=(add_afe_key,),
+                )
+            _bind_project_name_auto_bidi(add_name_key, new_proj_val)
+            _bind_afe_digits_only_input(add_afe_key)
+
+            is_dirty_now = bool(str(new_proj_val or "").strip()) or bool(_norm_afe_cmp(new_afe_raw))
+
+            def _execute_add_save() -> None:
                 cleaned_new = " ".join(str(new_proj_val or "").split()).strip()
-                is_dup = bool(cleaned_new) and any(p.lower() == cleaned_new.lower() for p in projects_list)
+                parsed_new_afe = parse_afe_value(new_afe_raw)
+
+                # Mandatory Completeness Validation (Rule_03)
+                if not cleaned_new and parsed_new_afe is None:
+                    st.session_state["agr_proj_mgr_error"] = (
+                        "⚠️ يرجى استكمال اسم المشروع وقيمة AFE (ميزانية المشروع) قبل الحفظ."
+                    )
+                    st.session_state["agr_proj_val_alert"] = {
+                        "title": "⚠️ تنبيه — حقول إلزامية ناقصة (Rule_03)",
+                        "main": "لا يمكن الحفظ قبل إدخال اسم المشروع وميزانية المشروع (AFE).",
+                        "sub": "يرجى إدخال اسم المشروع ثم إدخال قيمة رقمية صحيحة وموجبة في حقل AFE (ميزانية المشروع).",
+                        "target_key": add_name_key,
+                    }
+                    st.rerun()
+                if not cleaned_new:
+                    st.session_state["agr_proj_mgr_error"] = "⚠️ يرجى إدخال اسم المشروع قبل الحفظ."
+                    st.session_state["agr_proj_val_alert"] = {
+                        "title": "⚠️ تنبيه — اسم المشروع مطلوب (Rule_03)",
+                        "main": "يرجى إدخال اسم المشروع / الموقع قبل الحفظ.",
+                        "sub": "تم الإبقاء على قيمة AFE المدخلة — اضغط حسناً للعودة مباشرة إلى حقل اسم المشروع.",
+                        "target_key": add_name_key,
+                    }
+                    st.rerun()
+
+                is_dup = any(p.lower() == cleaned_new.lower() for p in projects_list)
                 if is_dup:
                     st.session_state["agr_proj_dup_alert_name"] = cleaned_new
-                    st.session_state["agr_proj_dup_alert_key"] = "agr_proj_add_input"
+                    st.session_state["agr_proj_dup_alert_key"] = add_name_key
                     st.rerun()
-                ok, msg, _saved = add_project_name(new_proj_val)
+
+                if parsed_new_afe is None:
+                    _afe_empty = not str(new_afe_raw or "").strip()
+                    _afe_reason = (
+                        "حقل AFE (ميزانية المشروع) فارغ — يرجى إدخال ميزانية المشروع قبل الحفظ."
+                        if _afe_empty
+                        else "قيمة AFE (ميزانية المشروع) غير صالحة — يرجى إدخال أرقام صحيحة موجبة فقط بدون كسور عشرية أو حروف."
+                    )
+                    st.session_state["agr_proj_mgr_error"] = f"⚠️ {_afe_reason}"
+                    st.session_state["agr_proj_val_alert"] = {
+                        "title": "⚠️ تنبيه — حقل AFE (ميزانية المشروع) مطلوب (Rule_03)",
+                        "main": _afe_reason,
+                        "sub": "تم الإبقاء على اسم المشروع المدخل — اضغط حسناً للعودة مباشرة إلى حقل AFE (ميزانية المشروع).",
+                        "target_key": add_afe_key,
+                    }
+                    st.rerun()
+
+                ok, msg, _saved = add_project_name(cleaned_new, afe=parsed_new_afe)
                 if ok:
-                    show_success_banner(f"تم إضافة اسم المشروع: {cleaned_new}", scope="panel")
-                    st.session_state["_agr_clear_proj_add_input"] = True
+                    afe_fmt = format_afe_value(parsed_new_afe)
+                    show_success_banner(
+                        f"تمت إضافة المشروع '{cleaned_new}' (AFE: {afe_fmt}) بنجاح",
+                        scope="panel",
+                    )
+                    st.session_state["proj_mgmt_version"] = pm_ver + 1
                     cur_form_proj = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
                     if not cur_form_proj or cur_form_proj == _PROJECT_NONE_OPTION:
                         st.session_state["_agr_pending_project_site_val"] = cleaned_new
@@ -6206,79 +6861,181 @@ def _show_projects_manager_dialog() -> None:
                     st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
                 st.rerun()
 
+            exit_save_callback = _execute_add_save
+
+            if st.button("➕ إضافة إلى قائمة المشاريع", key="agr_proj_add_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                _execute_add_save()
+
     # ═════════════════════════════════════════════════════════════════════════
-    # MODE 2: Rename Existing Project Name (Completely Separate from Delete)
+    # MODE 2: Edit Existing Project Name & AFE (Completely Separate from Delete)
     # ═════════════════════════════════════════════════════════════════════════
     elif active_tab == "edit":
         with st.container(border=True):
             st.markdown(
                 '<div class="proj-mgr-card-hdr proj-mgr-hdr-edit" dir="auto">'
-                '<span>✏️ تعديل اسم مشروع</span>'
-                '<span style="font-size:0.78rem; opacity:0.9;">Rename Project / Site</span>'
+                '<span>✏️ تعديل اسم المشروع وميزانيته (AFE)</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Edit Project & AFE</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
             if not projects_list:
                 st.info("ℹ️ لا توجد مشاريع مسجلة حالياً. انتقل إلى تبويب «➕ إضافة اسم مشروع» لإضافة أول مشروع.")
             else:
+                edit_options: List[str] = [_PROJ_MGR_NONE_OPTION] + projects_list
                 _pending_edit_sel = st.session_state.pop("_agr_pending_proj_edit_select", None)
-                if _pending_edit_sel and _pending_edit_sel in projects_list:
+                if _pending_edit_sel and _pending_edit_sel in edit_options:
                     st.session_state["agr_proj_edit_select"] = _pending_edit_sel
                 elif (
-                    "agr_proj_edit_select" in st.session_state
-                    and st.session_state["agr_proj_edit_select"] not in projects_list
+                    "agr_proj_edit_select" not in st.session_state
+                    or st.session_state["agr_proj_edit_select"] not in edit_options
                 ):
-                    st.session_state["agr_proj_edit_select"] = projects_list[0]
+                    st.session_state["agr_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
 
                 sel_proj = st.selectbox(
-                    "اختر المشروع المراد تعديل اسمه:",
-                    options=projects_list,
+                    "اختر المشروع المراد تعديله:",
+                    options=edit_options,
                     key="agr_proj_edit_select",
                 )
-                linked_cnt = proj_wo_counts.get(sel_proj.strip().lower(), 0)
-                st.markdown(
-                    f'<div class="proj-mgr-rtl-caption" dir="rtl">📌 مرتبط حالياً بـ <strong>{linked_cnt}</strong> أمر عمل محفوظ.</div>',
-                    unsafe_allow_html=True,
-                )
-
-                rename_key = f"agr_proj_rename_input_{hash(sel_proj) & 0xFFFFFFFF}"
-                if rename_key not in st.session_state:
-                    st.session_state[rename_key] = sel_proj
-
-                renamed_val = st.text_input(
-                    "الاسم الجديد للمشروع:",
-                    key=rename_key,
-                )
-                cascade_chk = st.checkbox(
-                    "تحديث الاسم تلقائياً في جميع أوامر العمل السابقة المرتبطة به",
-                    value=True,
-                    key="agr_proj_cascade_chk",
-                )
-
-                if st.button("✏️ حفظ تعديل الاسم", key="agr_proj_save_edit_btn", type="primary", **_BTN_STRETCH_KWARGS):
-                    cleaned_ren = " ".join(str(renamed_val or "").split()).strip()
-                    is_ren_dup = (
-                        bool(cleaned_ren)
-                        and cleaned_ren.lower() != sel_proj.strip().lower()
-                        and any(p.lower() == cleaned_ren.lower() for p in projects_list)
+                if sel_proj == _PROJ_MGR_NONE_OPTION:
+                    st.markdown(
+                        '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ اختر اسم مشروع من القائمة أعلاه لتعديل اسمه وميزانيته (AFE).</div>',
+                        unsafe_allow_html=True,
                     )
-                    if is_ren_dup:
-                        st.session_state["agr_proj_dup_alert_name"] = cleaned_ren
-                        st.session_state["agr_proj_dup_alert_key"] = rename_key
+                else:
+                    linked_cnt = proj_wo_counts.get(sel_proj.strip().lower(), 0)
+                    cur_proj_afe = get_project_afe(sel_proj)
+                    cur_afe_caption = format_afe_value(cur_proj_afe, unset_text="غير محدد")
+                    st.markdown(
+                        f'<div class="proj-mgr-rtl-caption" dir="rtl">'
+                        f'📌 مرتبط حالياً بـ <strong>{linked_cnt}</strong> أمر عمل محفوظ'
+                        f' &nbsp;|&nbsp; 💰 AFE الحالي: <strong dir="ltr">{html.escape(cur_afe_caption)}</strong>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+
+                    _sel_hash = hashlib.md5(sel_proj.encode("utf-8")).hexdigest()[:8]
+                    edit_name_key = f"agr_proj_edit_name_{_sel_hash}_v{pm_ver}"
+                    edit_afe_key = f"agr_proj_edit_afe_{_sel_hash}_v{pm_ver}"
+                    orig_edit_afe_str = format_afe_value(cur_proj_afe) if cur_proj_afe is not None else ""
+                    if edit_name_key not in st.session_state:
+                        st.session_state[edit_name_key] = sel_proj
+                    if edit_afe_key not in st.session_state:
+                        st.session_state[edit_afe_key] = orig_edit_afe_str
+
+                    guard_name_key = edit_name_key
+                    guard_afe_key = edit_afe_key
+                    guard_orig_name = sel_proj
+                    guard_orig_afe = orig_edit_afe_str
+
+                    edit_c1, edit_c2 = st.columns([1.45, 1.0], gap="small")
+                    with edit_c1:
+                        renamed_val = st.text_input(
+                            "اسم المشروع:",
+                            placeholder="",
+                            key=edit_name_key,
+                        )
+                    with edit_c2:
+                        edit_afe_raw = st.text_input(
+                            "AFE (ميزانية المشروع):",
+                            placeholder="",
+                            key=edit_afe_key,
+                            on_change=_format_afe_input_cb,
+                            args=(edit_afe_key,),
+                        )
+                    _bind_project_name_auto_bidi(edit_name_key, renamed_val)
+                    _bind_afe_digits_only_input(edit_afe_key)
+
+                    is_dirty_now = (
+                        str(renamed_val or "") != str(sel_proj)
+                        or _norm_afe_cmp(edit_afe_raw) != _norm_afe_cmp(orig_edit_afe_str)
+                    )
+
+                    st.markdown(
+                        """<div dir="rtl" style="padding:6px 10px; border-radius:8px;
+                            background:rgba(30, 58, 138, 0.24); border:1px solid rgba(96, 165, 250, 0.45);
+                            color:#dbeafe; font-size:0.82rem; font-weight:700; text-align:right; line-height:1.45;">
+                            ℹ️ <strong>ملاحظة:</strong> يتم تحديث اسم المشروع تلقائياً في جميع أوامر العمل السابقة المرتبطة به عند الحفظ.
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+
+                    def _execute_edit_save() -> None:
+                        cleaned_ren = " ".join(str(renamed_val or "").split()).strip()
+                        parsed_edit_afe = parse_afe_value(edit_afe_raw)
+
+                        # Mandatory Completeness Validation (Rule_03)
+                        if not cleaned_ren and parsed_edit_afe is None:
+                            st.session_state["agr_proj_mgr_error"] = (
+                                "⚠️ يرجى استكمال اسم المشروع وقيمة AFE (ميزانية المشروع) قبل الحفظ."
+                            )
+                            st.session_state["agr_proj_val_alert"] = {
+                                "title": "⚠️ تنبيه — حقول إلزامية ناقصة (Rule_03)",
+                                "main": "لا يمكن حفظ التعديلات قبل إدخال اسم المشروع وميزانية المشروع (AFE).",
+                                "sub": "يرجى إدخال اسم المشروع وقيمة رقمية صحيحة وموجبة لحقل AFE (ميزانية المشروع).",
+                                "target_key": edit_name_key,
+                            }
+                            st.rerun()
+                        if not cleaned_ren:
+                            st.session_state["agr_proj_mgr_error"] = "⚠️ يرجى إدخال اسم المشروع قبل الحفظ."
+                            st.session_state["agr_proj_val_alert"] = {
+                                "title": "⚠️ تنبيه — اسم المشروع مطلوب (Rule_03)",
+                                "main": "يرجى إدخال اسم المشروع قبل حفظ التعديلات.",
+                                "sub": "تم الإبقاء على قيمة AFE المدخلة — اضغط حسناً للعودة مباشرة إلى حقل اسم المشروع.",
+                                "target_key": edit_name_key,
+                            }
+                            st.rerun()
+
+                        is_ren_dup = (
+                            cleaned_ren.lower() != sel_proj.strip().lower()
+                            and any(p.lower() == cleaned_ren.lower() for p in projects_list)
+                        )
+                        if is_ren_dup:
+                            st.session_state["agr_proj_dup_alert_name"] = cleaned_ren
+                            st.session_state["agr_proj_dup_alert_key"] = edit_name_key
+                            st.rerun()
+
+                        if parsed_edit_afe is None:
+                            _afe_empty = not str(edit_afe_raw or "").strip()
+                            _afe_reason = (
+                                "حقل AFE (ميزانية المشروع) فارغ — يرجى إدخال ميزانية المشروع قبل حفظ التعديلات."
+                                if _afe_empty
+                                else "قيمة AFE (ميزانية المشروع) غير صالحة — يرجى إدخال أرقام صحيحة موجبة فقط بدون كسور عشرية أو حروف."
+                            )
+                            st.session_state["agr_proj_mgr_error"] = f"⚠️ {_afe_reason}"
+                            st.session_state["agr_proj_val_alert"] = {
+                                "title": "⚠️ تنبيه — حقل AFE (ميزانية المشروع) مطلوب (Rule_03)",
+                                "main": _afe_reason,
+                                "sub": "تم الإبقاء على اسم المشروع المدخل — اضغط حسناً للعودة مباشرة إلى حقل AFE (ميزانية المشروع).",
+                                "target_key": edit_afe_key,
+                            }
+                            st.rerun()
+
+                        ok, msg, _upd_cnt = update_project_details(
+                            sel_proj,
+                            cleaned_ren,
+                            parsed_edit_afe,
+                            update_existing_wos=True,
+                        )
+                        if ok:
+                            new_clean = cleaned_ren
+                            afe_fmt = format_afe_value(parsed_edit_afe)
+                            st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
+                            show_success_banner(
+                                f"تم حفظ تعديلات المشروع '{new_clean}' (AFE: {afe_fmt}) بنجاح",
+                                scope="panel",
+                            )
+                            st.session_state["proj_mgmt_version"] = pm_ver + 1
+                            if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_proj.strip().lower():
+                                st.session_state["_agr_pending_project_site_val"] = new_clean
+                            st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
+                        else:
+                            st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
                         st.rerun()
-                    ok, msg, _upd_cnt = rename_project_name(
-                        sel_proj, renamed_val, update_existing_wos=cascade_chk
-                    )
-                    if ok:
-                        new_clean = cleaned_ren
-                        st.session_state["agr_proj_mgr_notice"] = f"✅ {msg}"
-                        show_success_banner(f"تم تعديل اسم المشروع إلى '{new_clean}' بنجاح", scope="panel")
-                        if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_proj.strip().lower():
-                            st.session_state["_agr_pending_project_site_val"] = new_clean
-                        st.session_state["_agr_pending_proj_edit_select"] = new_clean
-                    else:
-                        st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
-                    st.rerun()
+
+                    exit_save_callback = _execute_edit_save
+
+                    if st.button("💾 حفظ تعديلات المشروع", key="agr_proj_save_edit_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                        _execute_edit_save()
 
     # ═════════════════════════════════════════════════════════════════════════
     # MODE 3: Remove Project Name from Dropdown (Independent from Project/WOs)
@@ -6306,25 +7063,39 @@ def _show_projects_manager_dialog() -> None:
                     unsafe_allow_html=True,
                 )
             else:
-                if (
-                    "agr_proj_del_select" in st.session_state
-                    and st.session_state["agr_proj_del_select"] not in projects_list
+                del_options: List[str] = [_PROJ_MGR_NONE_OPTION] + projects_list
+                _pending_del_sel = st.session_state.pop("_agr_pending_proj_del_select", None)
+                if _pending_del_sel and _pending_del_sel in del_options:
+                    st.session_state["agr_proj_del_select"] = _pending_del_sel
+                elif (
+                    "agr_proj_del_select" not in st.session_state
+                    or st.session_state["agr_proj_del_select"] not in del_options
                 ):
-                    st.session_state["agr_proj_del_select"] = projects_list[0]
+                    st.session_state["agr_proj_del_select"] = _PROJ_MGR_NONE_OPTION
 
                 sel_del_proj = st.selectbox(
                     "اختر اسم المشروع المراد إزالته من القائمة المنسدلة:",
-                    options=projects_list,
+                    options=del_options,
                     key="agr_proj_del_select",
                 )
-                del_linked_cnt = proj_wo_counts.get(sel_del_proj.strip().lower(), 0)
-                st.markdown(
-                    f'<div class="proj-mgr-rtl-caption" dir="rtl">📄 عدد أوامر العمل المحفوظة باسم هذا المشروع: <strong>{del_linked_cnt}</strong> (ستبقى محفوظة بالكامل).</div>',
-                    unsafe_allow_html=True,
-                )
+                if sel_del_proj == _PROJ_MGR_NONE_OPTION:
+                    st.session_state["agr_proj_pending_del_name"] = ""
+                    st.markdown(
+                        '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ اختر اسم مشروع من القائمة أعلاه لتفعيل خيار الحذف من القائمة.</div>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    del_linked_cnt = proj_wo_counts.get(sel_del_proj.strip().lower(), 0)
+                    st.markdown(
+                        f'<div class="proj-mgr-rtl-caption" dir="rtl">📄 عدد أوامر العمل المحفوظة باسم هذا المشروع: <strong>{del_linked_cnt}</strong> (ستبقى محفوظة بالكامل).</div>',
+                        unsafe_allow_html=True,
+                    )
 
-                pending_del_proj = str(st.session_state.get("agr_proj_pending_del_name") or "").strip()
-                if pending_del_proj != sel_del_proj:
+                    pending_del_proj = str(st.session_state.get("agr_proj_pending_del_name") or "").strip()
+                    if pending_del_proj and pending_del_proj != sel_del_proj:
+                        st.session_state["agr_proj_pending_del_name"] = ""
+                        pending_del_proj = ""
+
                     if st.button(
                         "🗑️ حذف اسم المشروع من القائمة",
                         key="agr_proj_req_del_btn",
@@ -6333,53 +7104,119 @@ def _show_projects_manager_dialog() -> None:
                         st.session_state["agr_proj_pending_del_name"] = sel_del_proj
                         st.session_state["play_delete_proj_beep"] = True
                         st.rerun()
-                else:
-                    # Play whistle warning sound once & display compact RTL red confirmation box
-                    if st.session_state.get("play_delete_proj_beep", False):
-                        st.session_state["play_delete_proj_beep"] = False
-                        play_warning_sound(force=True)
-                    st.markdown(
-                        f"""<div dir="rtl" style="padding:8px 12px; margin:2px 0 4px 0; border-radius:10px;
-                            background:linear-gradient(145deg, #dc3545 0%, #b91c1c 100%);
-                            border:2px solid #fca5a5; color:#ffffff; text-align:center;
-                            box-shadow:0 6px 18px rgba(220, 53, 69, 0.42);">
-                            <div style="font-size:0.96rem; font-weight:900; margin-bottom:2px;">
-                                ⚠️ تأكيد حذف اسم المشروع من القائمة المنسدلة
-                            </div>
-                            <div style="font-size:0.88rem; font-weight:800;">
-                                هل أنت متأكد من إزالة <strong>'{html.escape(sel_del_proj)}'</strong> من قائمة Project / Site؟
-                            </div>
-                            <div style="font-size:0.78rem; font-weight:600; color:#fee2e2; margin-top:2px;">
-                                لن يتم حذف المشروع أو أوامر العمل السابقة — سيختفي الاسم فقط من اختيارات القائمة المنسدلة.
-                            </div>
-                        </div>""",
-                        unsafe_allow_html=True,
-                    )
-                    dc1, dc2 = st.columns(2, gap="small")
-                    with dc1:
-                        if st.button("إلغاء", key="proj_del_cancel_btn", **_BTN_STRETCH_KWARGS):
-                            st.session_state["agr_proj_pending_del_name"] = ""
-                            st.rerun()
-                    with dc2:
-                        if st.button("تأكيد الحذف", key="proj_del_confirm_btn", **_BTN_STRETCH_KWARGS):
-                            ok, msg = delete_project_name(sel_del_proj)
-                            if ok:
-                                st.session_state["agr_proj_mgr_notice"] = f"🗑️ {msg}"
-                                show_success_banner(f"تم حذف اسم المشروع '{sel_del_proj}' من القائمة بنجاح", scope="panel")
-                                if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_del_proj.strip().lower():
-                                    st.session_state["_agr_pending_project_site_val"] = _PROJECT_NONE_OPTION
-                            else:
-                                st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
-                            st.session_state["agr_proj_pending_del_name"] = ""
-                            st.rerun()
+
+                    if pending_del_proj == sel_del_proj and not st.session_state.get("agr_proj_confirm_exit", False):
+                        with exit_warn_slot:
+                            if st.session_state.pop("play_delete_proj_beep", False):
+                                play_warning_sound(force=True)
+                            with st.container(key="agr_proj_del_backdrop"):
+                                with st.container(key="agr_proj_del_card"):
+                                    st.markdown(
+                                        f"""<div dir="rtl" style="text-align:center; padding:2px 4px 10px 4px;
+                                            border-bottom:1.5px solid rgba(254, 202, 202, 0.35); margin-bottom:10px;">
+                                            <div style="font-size:1.15rem; font-weight:900; color:#ffffff; margin-bottom:8px;
+                                                letter-spacing:0.2px;">
+                                                ⚠️ تأكيد حذف اسم المشروع من القائمة المنسدلة
+                                            </div>
+                                            <div style="font-size:0.96rem; font-weight:800; color:#fef2f2; line-height:1.65;">
+                                                هل أنت متأكد من إزالة <strong>'{html.escape(sel_del_proj)}'</strong> من قائمة Project / Site؟
+                                            </div>
+                                            <div style="font-size:0.84rem; font-weight:600; color:#fecaca; margin-top:6px; line-height:1.5;">
+                                                لن يتم حذف المشروع أو أوامر العمل السابقة — سيختفي الاسم فقط من اختيارات القائمة المنسدلة.
+                                            </div>
+                                        </div>""",
+                                        unsafe_allow_html=True,
+                                    )
+                                    dc1, dc2 = st.columns(2, gap="small")
+                                    with dc1:
+                                        if st.button("تأكيد الحذف", key="proj_del_confirm_btn", **_BTN_STRETCH_KWARGS):
+                                            ok, msg = delete_project_name(sel_del_proj)
+                                            if ok:
+                                                st.session_state["agr_proj_mgr_notice"] = f"🗑️ {msg}"
+                                                show_success_banner(f"تم حذف اسم المشروع '{sel_del_proj}' من القائمة بنجاح", scope="panel")
+                                                st.session_state["proj_mgmt_version"] = pm_ver + 1
+                                                if str(st.session_state.get("agr_wo_project_site_input") or "").strip().lower() == sel_del_proj.strip().lower():
+                                                    st.session_state["_agr_pending_project_site_val"] = _PROJECT_NONE_OPTION
+                                                st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
+                                            else:
+                                                st.session_state["agr_proj_mgr_error"] = f"⚠️ {msg}"
+                                            st.session_state["agr_proj_pending_del_name"] = ""
+                                            st.rerun()
+                                    with dc2:
+                                        if st.button("إلغاء", key="proj_del_cancel_btn", **_BTN_STRETCH_KWARGS):
+                                            st.session_state["agr_proj_pending_del_name"] = ""
+                                            st.rerun()
+
+    if active_tab == "delete":
+        is_dirty_now = bool(str(st.session_state.get("agr_proj_pending_del_name") or "").strip())
+
+    # ── Controlled Close ('✕') Unsaved-Changes Guard (100% Python-enforced) ──
+    if close_x_clicked:
+        if not is_dirty_now:
+            _dismiss_projects_manager_modal()
+            st.rerun()
+        else:
+            st.session_state["agr_proj_confirm_exit"] = True
+            st.session_state["play_exit_proj_beep"] = True
+            st.rerun()
+
+    if st.session_state.get("agr_proj_confirm_exit", False):
+        if not is_dirty_now:
+            st.session_state["agr_proj_confirm_exit"] = False
+        else:
+            with exit_warn_slot:
+                if st.session_state.pop("play_exit_proj_beep", False):
+                    play_warning_sound(force=True)
+                with st.container(key="agr_proj_exit_backdrop"):
+                    with st.container(key="agr_proj_exit_card"):
+                        st.markdown(
+                            """<div dir="rtl" style="text-align:center; padding:2px 4px 10px 4px;
+                                border-bottom:1.5px solid rgba(254, 202, 202, 0.35); margin-bottom:10px;">
+                                <div style="font-size:1.15rem; font-weight:900; color:#ffffff; margin-bottom:8px;
+                                    letter-spacing:0.2px;">
+                                    ⚠️ تنبيه — لم يتم حفظ التعديلات
+                                </div>
+                                <div style="font-size:0.96rem; font-weight:800; color:#fef2f2; line-height:1.65;">
+                                    لقد قمت بإجراء تعديلات لم يتم حفظها بعد.
+                                    <br/>هل تريد الحفظ أم الخروج بدون حفظ؟
+                                </div>
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+                        if exit_save_callback is not None:
+                            ec1, ec2, ec3 = st.columns(3, gap="small")
+                            with ec1:
+                                if st.button("💾 حفظ", key="proj_exit_save_btn", **_BTN_STRETCH_KWARGS):
+                                    st.session_state["agr_proj_confirm_exit"] = False
+                                    exit_save_callback()
+                            with ec2:
+                                if st.button("خروج بدون حفظ", key="proj_exit_discard_btn", **_BTN_STRETCH_KWARGS):
+                                    _dismiss_projects_manager_modal()
+                                    st.rerun()
+                            with ec3:
+                                if st.button("عودة للتعديلات", key="proj_exit_stay_btn", **_BTN_STRETCH_KWARGS):
+                                    st.session_state["agr_proj_confirm_exit"] = False
+                                    st.rerun()
+                        else:
+                            ec2, ec3 = st.columns(2, gap="small")
+                            with ec2:
+                                if st.button("خروج بدون حفظ", key="proj_exit_discard_btn", **_BTN_STRETCH_KWARGS):
+                                    _dismiss_projects_manager_modal()
+                                    st.rerun()
+                            with ec3:
+                                if st.button("عودة للتعديلات", key="proj_exit_stay_btn", **_BTN_STRETCH_KWARGS):
+                                    st.session_state["agr_proj_confirm_exit"] = False
+                                    st.rerun()
 
     # ── Bottom Summary of Current Names in Project / Site Dropdown ──
     if projects_list:
         pills_html = "".join(
-            f'<span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; '
+            f'<span style="display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:999px; '
             f'background:rgba(30,58,138,0.28); border:1px solid rgba(96,165,250,0.45); color:#e2e8f0; '
             f'font-size:0.78rem; font-weight:700;">🏗️ {html.escape(p)} '
-            f'<span style="color:#93c5fd;">({proj_wo_counts.get(p.strip().lower(), 0)} W.O)</span></span>'
+            f'<span style="color:#93c5fd;">({proj_wo_counts.get(p.strip().lower(), 0)} W.O)</span> '
+            f'<span style="color:#fde68a; font-variant-numeric:tabular-nums;" dir="auto">'
+            f'• AFE: {html.escape(format_afe_value(get_project_afe(p)))}</span></span>'
             for p in projects_list
         )
         st.markdown(
@@ -6402,10 +7239,32 @@ def _show_projects_manager_dialog() -> None:
         )
 
     dup_alert_name = str(st.session_state.pop("agr_proj_dup_alert_name", "") or "").strip()
-    dup_alert_key = str(st.session_state.pop("agr_proj_dup_alert_key", "agr_proj_add_input") or "agr_proj_add_input")
+    dup_alert_key = str(st.session_state.pop("agr_proj_dup_alert_key", f"agr_proj_add_name_v{pm_ver}") or f"agr_proj_add_name_v{pm_ver}")
     if dup_alert_name:
         play_warning_sound(force=True)
         _render_project_duplicate_error_modal(dup_alert_name, target_input_key=dup_alert_key)
+
+    val_alert = st.session_state.pop("agr_proj_val_alert", None)
+    if isinstance(val_alert, dict):
+        play_warning_sound(force=True)
+        _render_project_validation_alert_modal(
+            title_text=str(val_alert.get("title") or "⚠️ تنبيه — بيانات إلزامية ناقصة"),
+            main_msg=str(val_alert.get("main") or ""),
+            sub_msg=str(val_alert.get("sub") or ""),
+            target_input_key=str(val_alert.get("target_key") or f"agr_proj_add_name_v{pm_ver}"),
+        )
+
+    if active_tab == "delete" and bool(str(st.session_state.get("agr_proj_pending_del_name") or "").strip()):
+        guard_has_pending = True
+
+    _bind_projects_mgr_exit_guard(
+        active_tab=active_tab,
+        name_input_key=guard_name_key,
+        afe_input_key=guard_afe_key,
+        orig_name=guard_orig_name,
+        orig_afe=guard_orig_afe,
+        has_pending_confirm=guard_has_pending,
+    )
 
 
 def _dismiss_cost_plus_ai_modal() -> None:
@@ -9315,18 +10174,80 @@ def render_agreement_wo_section() -> None:
             font-size: 0.88rem !important;
             color: inherit !important;
         }
-        /* Crisp Orange Frame Around 'ادارة اسماء المشاريع' Button */
+        /* Distinct Emerald-Teal Pill Style for 'ادارة اسماء المشاريع' Button + Exact Vertical Alignment with Read-Only AFE Panel */
+        .st-key-agr_open_projects_mgr_btn,
+        .st-key-agr_open_projects_mgr_btn [data-testid="stButton"],
+        div[data-testid="stElementContainer"]:has(.wo-proj-afe-readonly-note),
+        div[data-testid="stMarkdownContainer"]:has(.wo-proj-afe-readonly-note),
+        div[data-testid="stMarkdown"]:has(.wo-proj-afe-readonly-note) {
+            margin-top: 0 !important;
+            margin-bottom: 0 !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+        }
         .st-key-agr_open_projects_mgr_btn button {
-            border: 2px solid #F97316 !important;
-            border-radius: 9px !important;
-            box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.25) !important;
-            font-weight: 800 !important;
-            transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease !important;
+            height: 42px !important;
+            min-height: 42px !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            margin: 0 !important;
+            background: linear-gradient(180deg, #14b8a6 0%, #0f766e 48%, #0a4f4a 100%) !important;
+            color: #FEF08A !important;
+            border-top: 3px solid #5eead4 !important;
+            border-left: 3px solid #2dd4bf !important;
+            border-right: 3px solid #2dd4bf !important;
+            border-bottom: 5px solid #042f2e !important;
+            border-radius: 12px !important;
+            box-shadow:
+                0 5px 0 #022c22,
+                0 9px 18px rgba(0, 0, 0, 0.55),
+                inset 0 2px 1px rgba(255, 255, 255, 0.40),
+                inset 0 -2px 4px rgba(0, 0, 0, 0.30) !important;
+            text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.78) !important;
+            font-weight: 900 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            box-sizing: border-box !important;
+            transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.12s ease, transform 0.10s ease !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button p,
+        .st-key-agr_open_projects_mgr_btn button span {
+            color: #FEF08A !important;
+            font-weight: 900 !important;
+            letter-spacing: 0.2px !important;
+            text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.78) !important;
         }
         .st-key-agr_open_projects_mgr_btn button:hover {
-            border-color: #FB923C !important;
-            box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.44) !important;
-            transform: translateY(-1px) !important;
+            background: linear-gradient(180deg, #2dd4bf 0%, #14b8a6 46%, #0f766e 100%) !important;
+            border-top-color: #ccfbf1 !important;
+            border-left-color: #99f6e4 !important;
+            border-right-color: #99f6e4 !important;
+            border-bottom-color: #064e3b !important;
+            box-shadow:
+                0 7px 0 #022c22,
+                0 12px 24px rgba(45, 212, 191, 0.45),
+                inset 0 2px 2px rgba(255, 255, 255, 0.50),
+                inset 0 -2px 4px rgba(0, 0, 0, 0.25) !important;
+            transform: translateY(-2px) !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:hover p,
+        .st-key-agr_open_projects_mgr_btn button:hover span {
+            color: #FFFFFF !important;
+        }
+        .st-key-agr_open_projects_mgr_btn button:active {
+            transform: translateY(3px) !important;
+            border-bottom-width: 3px !important;
+            box-shadow:
+                0 2px 0 #022c22,
+                0 3px 8px rgba(0, 0, 0, 0.45),
+                inset 0 2px 4px rgba(0, 0, 0, 0.35) !important;
+        }
+        .wo-proj-afe-readonly-note {
+            height: 42px !important;
+            min-height: 42px !important;
+            margin: 0 !important;
+            box-sizing: border-box !important;
         }
     </style>""",
         unsafe_allow_html=True,
@@ -9878,7 +10799,7 @@ def render_agreement_wo_section() -> None:
                             st.session_state["_agr_pending_wo_cancel_edit"] = True
                             st.rerun()
 
-                f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([1.15, 0.95, 1.55])
+                f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([0.95, 0.80, 2.25])
                 with f_r1_c1:
                     def _on_create_wo_no_change() -> None:
                         _cand_no = str(st.session_state.get("agr_wo_number_input") or "").strip()
@@ -9915,12 +10836,48 @@ def render_agreement_wo_section() -> None:
                         # Keep legacy / deleted project name visible when editing an older Work Order
                         proj_options.append(cur_proj_state)
 
-                    proj_sel_col, proj_btn_col = st.columns([2.75, 1.7], gap="small", vertical_alignment="bottom")
+                    proj_sel_col, proj_afe_col, proj_btn_col = st.columns(
+                        [1.85, 1.15, 1.15],
+                        gap="small",
+                        vertical_alignment="bottom",
+                    )
                     with proj_sel_col:
                         project_site_sel = st.selectbox(
                             "🏗️ Project / Site:",
                             options=proj_options,
                             key="agr_wo_project_site_input",
+                        )
+
+                    project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
+                    _sel_proj_afe = get_project_afe(project_site) if project_site else None
+                    _afe_is_set = _sel_proj_afe is not None
+                    _afe_note_text = (
+                        f"AFE: {format_afe_value(_sel_proj_afe)}"
+                        if _afe_is_set
+                        else "AFE: غير محدد"
+                    )
+                    _afe_bg = (
+                        "linear-gradient(135deg, rgba(120, 53, 15, 0.42) 0%, rgba(15, 23, 42, 0.86) 100%)"
+                        if _afe_is_set
+                        else "rgba(15, 23, 42, 0.72)"
+                    )
+                    _afe_border = "1.5px solid rgba(251, 191, 36, 0.62)" if _afe_is_set else "1.5px solid rgba(148, 163, 184, 0.40)"
+                    _afe_color = "#fde68a" if _afe_is_set else "#cbd5e1"
+
+                    with proj_afe_col:
+                        st.markdown(
+                            f'<div class="wo-proj-afe-readonly-note" dir="auto" '
+                            f'title="{html.escape(_afe_note_text)}" '
+                            f'style="height:42px; min-height:42px; margin:0; padding:0 10px; border-radius:9px; '
+                            f'background:{_afe_bg}; border:{_afe_border}; color:{_afe_color}; '
+                            f'display:flex; align-items:center; justify-content:center; '
+                            f'font-size:0.84rem; font-weight:800; line-height:1.25; '
+                            f'font-variant-numeric:tabular-nums; white-space:nowrap; '
+                            f'overflow:hidden; text-overflow:ellipsis; user-select:text; '
+                            f'cursor:default; box-sizing:border-box;">'
+                            f'💰&nbsp;{html.escape(_afe_note_text)}'
+                            f'</div>',
+                            unsafe_allow_html=True,
                         )
                     with proj_btn_col:
                         if st.button(
@@ -9930,9 +10887,9 @@ def render_agreement_wo_section() -> None:
                         ):
                             st.session_state["agr_projects_mgr_open"] = True
                             st.session_state["agr_proj_pending_del_name"] = ""
+                            st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
+                            st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
                             st.rerun()
-
-                    project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
 
                 f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
                 with f_r2_c1:
@@ -10862,7 +11819,7 @@ def render_agreement_wo_section() -> None:
                     if st.session_state.get("_agr_last_uploaded_json_token") != _cur_json_upload_token:
                         st.session_state["_agr_last_uploaded_json_token"] = _cur_json_upload_token
                         play_warning_sound(force=True)
-                    parsed_recs, parsed_projs, parse_err = parse_wo_backup_json_with_projects(
+                    parsed_recs, parsed_projs, parsed_afes, parse_err = parse_wo_backup_json_with_projects_and_afes(
                         restored_file.getvalue()
                     )
                     if parse_err:
@@ -10900,6 +11857,7 @@ def render_agreement_wo_section() -> None:
                                 "mode": "replace" if btn_replace_backup else "merge",
                                 "parsed_recs": parsed_recs,
                                 "parsed_projs": parsed_projs,
+                                "parsed_afes": parsed_afes,
                                 "file_name": str(restored_file.name or "backup.json"),
                                 "uploader_ver": restore_uploader_ver,
                             }
