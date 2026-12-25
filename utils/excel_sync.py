@@ -994,11 +994,14 @@ def check_wo_number_uniqueness(
     exclude_wo_id: str = "",
 ) -> Tuple[Optional[str], Optional[str]]:
     """
-    Check whether the canonical full Work Order number OR global serial S already exists
+    Check whether:
+      1) the canonical full Work Order number OR its first 3 segments (D, MM, YYYY) already exist, OR
+      2) global serial S already exists
     in saved history (excluding exclude_wo_id when editing an existing record).
-    Returns (duplicate_full_wo, duplicate_s_holder_wo).
+    Returns (duplicate_full_or_prefix_wo, duplicate_s_holder_wo).
     """
     target_norm_low = normalize_wo_number_canonical(canonical_wo).lower()
+    target_segs = parse_wo_number_segments(canonical_wo)
     excl = str(exclude_wo_id or "").strip()
     dup_full: Optional[str] = None
     dup_s_holder: Optional[str] = None
@@ -1012,9 +1015,12 @@ def check_wo_number_uniqueness(
         if not raw_no:
             continue
         other_norm = normalize_wo_number_canonical(raw_no)
-        if dup_full is None and other_norm.lower() == target_norm_low:
-            dup_full = other_norm
         other_segs = parse_wo_number_segments(raw_no)
+        if dup_full is None:
+            if other_norm.lower() == target_norm_low:
+                dup_full = other_norm
+            elif target_segs is not None and other_segs is not None and other_segs[:3] == target_segs[:3]:
+                dup_full = other_norm
         if dup_s_holder is None and other_segs is not None and other_segs[3] == int(s_val):
             dup_s_holder = other_norm
 

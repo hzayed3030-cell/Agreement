@@ -1347,109 +1347,315 @@ def _render_wo_rule03_alert_modal(
     render_html_iframe(modal_html, height=1, hidden=True)
 
 
-def _bind_wo_seg_numeric_guard(widget_keys: List[str], focus_key: str = "") -> None:
+def _bind_wo_seg_numeric_guard(
+    widget_keys: List[str],
+    focus_key: str = "",
+    dup_lock_key: str = "",
+    dup_frame_key: str = "",
+) -> None:
     """
     Enforce strict digits-only input on the 4 segmented Work Order Number boxes (D, MM, YYYY, S)
-    across keydown, beforeinput, input, and paste so letters/symbols/dashes can never be entered,
-    and optionally focus a target segment.
+    and numeric duration box by injecting a persistent parent-document capturing guard
+    (keydown, keypress, beforeinput, input, paste, drop, compositionend) that survives
+    Streamlit React re-renders and iframe reloads.
+    When `dup_lock_key` is non-empty, activates a visual flashing highlight (وميض) and strict
+    mouse/focus lock on the Work Order No. input until the duplicate value is corrected.
     """
     keys_json = json.dumps([str(k) for k in (widget_keys or []) if str(k).strip()], ensure_ascii=False)
     focus_json = json.dumps(str(focus_key or ""), ensure_ascii=False)
+    dup_lock_json = json.dumps(str(dup_lock_key or ""), ensure_ascii=False)
+    dup_frame_json = json.dumps(str(dup_frame_key or ""), ensure_ascii=False)
     nonce_ns = time.time_ns()
-    guard_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-seg-guard:{nonce_ns} --><script>
+    guard_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-seg-guard-v4:{nonce_ns} --><script>
     (function() {{
       try {{
         var pWin = window.parent || window;
         var pDoc = (pWin && pWin.document) ? pWin.document : document;
         var keys = {keys_json};
         var focusKey = {focus_json};
-        var allowedDigit = /^[0-9]$/;
-        var stripRe = /[^0-9]/g;
-        var arMap = {{'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9','۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9'}};
-        var navKeys = ['Backspace','Delete','Tab','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Enter','Escape'];
+        var dupLockKey = {dup_lock_json};
+        var dupFrameKey = {dup_frame_json};
 
-        function normalizeDigits(s) {{
-          return String(s || '').replace(/[٠-٩۰-۹]/g, function(ch) {{ return arMap[ch] || ''; }}).replace(stripRe, '');
+        // Update live duplicate lock state on parent window only when called by a W.O segment frame
+        if (dupFrameKey) {{
+          pWin.__woDupLockState = {{
+            active: !!dupLockKey,
+            targetKey: dupLockKey || '',
+            frameKey: dupFrameKey
+          }};
         }}
 
-        function setNativeValue(inp, val) {{
-          var proto = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, 'value');
-          if (proto && proto.set) proto.set.call(inp, val);
-          else inp.value = val;
+        // Inject flashing keyframes style once into parent head
+        if (!pDoc.getElementById('wo-seg-dup-blink-style')) {{
+          var stEl = pDoc.createElement('style');
+          stEl.id = 'wo-seg-dup-blink-style';
+          stEl.textContent = `
+            @keyframes woSegDupBlinkFrame {{
+              0%, 100% {{
+                border-color: #ef4444 !important;
+                box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.85), 0 0 18px rgba(239, 68, 68, 0.90) !important;
+              }}
+              50% {{
+                border-color: #fde047 !important;
+                box-shadow: 0 0 0 4px rgba(253, 224, 71, 0.95), 0 0 26px rgba(251, 191, 36, 0.95) !important;
+              }}
+            }}
+            @keyframes woSegDupBlinkInput {{
+              0%, 100% {{
+                background: rgba(185, 28, 28, 0.55) !important;
+                color: #ffffff !important;
+                box-shadow: 0 0 0 2px #ef4444 inset, 0 0 10px rgba(239, 68, 68, 0.9) !important;
+              }}
+              50% {{
+                background: rgba(250, 204, 21, 0.35) !important;
+                color: #fef08a !important;
+                box-shadow: 0 0 0 2px #fde047 inset, 0 0 14px rgba(250, 204, 21, 0.95) !important;
+              }}
+            }}
+            .wo-seg-dup-blink-frame {{
+              animation: woSegDupBlinkFrame 0.75s ease-in-out infinite !important;
+            }}
+            .wo-seg-dup-blink-input {{
+              animation: woSegDupBlinkInput 0.75s ease-in-out infinite !important;
+            }}
+          `;
+          (pDoc.head || pDoc.documentElement).appendChild(stEl);
         }}
 
-        function bindInput(inp) {{
-          if (!inp) return;
-          inp.setAttribute('inputmode', 'numeric');
-          inp.setAttribute('pattern', '[0-9]*');
-          inp.setAttribute('autocomplete', 'off');
-          if (inp.dataset.woSegBound === '2') return;
-          inp.dataset.woSegBound = '2';
+        // Inject persistent parent-realm capturing guard once so it NEVER dies on iframe reload or React re-mount
+        if (!pDoc.getElementById('wo-seg-numeric-guard-script-v4')) {{
+          var sc = pDoc.createElement('script');
+          sc.id = 'wo-seg-numeric-guard-script-v4';
+          sc.textContent = `
+          (function() {{
+            if (window.__woSegNumericGuardV4) return;
+            window.__woSegNumericGuardV4 = true;
+            var allowedDigit = /^[0-9]$/;
+            var stripRe = /[^0-9]/g;
+            var arMap = {{'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9','۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9'}};
+            var navKeys = ['Backspace','Delete','Tab','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Enter','Escape','Shift','Control','Alt','Meta','CapsLock'];
 
-          inp.addEventListener('keydown', function(ev) {{
-            if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-            if (navKeys.indexOf(ev.key) !== -1) return;
-            if (ev.key && ev.key.length === 1) {{
-              var mapped = arMap[ev.key] || ev.key;
-              if (!allowedDigit.test(mapped)) {{
+            function isTargetInput(el) {{
+              if (!el || el.tagName !== 'INPUT') return false;
+              if (el.closest('.st-key-wo_seg_input_row_frame, .st-key-mgr_wo_seg_input_row_frame, .st-key-agr_wo_duration_input')) return true;
+              var clsHost = el.closest('[class*="st-key-wo_seg_"], [class*="st-key-mgr_wo_seg_"]');
+              return !!clsHost;
+            }}
+
+            function isAllowedDuringDupLock(el) {{
+              if (!el || !el.closest) return false;
+              var st = window.__woDupLockState;
+              if (!st || !st.active) return true;
+              if (el.closest('#agr-wo-rule03-alert-modal')) return true;
+              if (el.closest('.st-key-' + st.frameKey)) return true;
+              if (el.closest('.st-key-agr_cancel_create_wo_btn, .st-key-agr_wo_cancel_edit_btn, .st-key-agr_wo_cancel_edit_bottom_btn')) return true;
+              return false;
+            }}
+
+            function refocusDupTarget() {{
+              var st = window.__woDupLockState;
+              if (!st || !st.active || !st.targetKey) return;
+              if (document.getElementById('agr-wo-rule03-alert-modal')) return;
+              var target = document.querySelector('.st-key-' + st.targetKey + ' input');
+              if (target) {{
+                try {{ target.focus({{ preventScroll: false }}); }} catch (e) {{ target.focus(); }}
+              }}
+            }}
+
+            function normalizeDigits(s) {{
+              return String(s || '').replace(/[٠-٩۰-۹]/g, function(ch) {{ return arMap[ch] || ''; }}).replace(stripRe, '');
+            }}
+
+            function setNativeValue(inp, val) {{
+              var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+              if (desc && desc.set) desc.set.call(inp, val);
+              else inp.value = val;
+            }}
+
+            function insertDigitsAtCursor(inp, clean) {{
+              var start = typeof inp.selectionStart === 'number' ? inp.selectionStart : (inp.value || '').length;
+              var end = typeof inp.selectionEnd === 'number' ? inp.selectionEnd : start;
+              var cur = inp.value || '';
+              var maxLen = inp.maxLength > 0 ? inp.maxLength : 9999;
+              var nextVal = (cur.slice(0, start) + clean + cur.slice(end)).slice(0, maxLen);
+              setNativeValue(inp, nextVal);
+              try {{
+                var pos = Math.min(start + clean.length, nextVal.length);
+                inp.setSelectionRange(pos, pos);
+              }} catch (e) {{}}
+              inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            }}
+
+            function sanitizeInput(inp) {{
+              if (!inp) return;
+              var cur = inp.value || '';
+              var clean = normalizeDigits(cur);
+              if (clean !== cur) {{
+                setNativeValue(inp, clean);
+                inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+              }}
+            }}
+
+            // Strict mouse & focus lock while Work Order No. has a duplicate
+            document.addEventListener('pointerdown', function(ev) {{
+              var st = window.__woDupLockState;
+              if (!st || !st.active) return;
+              if (!isAllowedDuringDupLock(ev.target)) {{
                 ev.preventDefault();
                 ev.stopPropagation();
+                ev.stopImmediatePropagation();
+                refocusDupTarget();
               }}
-            }}
-          }}, true);
+            }}, true);
 
-          inp.addEventListener('beforeinput', function(ev) {{
-            if (ev.inputType && ev.inputType.indexOf('delete') === 0) return;
-            if (typeof ev.data === 'string' && ev.data.length > 0) {{
-              var clean = normalizeDigits(ev.data);
-              if (clean !== ev.data) {{
+            document.addEventListener('mousedown', function(ev) {{
+              var st = window.__woDupLockState;
+              if (!st || !st.active) return;
+              if (!isAllowedDuringDupLock(ev.target)) {{
                 ev.preventDefault();
-                if (clean.length > 0) {{
-                  var start = inp.selectionStart || 0;
-                  var end = inp.selectionEnd || 0;
-                  var cur = inp.value || '';
-                  var maxLen = inp.maxLength > 0 ? inp.maxLength : 9999;
-                  var nextVal = (cur.slice(0, start) + clean + cur.slice(end)).slice(0, maxLen);
-                  setNativeValue(inp, nextVal);
-                  inp.dispatchEvent(new pWin.Event('input', {{ bubbles: true }}));
+                ev.stopPropagation();
+                ev.stopImmediatePropagation();
+                refocusDupTarget();
+              }}
+            }}, true);
+
+            document.addEventListener('focusin', function(ev) {{
+              var st = window.__woDupLockState;
+              if (st && st.active && !isAllowedDuringDupLock(ev.target)) {{
+                setTimeout(refocusDupTarget, 0);
+                return;
+              }}
+              if (!isTargetInput(ev.target)) return;
+              ev.target.setAttribute('inputmode', 'numeric');
+              ev.target.setAttribute('pattern', '[0-9]*');
+              ev.target.setAttribute('autocomplete', 'off');
+            }}, true);
+
+            document.addEventListener('keydown', function(ev) {{
+              var st = window.__woDupLockState;
+              if (st && st.active && ev.key === 'Tab' && !document.getElementById('agr-wo-rule03-alert-modal')) {{
+                var frame = document.querySelector('.st-key-' + st.frameKey);
+                if (frame) {{
+                  var inputs = Array.prototype.slice.call(frame.querySelectorAll('input'));
+                  var idx = inputs.indexOf(ev.target);
+                  if (idx === -1 || (!ev.shiftKey && idx === inputs.length - 1) || (ev.shiftKey && idx === 0)) {{
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    refocusDupTarget();
+                    return;
+                  }}
                 }}
               }}
-            }}
-          }}, true);
-
-          inp.addEventListener('input', function() {{
-            var cur = inp.value || '';
-            var clean = normalizeDigits(cur);
-            if (clean !== cur) {{
-              setNativeValue(inp, clean);
-              inp.dispatchEvent(new pWin.Event('input', {{ bubbles: true }}));
-            }}
-          }}, true);
-
-          inp.addEventListener('paste', function(ev) {{
-            try {{
-              var txt = (ev.clipboardData || pWin.clipboardData).getData('text') || '';
-              var clean = normalizeDigits(txt);
-              ev.preventDefault();
-              if (clean.length > 0) {{
-                var start = inp.selectionStart || 0;
-                var end = inp.selectionEnd || 0;
-                var cur = inp.value || '';
-                var maxLen = inp.maxLength > 0 ? inp.maxLength : 9999;
-                var nextVal = (cur.slice(0, start) + clean + cur.slice(end)).slice(0, maxLen);
-                setNativeValue(inp, nextVal);
-                inp.dispatchEvent(new pWin.Event('input', {{ bubbles: true }}));
+              if (!isTargetInput(ev.target)) return;
+              if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+              if (navKeys.indexOf(ev.key) !== -1) return;
+              if (ev.key && ev.key.length === 1) {{
+                var mapped = arMap[ev.key] || ev.key;
+                if (!allowedDigit.test(mapped)) {{
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  ev.stopImmediatePropagation();
+                }}
               }}
-            }} catch(e) {{}}
-          }}, true);
+            }}, true);
+
+            document.addEventListener('keypress', function(ev) {{
+              if (!isTargetInput(ev.target)) return;
+              if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+              if (ev.key && ev.key.length === 1) {{
+                var mapped = arMap[ev.key] || ev.key;
+                if (!allowedDigit.test(mapped)) {{
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  ev.stopImmediatePropagation();
+                }}
+              }}
+            }}, true);
+
+            document.addEventListener('beforeinput', function(ev) {{
+              if (!isTargetInput(ev.target)) return;
+              if (ev.inputType && ev.inputType.indexOf('delete') === 0) return;
+              if (typeof ev.data === 'string' && ev.data.length > 0) {{
+                var clean = normalizeDigits(ev.data);
+                if (clean !== ev.data) {{
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  if (clean.length > 0) {{
+                    insertDigitsAtCursor(ev.target, clean);
+                  }}
+                }}
+              }}
+            }}, true);
+
+            document.addEventListener('input', function(ev) {{
+              if (!isTargetInput(ev.target)) return;
+              sanitizeInput(ev.target);
+            }}, true);
+
+            document.addEventListener('compositionend', function(ev) {{
+              if (!isTargetInput(ev.target)) return;
+              sanitizeInput(ev.target);
+            }}, true);
+
+            document.addEventListener('paste', function(ev) {{
+              if (!isTargetInput(ev.target)) return;
+              try {{
+                var txt = (ev.clipboardData || window.clipboardData).getData('text') || '';
+                var clean = normalizeDigits(txt);
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (clean.length > 0) {{
+                  insertDigitsAtCursor(ev.target, clean);
+                }}
+              }} catch (e) {{}}
+            }}, true);
+
+            document.addEventListener('drop', function(ev) {{
+              if (!isTargetInput(ev.target)) return;
+              try {{
+                var txt = (ev.dataTransfer && ev.dataTransfer.getData('text')) || '';
+                var clean = normalizeDigits(txt);
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (clean.length > 0) {{
+                  insertDigitsAtCursor(ev.target, clean);
+                }}
+              }} catch (e) {{}}
+            }}, true);
+          }})();
+          `;
+          (pDoc.head || pDoc.documentElement).appendChild(sc);
         }}
 
-        function attach() {{
+        function applyAttrsAndFocus() {{
           keys.forEach(function(k) {{
             var inp = pDoc.querySelector('.st-key-' + k + ' input');
-            if (inp) bindInput(inp);
+            if (inp) {{
+              inp.setAttribute('inputmode', 'numeric');
+              inp.setAttribute('pattern', '[0-9]*');
+              inp.setAttribute('autocomplete', 'off');
+            }}
           }});
-          if (focusKey) {{
+          // Toggle flashing classes cleanly only when called by a W.O segment frame
+          if (dupFrameKey) {{
+            pDoc.querySelectorAll('.wo-seg-dup-blink-frame').forEach(function(el) {{
+              el.classList.remove('wo-seg-dup-blink-frame');
+            }});
+            pDoc.querySelectorAll('.wo-seg-dup-blink-input').forEach(function(el) {{
+              el.classList.remove('wo-seg-dup-blink-input');
+            }});
+          }}
+          if (dupFrameKey && dupLockKey) {{
+            var frameEl = pDoc.querySelector('.st-key-' + dupFrameKey);
+            if (frameEl) frameEl.classList.add('wo-seg-dup-blink-frame');
+            var lockInp = pDoc.querySelector('.st-key-' + dupLockKey + ' input');
+            if (lockInp) {{
+              lockInp.classList.add('wo-seg-dup-blink-input');
+              if (!pDoc.getElementById('agr-wo-rule03-alert-modal')) {{
+                lockInp.focus();
+              }}
+            }}
+          }} else if (focusKey) {{
             var target = pDoc.querySelector('.st-key-' + focusKey + ' input');
             if (target) {{
               target.focus();
@@ -1458,10 +1664,9 @@ def _bind_wo_seg_numeric_guard(widget_keys: List[str], focus_key: str = "") -> N
           }}
         }}
 
-        attach();
-        setTimeout(attach, 50);
-        setTimeout(attach, 200);
-        setTimeout(attach, 500);
+        applyAttrsAndFocus();
+        setTimeout(applyAttrsAndFocus, 80);
+        setTimeout(applyAttrsAndFocus, 250);
       }} catch (e) {{}}
     }})();
     </script></body></html>"""
@@ -6825,7 +7030,7 @@ def _dismiss_wo_names_preview_modal() -> None:
 
 
 @st.dialog(
-    "👁️ Preview the names of saved work orders — عرض أسماء الـ Work Orders المحفوظة",
+    "👁️ Preview the Created work orders",
     width="medium",
     dismissible=True,
     on_dismiss=_dismiss_wo_names_preview_modal,
@@ -6834,12 +7039,39 @@ def _show_wo_names_preview_dialog() -> None:
     """Display all currently saved Work Order names/metadata and check the typed W.O name for duplicates."""
     st.markdown(
         """<style>
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) {
-            background: linear-gradient(180deg, #FFF7ED 0%, #FEF3C7 100%) !important;
-            border: 2px solid #D97706 !important;
+        div[data-testid="stDialog"]:has(.wo-names-prev-marker),
+        div[data-testid="stDialog"]:has(.wo-names-prev-marker) > div:not([role="dialog"]),
+        [data-baseweb="modal"]:has(.wo-names-prev-marker),
+        [data-baseweb="modal"]:has(.wo-names-prev-marker) > div:not([role="dialog"]) {
+            background: transparent !important;
+            background-color: transparent !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+            box-shadow: none !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker),
+        [data-baseweb="modal"] div[role="dialog"]:has(.wo-names-prev-marker),
+        div[role="dialog"]:has(.wo-names-prev-marker) {
+            background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%) !important;
+            background-color: #0f172a !important;
+            opacity: 1 !important;
+            border: 2.5px solid #f59e0b !important;
             border-radius: 14px !important;
-            box-shadow: 0 20px 52px rgba(180, 83, 9, 0.34), 0 0 0 1px rgba(253, 230, 138, 0.70) !important;
-            color: #1E293B !important;
+            box-shadow: none !important;
+            filter: none !important;
+            color: #f8fafc !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"],
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) header,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) .wo-names-drag-bar {
+            cursor: grab !important;
+            user-select: none !important;
+            -webkit-user-select: none !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"]:active,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) header:active,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) .wo-names-drag-bar:active {
+            cursor: grabbing !important;
         }
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"],
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h1,
@@ -6847,12 +7079,12 @@ def _show_wo_names_preview_dialog() -> None:
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h3,
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) p,
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) label {
-            color: #1E293B !important;
+            color: #f8fafc !important;
         }
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) button[aria-label="Close"] {
-            color: #1E293B !important;
-            background: rgba(253, 230, 138, 0.75) !important;
-            border: 1px solid #D97706 !important;
+            color: #fef3c7 !important;
+            background: rgba(245, 158, 11, 0.25) !important;
+            border: 1.5px solid #f59e0b !important;
             border-radius: 8px !important;
         }
         div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stElementContainer"]:has(.wo-names-prev-marker) {
@@ -6887,12 +7119,12 @@ def _show_wo_names_preview_dialog() -> None:
     editing_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
 
     st.markdown(
-        f"""<div dir="auto" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+        f"""<div class="wo-names-drag-bar" dir="auto" title="اضغط واسحب بالماوس لتحريك النافذة" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
             gap:10px; padding:8px 14px; margin-bottom:10px; border-radius:9px;
-            background:#FDE68A; border:1.5px solid #D97706;
-            color:#1E293B; font-size:0.88rem; font-weight:800;">
-            <span>📋 إجمالي أوامر العمل المحفوظة: <strong style="color:#B45309;">{format_int(len(wo_hist))}</strong></span>
-            <span style="font-size:0.80rem; color:#475569;">مرجع سريع لتجنب تكرار أسماء الـ Work Orders</span>
+            background:#1e293b; border:1.5px solid #f59e0b;
+            color:#f8fafc; font-size:0.88rem; font-weight:800;">
+            <span>⋮⋮ 📋 إجمالي أوامر العمل المحفوظة: <strong style="color:#fbbf24;">{format_int(len(wo_hist))}</strong></span>
+            <span style="font-size:0.80rem; color:#cbd5e1;">✋ اسحب من هنا أو من شريط العنوان لتحريك النافذة</span>
         </div>""",
         unsafe_allow_html=True,
     )
@@ -6953,6 +7185,156 @@ def _show_wo_names_preview_dialog() -> None:
     if st.button("✖️ Close", key="agr_close_wo_names_preview_btn", **_BTN_STRETCH_KWARGS):
         st.session_state["show_wo_names_preview"] = False
         st.rerun()
+
+    _drag_nonce = time.time_ns()
+    render_html_iframe(
+        f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-names-drag-v2:{_drag_nonce} --><script>
+        (function() {{
+          try {{
+            var pWin = window.parent || window;
+            var pDoc = (pWin && pWin.document) ? pWin.document : document;
+
+            if (!pDoc.getElementById('wo-names-preview-drag-script-v2')) {{
+              var sc = pDoc.createElement('script');
+              sc.id = 'wo-names-preview-drag-script-v2';
+              sc.textContent = `
+              (function() {{
+                if (window.__woNamesPreviewDragV2) return;
+                window.__woNamesPreviewDragV2 = true;
+                var STORAGE_KEY = 'agr_wo_names_preview_pos_v1';
+                var activeDrag = null;
+
+                function findDialog() {{
+                  var marker = document.querySelector('.wo-names-prev-marker');
+                  if (!marker) return null;
+                  return marker.closest('div[role="dialog"]') || marker.closest('[data-testid="stDialog"]');
+                }}
+
+                function loadPos() {{
+                  try {{
+                    var raw = window.localStorage ? window.localStorage.getItem(STORAGE_KEY) : null;
+                    if (raw) {{
+                      var obj = JSON.parse(raw);
+                      if (obj && typeof obj.left === 'number' && typeof obj.top === 'number') return obj;
+                    }}
+                  }} catch (e) {{}}
+                  if (window.__woNamesPrevLastPos && typeof window.__woNamesPrevLastPos.left === 'number') {{
+                    return window.__woNamesPrevLastPos;
+                  }}
+                  return null;
+                }}
+
+                function savePos(left, top) {{
+                  var pos = {{ left: Math.round(left), top: Math.round(top) }};
+                  window.__woNamesPrevLastPos = pos;
+                  try {{
+                    if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pos));
+                  }} catch (e) {{}}
+                }}
+
+                function applyPos(dlg, left, top, lockWidth) {{
+                  if (!dlg) return;
+                  var vw = window.innerWidth || 1280;
+                  var vh = window.innerHeight || 800;
+                  var rect = dlg.getBoundingClientRect();
+                  var w = lockWidth || rect.width || 620;
+                  var maxLeft = Math.max(8, vw - Math.min(w, 160));
+                  var maxTop = Math.max(8, vh - 60);
+                  var clLeft = Math.min(Math.max(8, left), maxLeft);
+                  var clTop = Math.min(Math.max(8, top), maxTop);
+                  dlg.style.setProperty('position', 'fixed', 'important');
+                  dlg.style.setProperty('inset', 'auto', 'important');
+                  dlg.style.setProperty('margin', '0', 'important');
+                  dlg.style.setProperty('transform', 'none', 'important');
+                  dlg.style.setProperty('width', Math.round(w) + 'px', 'important');
+                  dlg.style.setProperty('max-width', 'calc(100vw - 16px)', 'important');
+                  dlg.style.setProperty('left', Math.round(clLeft) + 'px', 'important');
+                  dlg.style.setProperty('top', Math.round(clTop) + 'px', 'important');
+                }}
+
+                window.__restoreWoNamesPreviewPos = function() {{
+                  var dlg = findDialog();
+                  if (!dlg) return;
+                  var saved = loadPos();
+                  if (saved) {{
+                    applyPos(dlg, saved.left, saved.top, null);
+                  }}
+                }};
+
+                function isDragHandle(target, dlg) {{
+                  if (!target || !dlg || !dlg.contains(target)) return false;
+                  if (target.closest('button, a, input, textarea, select, [data-testid="stDataFrame"], [role="grid"], canvas')) return false;
+                  if (target.closest('[data-testid="stDialogHeader"], header, .wo-names-drag-bar')) return true;
+                  // Also allow dragging from the top 64px title area of the dialog
+                  var dRect = dlg.getBoundingClientRect();
+                  var tRect = target.getBoundingClientRect();
+                  if (tRect && (tRect.top - dRect.top) <= 68) return true;
+                  return false;
+                }}
+
+                function startDrag(ev) {{
+                  if (ev.button !== undefined && ev.button !== 0) return;
+                  var dlg = findDialog();
+                  if (!dlg) return;
+                  if (!isDragHandle(ev.target, dlg)) return;
+                  var rect = dlg.getBoundingClientRect();
+                  activeDrag = {{
+                    dlg: dlg,
+                    startX: ev.clientX,
+                    startY: ev.clientY,
+                    origLeft: rect.left,
+                    origTop: rect.top,
+                    width: rect.width
+                  }};
+                  applyPos(dlg, rect.left, rect.top, rect.width);
+                  ev.preventDefault();
+                }}
+
+                function moveDrag(ev) {{
+                  if (!activeDrag) return;
+                  var dx = ev.clientX - activeDrag.startX;
+                  var dy = ev.clientY - activeDrag.startY;
+                  applyPos(activeDrag.dlg, activeDrag.origLeft + dx, activeDrag.origTop + dy, activeDrag.width);
+                }}
+
+                function endDrag() {{
+                  if (!activeDrag) return;
+                  var rect = activeDrag.dlg.getBoundingClientRect();
+                  savePos(rect.left, rect.top);
+                  activeDrag = null;
+                }}
+
+                document.addEventListener('pointerdown', startDrag, true);
+                document.addEventListener('pointermove', moveDrag, true);
+                document.addEventListener('pointerup', endDrag, true);
+                document.addEventListener('pointercancel', endDrag, true);
+
+                // Auto-restore saved position whenever the dialog mounts in DOM
+                var obs = new MutationObserver(function() {{
+                  var dlg = findDialog();
+                  if (dlg && dlg.dataset.woNamesPosRestored !== '1') {{
+                    dlg.dataset.woNamesPosRestored = '1';
+                    setTimeout(window.__restoreWoNamesPreviewPos, 15);
+                    setTimeout(window.__restoreWoNamesPreviewPos, 90);
+                  }}
+                }});
+                obs.observe(document.body, {{ childList: true, subtree: true }});
+              }})();
+              `;
+              (pDoc.head || pDoc.documentElement).appendChild(sc);
+            }}
+
+            if (typeof pWin.__restoreWoNamesPreviewPos === 'function') {{
+              pWin.__restoreWoNamesPreviewPos();
+              setTimeout(pWin.__restoreWoNamesPreviewPos, 60);
+              setTimeout(pWin.__restoreWoNamesPreviewPos, 200);
+            }}
+          }} catch (e) {{}}
+        }})();
+        </script></body></html>""",
+        height=1,
+        hidden=True,
+    )
 
 
 def _dismiss_agr_excel_preview_modal() -> None:
@@ -10724,10 +11106,10 @@ def render_agreement_wo_section() -> None:
         /* 3D Raised Action Buttons inside Work Order Items Header Row & Manager Edit Mode */
         .st-key-wo_pkg_add_agr_items_btn button,
         [class*="st-key-mgr_edit_add_agr_btn_"] button {
-            background: linear-gradient(180deg, #22c55e 0%, #16a34a 55%, #15803d 100%) !important;
+            background: linear-gradient(180deg, #a855f7 0%, #7c3aed 55%, #6d28d9 100%) !important;
             color: #ffffff !important;
-            border: 2px solid #86efac !important;
-            border-bottom: 4px solid #14532d !important;
+            border: 2px solid #e9d5ff !important;
+            border-bottom: 4px solid #4c1d95 !important;
             border-radius: 10px !important;
             min-height: 44px !important;
             padding: 4px 12px !important;
@@ -10735,20 +11117,20 @@ def render_agreement_wo_section() -> None:
             font-weight: 900 !important;
             white-space: nowrap !important;
             letter-spacing: 0.01em !important;
-            box-shadow: 0 5px 14px rgba(22, 163, 74, 0.42), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
+            box-shadow: 0 5px 14px rgba(124, 58, 237, 0.48), inset 0 2px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 4px rgba(0, 0, 0, 0.22) !important;
             transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease !important;
         }
         .st-key-wo_pkg_add_agr_items_btn button:hover,
         [class*="st-key-mgr_edit_add_agr_btn_"] button:hover {
             filter: brightness(1.08) !important;
             transform: translateY(-2px) !important;
-            box-shadow: 0 8px 18px rgba(22, 163, 74, 0.55), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
+            box-shadow: 0 8px 18px rgba(124, 58, 237, 0.62), inset 0 2px 0 rgba(255, 255, 255, 0.42) !important;
         }
         .st-key-wo_pkg_add_agr_items_btn button:active,
         [class*="st-key-mgr_edit_add_agr_btn_"] button:active {
             transform: translateY(2px) !important;
             border-bottom-width: 2px !important;
-            box-shadow: 0 3px 8px rgba(22, 163, 74, 0.38) !important;
+            box-shadow: 0 3px 8px rgba(124, 58, 237, 0.42) !important;
         }
         .st-key-wo_pkg_add_agr_items_btn button p,
         .st-key-wo_pkg_add_agr_items_btn button span,
@@ -11150,114 +11532,6 @@ def render_agreement_wo_section() -> None:
             c_item["selected_price_col"] = sel_pc
             c_item["Unit_Price"] = row_lookup[rk_c]["prices"].get(sel_pc, row_lookup[rk_c]["Unit_Price"])
 
-    st.markdown(
-        """<div style="
-            width: 100%;
-            box-sizing: border-box;
-            margin: -18px 0 8px 0;
-            padding: 11px 20px;
-            border-radius: 12px;
-            background: linear-gradient(145deg, #0f172a 0%, #1e3a8a 48%, #172554 100%);
-            border: 1.5px solid #f59e0b;
-            border-bottom: 3.5px solid #b45309;
-            box-shadow:
-                0 10px 22px rgba(0, 0, 0, 0.52),
-                0 3px 0 #78350f,
-                inset 0 1px 0 rgba(254, 243, 199, 0.38),
-                inset 0 -2px 7px rgba(0, 0, 0, 0.38);
-            text-align: center;
-            position: relative;
-            overflow: hidden;
-        ">
-            <div dir="auto" style="
-                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                font-size: clamp(1.08rem, 1.82vw, 1.50rem);
-                font-weight: 900;
-                letter-spacing: 0.02em;
-                line-height: 1.3;
-                color: #fef3c7;
-                text-shadow:
-                    0 1px 0 #d97706,
-                    0 2px 0 #b45309,
-                    0 3px 0 #92400e,
-                    0 3.5px 0 #78350f,
-                    0 6px 13px rgba(0, 0, 0, 0.72),
-                    0 0 18px rgba(251, 191, 36, 0.35);
-            ">
-                Work order creation - إنشاء أمر شغل
-            </div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        """<div dir="rtl" style="
-            width: 100%;
-            box-sizing: border-box;
-            margin: 0 0 18px 0;
-            padding: 10px 18px;
-            border-radius: 12px;
-            background: linear-gradient(135deg, rgba(15, 23, 42, 0.94) 0%, rgba(30, 41, 59, 0.90) 100%);
-            border: 1.5px solid rgba(251, 191, 36, 0.50);
-            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        ">
-            <div style="
-                font-size: 0.92rem;
-                font-weight: 900;
-                color: #fbbf24;
-                margin-bottom: 8px;
-                text-align: center;
-            ">
-                🧭 خطوات إنشاء أمر شغل
-            </div>
-            <div style="
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: center;
-                gap: 10px;
-            ">
-                <span style="
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                    padding: 6px 14px;
-                    border-radius: 9px;
-                    background: rgba(16, 185, 129, 0.16);
-                    border: 1px solid rgba(74, 222, 128, 0.50);
-                    color: #ecfdf5;
-                    font-size: 0.88rem;
-                    font-weight: 800;
-                ">1- إضافة بنود من 📋 Agreement Items</span>
-                <span style="
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                    padding: 6px 14px;
-                    border-radius: 9px;
-                    background: rgba(16, 185, 129, 0.16);
-                    border: 1px solid rgba(74, 222, 128, 0.50);
-                    color: #ecfdf5;
-                    font-size: 0.88rem;
-                    font-weight: 800;
-                ">2- إضافة بنود من ➕ Cost Plus Items</span>
-                <span style="
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                    padding: 6px 14px;
-                    border-radius: 9px;
-                    background: rgba(245, 158, 11, 0.18);
-                    border: 1px solid rgba(251, 191, 36, 0.55);
-                    color: #fef3c7;
-                    font-size: 0.88rem;
-                    font-weight: 800;
-                ">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</span>
-            </div>
-        </div>
-        <div style="height: 25px; width: 100%; display: block;"></div>""",
-        unsafe_allow_html=True,
-    )
     _is_mgr_editing_any = (
         str(st.session_state.get("wo_lifecycle_mode", "create")) == "manage_edit"
         and bool(st.session_state.get("manager_edit_wo_id"))
@@ -11288,6 +11562,7 @@ def render_agreement_wo_section() -> None:
             st.session_state["wo_backdated_pending"] = False
             st.session_state["wo_backdated_payload"] = None
             st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(get_wo_history())
+            st.session_state["_agr_scroll_to_wo_gen_form"] = True
             st.rerun()
     with _agr_h_l2:
         if st.button(
@@ -12483,16 +12758,19 @@ def render_agreement_wo_section() -> None:
             font-size: 0.96rem;
             padding: 10px 12px;
         }
-        /* Work Order Generation Form Header Row — Compact Height & Exact Same-Line Alignment */
+        /* Work Order Generation Form Header Row — Centered Title (1.2x) & Right-Aligned Preview Button */
         .st-key-wo_gen_form_hdr_row {
-            padding: 4px 10px !important;
+            padding: 4px 6px !important;
             margin: 0 0 6px 0 !important;
             min-height: 0 !important;
+            width: 100% !important;
         }
         .st-key-wo_gen_form_hdr_row > div {
+            display: grid !important;
+            grid-template-columns: 1fr auto 1fr !important;
             align-items: center !important;
-            gap: 0 !important;
-            row-gap: 6px !important;
+            gap: 8px !important;
+            width: 100% !important;
             padding: 0 !important;
             margin: 0 !important;
         }
@@ -12505,24 +12783,36 @@ def render_agreement_wo_section() -> None:
             display: flex !important;
             align-items: center !important;
         }
+        .st-key-wo_gen_form_hdr_row > div > :nth-child(2) {
+            justify-self: center !important;
+            justify-content: center !important;
+        }
+        .st-key-wo_gen_form_hdr_row > div > :nth-child(3) {
+            justify-self: end !important;
+            justify-content: flex-end !important;
+        }
         .st-key-wo_gen_form_hdr_row .wo-gen-hdr-title {
-            font-size: calc(1.04rem * 1.2);
+            font-size: calc(1.04rem * 1.2 * 1.2) !important;
             font-weight: 900;
             color: #fbbf24;
             line-height: 1.2;
             white-space: nowrap;
+            text-align: center;
             margin: 0;
             padding: 0;
         }
         .st-key-wo_gen_form_hdr_row .wo-gen-hdr-spacer {
-            width: clamp(16px, 8vw, 113px);
-            min-width: 16px;
+            width: 1px;
             height: 1px;
-            flex-shrink: 1;
         }
         @media (max-width: 768px) {
+            .st-key-wo_gen_form_hdr_row > div {
+                display: flex !important;
+                flex-wrap: wrap !important;
+                justify-content: space-between !important;
+            }
             .st-key-wo_gen_form_hdr_row .wo-gen-hdr-spacer {
-                width: 14px;
+                display: none !important;
             }
         }
         .st-key-agr_preview_wo_names_btn button {
@@ -12879,7 +13169,7 @@ def render_agreement_wo_section() -> None:
         .st-key-wo_ai_btn_row {
             width: 100% !important;
             min-width: 0 !important;
-            padding-top: 22px !important;
+            padding-top: 25px !important;
             padding-inline-end: 0 !important;
             margin-left: auto !important;
             margin-right: 0 !important;
@@ -12993,9 +13283,24 @@ def render_agreement_wo_section() -> None:
             min-width: 0 !important;
         }
         .st-key-wo_meta_compact_card label,
+        .st-key-wo_meta_compact_card label p,
+        .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"],
+        .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"] [data-testid="stMarkdownContainer"],
+        .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"] [data-testid="stMarkdownContainer"] p,
+        .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"] p,
+        .st-key-wo_meta_compact_card .wo-seg-field-lbl,
+        .st-key-wo_meta_compact_card .wo-seg-field-lbl span {
+            font-size: 1.014rem !important;
+            font-weight: 800 !important;
+            line-height: 1.28 !important;
+        }
+        .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"],
         .st-key-wo_meta_compact_card .wo-seg-field-lbl {
-            font-size: 0.78rem !important;
-            margin-bottom: 2px !important;
+            margin-bottom: 3px !important;
+        }
+        .st-key-wo_meta_compact_card .wo-proj-afe-readonly-note.wo-meta-inline-box {
+            font-size: 1.014rem !important;
+            font-weight: 800 !important;
         }
         .st-key-wo_meta_compact_card [data-baseweb="input"],
         .st-key-wo_meta_compact_card [data-baseweb="select"] > div {
@@ -13076,38 +13381,63 @@ def render_agreement_wo_section() -> None:
     wo_seg_yyyy_raw = ""
     wo_seg_s_raw = ""
     if _wo_is_open:
-        st.markdown(
-            '<div class="section-center-wrap"><div class="section-center-title section-center-title-wo">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</div></div>',
-            unsafe_allow_html=True,
-        )
         with st.container(key="wo_combined_outer_frame"):
-            st.markdown(
-                """<div class="wo-outer-frame-hdr">
-                    <span>🧾 Work Order Package — Work Order Items &amp; Generation Form</span>
-                    <span style="font-size:0.78rem; color:#cbd5e1; font-weight:700;">Review combined items &amp; generate Work Order</span>
-                </div>""",
-                unsafe_allow_html=True,
-            )
-
             # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
             with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
-                st.markdown(
-                    '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
-                    unsafe_allow_html=True,
-                    width="content",
-                )
                 st.markdown(
                     '<div class="wo-gen-hdr-spacer" aria-hidden="true"></div>',
                     unsafe_allow_html=True,
                     width="content",
                 )
+                st.markdown(
+                    '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
+                    unsafe_allow_html=True,
+                    width="content",
+                )
                 if st.button(
-                    "Preview the names of saved work orders",
+                    "👁️ Preview the created work orders",
                     key="agr_preview_wo_names_btn",
-                    help="Preview the names of saved work orders — عرض أسماء الـ Work Orders المحفوظة لتجنب التكرار",
+                    help="Preview the created work orders — عرض أوامر الشغل المنشأة لتجنب التكرار",
                 ):
                     st.session_state["show_wo_names_preview"] = True
                     st.rerun()
+
+            if st.session_state.pop("_agr_scroll_to_wo_gen_form", False):
+                _scroll_nonce = time.time_ns()
+                render_html_iframe(
+                    f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- scroll-wo-gen:{_scroll_nonce} --><script>
+                    (function() {{
+                      try {{
+                        var pWin = window.parent || window;
+                        var pDoc = (pWin && pWin.document) ? pWin.document : document;
+                        function scrollFormToTop() {{
+                          var el = pDoc.querySelector('.st-key-wo_gen_form_hdr_row') || pDoc.querySelector('.wo-gen-hdr-title');
+                          if (!el) return;
+                          var headerEl = pDoc.querySelector('header[data-testid="stHeader"]');
+                          var headerH = (headerEl && headerEl.getBoundingClientRect) ? headerEl.getBoundingClientRect().height : 0;
+                          var scroller = pDoc.querySelector('section[data-testid="stMain"]')
+                            || pDoc.querySelector('[data-testid="stAppViewContainer"]')
+                            || pDoc.scrollingElement
+                            || pDoc.documentElement;
+                          if (scroller && scroller.scrollHeight > scroller.clientHeight + 5) {{
+                            var sRect = scroller.getBoundingClientRect();
+                            var eRect = el.getBoundingClientRect();
+                            var topOffset = (headerH > 0 && sRect.top < headerH) ? (headerH + 6) : 6;
+                            var targetTop = scroller.scrollTop + (eRect.top - sRect.top) - topOffset;
+                            scroller.scrollTo({{ top: Math.max(0, targetTop), behavior: 'smooth' }});
+                          }} else {{
+                            el.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+                          }}
+                        }}
+                        setTimeout(scrollFormToTop, 80);
+                        setTimeout(scrollFormToTop, 280);
+                        setTimeout(scrollFormToTop, 600);
+                      }} catch (e) {{}}
+                    }})();
+                    </script></body></html>""",
+                    height=1,
+                    hidden=True,
+                )
 
             with st.container(border=True, key="wo_gen_inner_form_box"):
                 _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
@@ -13142,6 +13472,12 @@ def render_agreement_wo_section() -> None:
                     kyyyy: str,
                     ks: str,
                 ) -> None:
+                    _ar_tr = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+                    for _sk in (kd, kmm, kyyyy, ks):
+                        _raw_sk = str(st.session_state.get(_sk) or "")
+                        _clean_sk = re.sub(r"[^0-9]", "", _raw_sk.translate(_ar_tr))
+                        if _clean_sk != _raw_sk:
+                            st.session_state[_sk] = _clean_sk
                     _d_v = str(st.session_state.get(kd) or "").strip()
                     _mm_v = str(st.session_state.get(kmm) or "").strip()
                     _yyyy_v = str(st.session_state.get(kyyyy) or "").strip()
@@ -13167,17 +13503,17 @@ def render_agreement_wo_section() -> None:
                     )
                     if _dup_f:
                         st.session_state["_agr_live_wo_rule03_modal"] = {
-                            "title": "⚠️ تنبيه — رقم أمر الشغل مكرر",
+                            "title": "⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
                             "messages": [
-                                f"رقم أمر الشغل '{_canon}' موجود بالفعل ضمن أوامر الشغل المحفوظة — يرجى اختيار رقم مختلف."
+                                f"يوجد تكرار في رقم الـ W.O — الرقم مستخدم بالفعل في أمر الشغل '{_dup_f}'، يرجى تعديله بصورة صحيحة."
                             ],
                             "focus_key": kd,
                         }
                     elif _dup_s:
                         st.session_state["_agr_live_wo_rule03_modal"] = {
-                            "title": "⚠️ تنبيه — السيريال العام (S) مكرر",
+                            "title": "⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
                             "messages": [
-                                f"السيريال العام (S = {_parsed_s[3]}) مستخدم بالفعل في أمر الشغل '{_dup_s}' — السيريال العام فريد ولا يتكرر أبداً."
+                                f"يوجد تكرار في رقم الـ W.O — الرقم مستخدم بالفعل في أمر الشغل '{_dup_s}'، يرجى تعديله بصورة صحيحة."
                             ],
                             "focus_key": ks,
                         }
@@ -13252,6 +13588,8 @@ def render_agreement_wo_section() -> None:
                             wo_seg_yyyy_raw,
                             wo_seg_s_raw,
                         )
+                        _live_dup_f = None
+                        _live_dup_s = None
                         if _live_segs is not None:
                             wo_number = format_wo_number_canonical(*_live_segs)
                             st.session_state["agr_wo_number_input"] = wo_number
@@ -13261,20 +13599,15 @@ def render_agreement_wo_section() -> None:
                                 history,
                                 exclude_wo_id=_editing_wo_id,
                             )
-                            if _live_dup_f:
+                            if _live_dup_f or _live_dup_s:
                                 _inline_val_html = (
                                     f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
-                                    f' <span style="color:#fca5a5; font-size:0.78rem; font-weight:800;">• ⚠️ مكرر</span>'
-                                )
-                            elif _live_dup_s:
-                                _inline_val_html = (
-                                    f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
-                                    f' <span style="color:#fca5a5; font-size:0.78rem; font-weight:800;">• ⚠️ S مكرر</span>'
+                                    f' <span style="color:#fca5a5; font-size:1.014rem; font-weight:800;">• ⚠️ يوجد تكرار في رقم الـ W.O</span>'
                                 )
                             else:
                                 _inline_val_html = (
                                     f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
-                                    f' <span style="color:#4ade80; font-size:0.78rem; font-weight:800;">• مكتمل</span>'
+                                    f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
                                 )
                         else:
                             wo_number = ""
@@ -13282,7 +13615,7 @@ def render_agreement_wo_section() -> None:
                             st.session_state["agr_wo_number_input"] = _raw_prev
                             _inline_val_html = (
                                 f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_raw_prev)}</span>'
-                                f' <span style="color:#fbbf24; font-size:0.78rem; font-weight:800;">• غير مكتمل</span>'
+                                f' <span style="color:#fbbf24; font-size:1.014rem; font-weight:800;">• غير مكتمل</span>'
                             )
 
                         wo_hdr_inline_ph.markdown(
@@ -13294,6 +13627,7 @@ def render_agreement_wo_section() -> None:
                             unsafe_allow_html=True,
                         )
 
+                        _wo_dup_lock_key = _seg_k_s if _live_dup_s else (_seg_k_d if _live_dup_f else "")
                         _focus_req = str(st.session_state.get("_agr_focus_wo_seg") or "")
                         _focus_stage1_key = _seg_k_d if _focus_req == "stage1" else ""
                         if _focus_stage1_key:
@@ -13301,6 +13635,8 @@ def render_agreement_wo_section() -> None:
                         _bind_wo_seg_numeric_guard(
                             [_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s],
                             focus_key=_focus_stage1_key,
+                            dup_lock_key=_wo_dup_lock_key,
+                            dup_frame_key="wo_seg_input_row_frame",
                         )
 
                     with m_dt_col:
@@ -13541,6 +13877,7 @@ def render_agreement_wo_section() -> None:
                             "💾 Update Saved Work Order",
                             type="primary",
                             key="agr_wo_update_submit_btn",
+                            disabled=bool(_wo_dup_lock_key),
                         )
                         if st.button(
                             "إلغاء",
@@ -13554,6 +13891,7 @@ def render_agreement_wo_section() -> None:
                             "Generate & Review Work Order",
                             type="primary",
                             key="agr_wo_generate_submit_btn",
+                            disabled=bool(_wo_dup_lock_key),
                         )
 
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
@@ -13625,18 +13963,18 @@ def render_agreement_wo_section() -> None:
         elif dup_full_wo:
             play_warning_sound(force=True)
             _render_wo_rule03_alert_modal(
-                title="⚠️ تنبيه — رقم أمر الشغل مكرر",
+                title="⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
                 messages=[
-                    f"رقم أمر الشغل '{wo_no_clean}' موجود بالفعل ضمن أوامر الشغل المحفوظة — برجاء اختيار رقم مختلف."
+                    f"يوجد تكرار في رقم الـ W.O — الرقم مستخدم بالفعل في أمر الشغل '{dup_full_wo}'، يرجى تعديله بصورة صحيحة."
                 ],
                 focus_key=f"wo_seg_d_v{int(st.session_state.get('wo_seg_version', 0))}",
             )
         elif dup_s_holder:
             play_warning_sound(force=True)
             _render_wo_rule03_alert_modal(
-                title="⚠️ تنبيه — السيريال العام (S) مكرر",
+                title="⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
                 messages=[
-                    f"السيريال العام (S = {sub_segs[3]}) مستخدم بالفعل في أمر الشغل '{dup_s_holder}' — السيريال العام فريد ولا يتكرر عبر الشهور أو السنوات."
+                    f"يوجد تكرار في رقم الـ W.O — الرقم مستخدم بالفعل في أمر الشغل '{dup_s_holder}'، يرجى تعديله بصورة صحيحة."
                 ],
                 focus_key=f"wo_seg_s_v{int(st.session_state.get('wo_seg_version', 0))}",
             )
@@ -14018,6 +14356,12 @@ def render_agreement_wo_section() -> None:
 
                         def _on_mgr_wo_seg_change(kd: str, kmm: str, kyyyy: str, ks: str) -> None:
                             st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                            _ar_tr = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+                            for _sk in (kd, kmm, kyyyy, ks):
+                                _raw_sk = str(st.session_state.get(_sk) or "")
+                                _clean_sk = re.sub(r"[^0-9]", "", _raw_sk.translate(_ar_tr))
+                                if _clean_sk != _raw_sk:
+                                    st.session_state[_sk] = _clean_sk
                             _dv = str(st.session_state.get(kd) or "").strip()
                             _mmv = str(st.session_state.get(kmm) or "").strip()
                             _yyyyv = str(st.session_state.get(kyyyy) or "").strip()
@@ -14042,11 +14386,11 @@ def render_agreement_wo_section() -> None:
                             )
                             if _dup_f or _dup_s:
                                 st.session_state["_agr_live_wo_rule03_modal"] = {
-                                    "title": "⚠️ تنبيه — تكرار في رقم أمر الشغل",
+                                    "title": "⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
                                     "messages": [
-                                        f"رقم أمر الشغل '{_canon_m}' موجود بالفعل في أمر عمل آخر — لا يمكن التكرار."
+                                        f"يوجد تكرار في رقم الـ W.O ('{_canon_m}') — الرقم مستخدم بالفعل في أمر عمل آخر، يرجى تعديله بصورة صحيحة."
                                         if _dup_f
-                                        else f"السيريال العام (S = {_p_segs[3]}) مستخدم بالفعل في أمر الشغل '{_dup_s}' — السيريال العام فريد ولا يتكرر."
+                                        else f"يوجد تكرار في رقم الـ W.O — الرقم مستخدم بالفعل في أمر الشغل '{_dup_s}'، يرجى تعديله بصورة صحيحة."
                                     ],
                                     "focus_key": ks if (_dup_s and not _dup_f) else kd,
                                 }
