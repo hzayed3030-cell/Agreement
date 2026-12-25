@@ -7029,305 +7029,276 @@ def _dismiss_wo_names_preview_modal() -> None:
     st.session_state["show_wo_names_preview"] = False
 
 
-@st.dialog(
-    "👁️ Preview the Created work orders",
-    width="medium",
-    dismissible=True,
-    on_dismiss=_dismiss_wo_names_preview_modal,
-)
 def _show_wo_names_preview_dialog() -> None:
-    """Display all currently saved Work Order names/metadata and check the typed W.O name for duplicates."""
-    st.markdown(
-        """<style>
-        div[data-testid="stDialog"]:has(.wo-names-prev-marker),
-        div[data-testid="stDialog"]:has(.wo-names-prev-marker) > div:not([role="dialog"]),
-        [data-baseweb="modal"]:has(.wo-names-prev-marker),
-        [data-baseweb="modal"]:has(.wo-names-prev-marker) > div:not([role="dialog"]) {
-            background: transparent !important;
-            background-color: transparent !important;
-            backdrop-filter: none !important;
-            -webkit-backdrop-filter: none !important;
-            box-shadow: none !important;
-        }
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker),
-        [data-baseweb="modal"] div[role="dialog"]:has(.wo-names-prev-marker),
-        div[role="dialog"]:has(.wo-names-prev-marker) {
-            background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%) !important;
-            background-color: #0f172a !important;
-            opacity: 1 !important;
-            border: 2.5px solid #f59e0b !important;
-            border-radius: 14px !important;
-            box-shadow: none !important;
-            filter: none !important;
-            color: #f8fafc !important;
-        }
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"],
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) header,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) .wo-names-drag-bar {
-            cursor: grab !important;
-            user-select: none !important;
-            -webkit-user-select: none !important;
-        }
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"]:active,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) header:active,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) .wo-names-drag-bar:active {
-            cursor: grabbing !important;
-        }
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stDialogHeader"],
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h1,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h2,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) h3,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) p,
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) label {
-            color: #f8fafc !important;
-        }
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) button[aria-label="Close"] {
-            color: #fef3c7 !important;
-            background: rgba(245, 158, 11, 0.25) !important;
-            border: 1.5px solid #f59e0b !important;
-            border-radius: 8px !important;
-        }
-        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-names-prev-marker) [data-testid="stElementContainer"]:has(.wo-names-prev-marker) {
-            height: 0 !important;
-            min-height: 0 !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            overflow: hidden !important;
-        }
-        .st-key-agr_close_wo_names_preview_btn button {
-            background: #1E293B !important;
-            color: #FEF3C7 !important;
-            border: 1.5px solid #D97706 !important;
-            border-radius: 9px !important;
-            font-weight: 800 !important;
-            min-height: 38px !important;
-        }
-        .st-key-agr_close_wo_names_preview_btn button:hover {
-            background: #0F172A !important;
-            border-color: #B45309 !important;
-            color: #FFFFFF !important;
-        }
-        .st-key-agr_close_wo_names_preview_btn button p {
-            color: inherit !important;
-        }
-        </style><div class="wo-names-prev-marker" style="display:none;"></div>""",
-        unsafe_allow_html=True,
-    )
-
+    """
+    Render a standalone, 100% draggable, solid opaque dark floating window directly in window.parent.document.body
+    displaying all created/saved Work Orders, with persistent last-position memory in localStorage.
+    """
     wo_hist = get_wo_history()
     cur_typed = str(st.session_state.get("agr_wo_number_input") or "").strip()
     editing_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
 
-    st.markdown(
-        f"""<div class="wo-names-drag-bar" dir="auto" title="اضغط واسحب بالماوس لتحريك النافذة" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
-            gap:10px; padding:8px 14px; margin-bottom:10px; border-radius:9px;
-            background:#1e293b; border:1.5px solid #f59e0b;
-            color:#f8fafc; font-size:0.88rem; font-weight:800;">
-            <span>⋮⋮ 📋 إجمالي أوامر العمل المحفوظة: <strong style="color:#fbbf24;">{format_int(len(wo_hist))}</strong></span>
-            <span style="font-size:0.80rem; color:#cbd5e1;">✋ اسحب من هنا أو من شريط العنوان لتحريك النافذة</span>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-
+    status_banner_html = ""
     if cur_typed:
-        cur_low = cur_typed.lower()
-        is_dup_typed = any(
-            str(r.get("wo_number") or "").strip().lower() == cur_low
-            and (not editing_id or str(r.get("id") or "").strip() != editing_id)
-            for r in wo_hist
-            if isinstance(r, dict)
-        )
+        _typed_segs = parse_wo_number_segments(cur_typed)
+        if _typed_segs is not None:
+            _dup_f_p, _dup_s_p = check_wo_number_uniqueness(
+                format_wo_number_canonical(*_typed_segs),
+                _typed_segs[3],
+                wo_hist,
+                exclude_wo_id=editing_id,
+            )
+            is_dup_typed = bool(_dup_f_p or _dup_s_p)
+        else:
+            cur_low = cur_typed.lower()
+            is_dup_typed = any(
+                str(r.get("wo_number") or "").strip().lower() == cur_low
+                and (not editing_id or str(r.get("id") or "").strip() != editing_id)
+                for r in wo_hist
+                if isinstance(r, dict)
+            )
         if is_dup_typed:
-            st.warning(
-                f"⚠️ الاسم المدخل حالياً «{cur_typed}» موجود بالفعل ضمن الـ Work Orders المحفوظة — يرجى اختيار اسم مختلف لتجنب التكرار."
+            status_banner_html = (
+                f'<div dir="auto" style="padding:8px 12px;margin-bottom:10px;border-radius:8px;'
+                f'background:#7f1d1d;border:1.5px solid #ef4444;color:#fef2f2;font-size:13px;font-weight:800;">'
+                f'⚠️ يوجد تكرار في رقم الـ W.O المدخل حالياً «{html.escape(cur_typed)}» — يرجى اختيار رقم مختلف.'
+                f'</div>'
             )
         else:
-            st.success(f"✅ الاسم المدخل حالياً «{cur_typed}» متاح وغير مكرر.")
+            status_banner_html = (
+                f'<div dir="auto" style="padding:8px 12px;margin-bottom:10px;border-radius:8px;'
+                f'background:#064e3b;border:1.5px solid #10b981;color:#ecfdf5;font-size:13px;font-weight:800;">'
+                f'✅ الرقم المدخل حالياً «{html.escape(cur_typed)}» متاح وغير مكرر.'
+                f'</div>'
+            )
 
     if not wo_hist:
-        st.info("ℹ️ لا توجد Work Orders محفوظة حتى الآن.")
+        table_section_html = (
+            '<div dir="auto" style="padding:14px;border-radius:8px;background:#1e293b;'
+            'border:1px solid #334155;color:#cbd5e1;font-size:13.5px;font-weight:700;text-align:center;">'
+            'ℹ️ لا توجد Work Orders محفوظة حتى الآن.'
+            '</div>'
+        )
     else:
-        rows_preview: List[Dict[str, Any]] = []
+        trs: List[str] = []
         for idx_p, rec_p in enumerate(reversed(wo_hist), start=1):
             if not isinstance(rec_p, dict):
                 continue
-            wno = str(rec_p.get("wo_number") or f"WO-{idx_p}").strip()
-            site = str(rec_p.get("project_site") or "—").strip() or "—"
-            dt = str(rec_p.get("issue_date") or "—").strip() or "—"
+            wno = html.escape(str(rec_p.get("wo_number") or f"WO-{idx_p}").strip())
+            site = html.escape(str(rec_p.get("project_site") or "—").strip() or "—")
+            dt = html.escape(str(rec_p.get("issue_date") or "—").strip() or "—")
             gt = round(clean_float(rec_p.get("grand_total", 0.0)), 2)
             rec_id = str(rec_p.get("id") or "").strip()
             status_lbl = "✏️ Editing" if (editing_id and rec_id == editing_id) else "✅ Saved"
-            rows_preview.append(
-                {
-                    "#": idx_p,
-                    "Work Order Name / No.": wno,
-                    "Project / Site": site,
-                    "Issue Date": dt,
-                    "Total (EGP)": gt,
-                    "Status": status_lbl,
-                }
+            row_bg = "#0f172a" if idx_p % 2 == 1 else "#1e293b"
+            trs.append(
+                f'<tr style="background:{row_bg};">'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#94a3b8;font-weight:800;">{idx_p}</td>'
+                f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#fbbf24;font-weight:900;white-space:nowrap;">{wno}</td>'
+                f'<td dir="auto" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;color:#f8fafc;font-weight:700;">{site}</td>'
+                f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#cbd5e1;white-space:nowrap;">{dt}</td>'
+                f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:right;color:#4ade80;font-weight:800;white-space:nowrap;">{gt:,.2f}</td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #334155;text-align:center;color:#e2e8f0;font-weight:700;white-space:nowrap;">{status_lbl}</td>'
+                f'</tr>'
             )
-
-        st.dataframe(
-            pd.DataFrame(rows_preview),
-            hide_index=True,
-            column_config={
-                "#": st.column_config.NumberColumn("#", width="small", format="%,d"),
-                "Work Order Name / No.": st.column_config.TextColumn("Work Order Name / No."),
-                "Project / Site": st.column_config.TextColumn("Project / Site"),
-                "Issue Date": st.column_config.TextColumn("Issue Date"),
-                "Total (EGP)": st.column_config.NumberColumn("Total (EGP)", format="%,.2f"),
-                "Status": st.column_config.TextColumn("Status"),
-            },
-            **_DF_STRETCH_KWARGS,
+        table_section_html = (
+            '<div style="max-height:46vh;overflow:auto;border:1.5px solid #475569;border-radius:9px;background:#0f172a;">'
+            '<table style="width:100%;border-collapse:collapse;font-size:12.5px;direction:ltr;">'
+            '<thead style="position:sticky;top:0;background:#1e293b;z-index:2;">'
+            '<tr>'
+            '<th style="padding:8px 6px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">#</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Work Order Name / No.</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Project / Site</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Issue Date</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Total (EGP)</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;color:#fde68a;font-weight:900;text-align:center;">Status</th>'
+            '</tr></thead>'
+            f'<tbody>{"".join(trs)}</tbody>'
+            '</table></div>'
         )
 
-    if st.button("✖️ Close", key="agr_close_wo_names_preview_btn", **_BTN_STRETCH_KWARGS):
-        st.session_state["show_wo_names_preview"] = False
-        st.rerun()
+    inner_body_html = (
+        f'<div dir="auto" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;'
+        f'gap:10px;padding:8px 12px;margin-bottom:10px;border-radius:8px;background:#1e293b;border:1.5px solid #f59e0b;'
+        f'color:#f8fafc;font-size:13.5px;font-weight:800;">'
+        f'<span>📋 إجمالي أوامر العمل المحفوظة: <strong style="color:#fbbf24;">{format_int(len(wo_hist))}</strong></span>'
+        f'<span style="font-size:12px;color:#cbd5e1;">✋ اسحب شريط العنوان لتحريك النافذة إلى أي مكان</span>'
+        f'</div>'
+        f'{status_banner_html}'
+        f'{table_section_html}'
+    )
 
-    _drag_nonce = time.time_ns()
+    body_html_json = json.dumps(inner_body_html, ensure_ascii=False)
+    nonce_ns = time.time_ns()
     render_html_iframe(
-        f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-names-drag-v2:{_drag_nonce} --><script>
+        f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-created-preview-float:{nonce_ns} --><script>
         (function() {{
           try {{
             var pWin = window.parent || window;
             var pDoc = (pWin && pWin.document) ? pWin.document : document;
+            var bodyHtml = {body_html_json};
 
-            if (!pDoc.getElementById('wo-names-preview-drag-script-v2')) {{
+            // Remove any older floating preview panel
+            var oldEl = pDoc.getElementById('agr-wo-created-preview-panel');
+            if (oldEl) oldEl.remove();
+
+            var STORAGE_KEY = 'agr_wo_names_preview_pos_v1';
+            var savedPos = null;
+            try {{
+              var raw = pWin.localStorage ? pWin.localStorage.getItem(STORAGE_KEY) : null;
+              if (raw) {{
+                var parsed = JSON.parse(raw);
+                if (parsed && typeof parsed.left === 'number' && typeof parsed.top === 'number') savedPos = parsed;
+              }}
+            }} catch (e) {{}}
+            if (!savedPos && pWin.__woCreatedPrevPos && typeof pWin.__woCreatedPrevPos.left === 'number') {{
+              savedPos = pWin.__woCreatedPrevPos;
+            }}
+
+            var vw = pWin.innerWidth || 1280;
+            var vh = pWin.innerHeight || 800;
+            var panelW = Math.min(700, Math.max(340, vw - 24));
+            var initLeft = savedPos ? savedPos.left : Math.round((vw - panelW) / 2);
+            var initTop = savedPos ? savedPos.top : 72;
+            initLeft = Math.min(Math.max(12, initLeft), Math.max(12, vw - panelW - 12));
+            initTop = Math.min(Math.max(12, initTop), Math.max(12, vh - 90));
+
+            var panel = pDoc.createElement('div');
+            panel.id = 'agr-wo-created-preview-panel';
+            panel.style.cssText = [
+              'position:fixed',
+              'z-index:999990',
+              'left:' + Math.round(initLeft) + 'px',
+              'top:' + Math.round(initTop) + 'px',
+              'width:' + Math.round(panelW) + 'px',
+              'max-width:calc(100vw - 24px)',
+              'max-height:82vh',
+              'display:flex',
+              'flex-direction:column',
+              'background:#0f172a',
+              'color:#f8fafc',
+              'border:2.5px solid #f59e0b',
+              'border-radius:14px',
+              'box-shadow:none',
+              'overflow:hidden',
+              'box-sizing:border-box',
+              'font-family:Segoe UI,Tahoma,Geneva,Verdana,sans-serif'
+            ].join(';');
+
+            var hdr = pDoc.createElement('div');
+            hdr.id = 'agr-wo-created-preview-hdr';
+            hdr.title = 'اضغط واسحب بالماوس لتحريك النافذة';
+            hdr.style.cssText = [
+              'display:flex',
+              'align-items:center',
+              'justify-content:space-between',
+              'gap:10px',
+              'padding:11px 16px',
+              'background:#1e293b',
+              'border-bottom:2px solid #f59e0b',
+              'cursor:grab',
+              'user-select:none',
+              '-webkit-user-select:none'
+            ].join(';');
+
+            var titleSpan = pDoc.createElement('div');
+            titleSpan.style.cssText = 'font-size:15.5px;font-weight:900;color:#fef3c7;display:flex;align-items:center;gap:8px;pointer-events:none;';
+            titleSpan.textContent = '⋮⋮ 👁️ Preview the Created work orders';
+
+            var closeX = pDoc.createElement('button');
+            closeX.type = 'button';
+            closeX.textContent = '✕';
+            closeX.style.cssText = 'background:#334155;border:1.5px solid #f59e0b;color:#fef3c7;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;line-height:1;';
+
+            hdr.appendChild(titleSpan);
+            hdr.appendChild(closeX);
+
+            var content = pDoc.createElement('div');
+            content.style.cssText = 'padding:12px 14px;overflow-y:auto;background:#0f172a;flex:1 1 auto;';
+            content.innerHTML = bodyHtml;
+
+            var footer = pDoc.createElement('div');
+            footer.style.cssText = 'padding:9px 14px;background:#1e293b;border-top:1px solid #334155;display:flex;justify-content:flex-end;';
+            var closeBtn = pDoc.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.textContent = '✖️ Close';
+            closeBtn.style.cssText = 'padding:6px 24px;border-radius:8px;border:1.5px solid #f59e0b;background:#0f172a;color:#fef3c7;font-size:13.5px;font-weight:800;cursor:pointer;';
+            footer.appendChild(closeBtn);
+
+            panel.appendChild(hdr);
+            panel.appendChild(content);
+            panel.appendChild(footer);
+            pDoc.body.appendChild(panel);
+
+            // Inject parent-realm drag controller once (guarantees smooth dragging even after iframe unmounts)
+            if (!pDoc.getElementById('agr-wo-created-preview-drag-fn')) {{
               var sc = pDoc.createElement('script');
-              sc.id = 'wo-names-preview-drag-script-v2';
+              sc.id = 'agr-wo-created-preview-drag-fn';
               sc.textContent = `
               (function() {{
-                if (window.__woNamesPreviewDragV2) return;
-                window.__woNamesPreviewDragV2 = true;
+                if (window.__agrWoCreatedPreviewDragReady) return;
+                window.__agrWoCreatedPreviewDragReady = true;
                 var STORAGE_KEY = 'agr_wo_names_preview_pos_v1';
-                var activeDrag = null;
+                var drag = null;
 
-                function findDialog() {{
-                  var marker = document.querySelector('.wo-names-prev-marker');
-                  if (!marker) return null;
-                  return marker.closest('div[role="dialog"]') || marker.closest('[data-testid="stDialog"]');
+                function saveP(l, t) {{
+                  var pos = {{ left: Math.round(l), top: Math.round(t) }};
+                  window.__woCreatedPrevPos = pos;
+                  try {{ if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pos)); }} catch (e) {{}}
                 }}
 
-                function loadPos() {{
-                  try {{
-                    var raw = window.localStorage ? window.localStorage.getItem(STORAGE_KEY) : null;
-                    if (raw) {{
-                      var obj = JSON.parse(raw);
-                      if (obj && typeof obj.left === 'number' && typeof obj.top === 'number') return obj;
-                    }}
-                  }} catch (e) {{}}
-                  if (window.__woNamesPrevLastPos && typeof window.__woNamesPrevLastPos.left === 'number') {{
-                    return window.__woNamesPrevLastPos;
-                  }}
-                  return null;
-                }}
+                window.addEventListener('mousedown', function(ev) {{
+                  if (ev.button !== 0) return;
+                  var hdr = ev.target && ev.target.closest ? ev.target.closest('#agr-wo-created-preview-hdr') : null;
+                  if (!hdr) return;
+                  if (ev.target.closest('button')) return;
+                  var pnl = document.getElementById('agr-wo-created-preview-panel');
+                  if (!pnl) return;
+                  var r = pnl.getBoundingClientRect();
+                  drag = {{ pnl: pnl, hdr: hdr, sx: ev.clientX, sy: ev.clientY, ol: r.left, ot: r.top, w: r.width }};
+                  hdr.style.cursor = 'grabbing';
+                  ev.preventDefault();
+                }}, true);
 
-                function savePos(left, top) {{
-                  var pos = {{ left: Math.round(left), top: Math.round(top) }};
-                  window.__woNamesPrevLastPos = pos;
-                  try {{
-                    if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pos));
-                  }} catch (e) {{}}
-                }}
-
-                function applyPos(dlg, left, top, lockWidth) {{
-                  if (!dlg) return;
+                window.addEventListener('mousemove', function(ev) {{
+                  if (!drag) return;
                   var vw = window.innerWidth || 1280;
                   var vh = window.innerHeight || 800;
-                  var rect = dlg.getBoundingClientRect();
-                  var w = lockWidth || rect.width || 620;
-                  var maxLeft = Math.max(8, vw - Math.min(w, 160));
-                  var maxTop = Math.max(8, vh - 60);
-                  var clLeft = Math.min(Math.max(8, left), maxLeft);
-                  var clTop = Math.min(Math.max(8, top), maxTop);
-                  dlg.style.setProperty('position', 'fixed', 'important');
-                  dlg.style.setProperty('inset', 'auto', 'important');
-                  dlg.style.setProperty('margin', '0', 'important');
-                  dlg.style.setProperty('transform', 'none', 'important');
-                  dlg.style.setProperty('width', Math.round(w) + 'px', 'important');
-                  dlg.style.setProperty('max-width', 'calc(100vw - 16px)', 'important');
-                  dlg.style.setProperty('left', Math.round(clLeft) + 'px', 'important');
-                  dlg.style.setProperty('top', Math.round(clTop) + 'px', 'important');
-                }}
-
-                window.__restoreWoNamesPreviewPos = function() {{
-                  var dlg = findDialog();
-                  if (!dlg) return;
-                  var saved = loadPos();
-                  if (saved) {{
-                    applyPos(dlg, saved.left, saved.top, null);
-                  }}
-                }};
-
-                function isDragHandle(target, dlg) {{
-                  if (!target || !dlg || !dlg.contains(target)) return false;
-                  if (target.closest('button, a, input, textarea, select, [data-testid="stDataFrame"], [role="grid"], canvas')) return false;
-                  if (target.closest('[data-testid="stDialogHeader"], header, .wo-names-drag-bar')) return true;
-                  // Also allow dragging from the top 64px title area of the dialog
-                  var dRect = dlg.getBoundingClientRect();
-                  var tRect = target.getBoundingClientRect();
-                  if (tRect && (tRect.top - dRect.top) <= 68) return true;
-                  return false;
-                }}
-
-                function startDrag(ev) {{
-                  if (ev.button !== undefined && ev.button !== 0) return;
-                  var dlg = findDialog();
-                  if (!dlg) return;
-                  if (!isDragHandle(ev.target, dlg)) return;
-                  var rect = dlg.getBoundingClientRect();
-                  activeDrag = {{
-                    dlg: dlg,
-                    startX: ev.clientX,
-                    startY: ev.clientY,
-                    origLeft: rect.left,
-                    origTop: rect.top,
-                    width: rect.width
-                  }};
-                  applyPos(dlg, rect.left, rect.top, rect.width);
+                  var nl = drag.ol + (ev.clientX - drag.sx);
+                  var nt = drag.ot + (ev.clientY - drag.sy);
+                  nl = Math.min(Math.max(8, nl), Math.max(8, vw - drag.w - 8));
+                  nt = Math.min(Math.max(8, nt), Math.max(8, vh - 60));
+                  drag.pnl.style.left = Math.round(nl) + 'px';
+                  drag.pnl.style.top = Math.round(nt) + 'px';
                   ev.preventDefault();
-                }}
+                }}, true);
 
-                function moveDrag(ev) {{
-                  if (!activeDrag) return;
-                  var dx = ev.clientX - activeDrag.startX;
-                  var dy = ev.clientY - activeDrag.startY;
-                  applyPos(activeDrag.dlg, activeDrag.origLeft + dx, activeDrag.origTop + dy, activeDrag.width);
-                }}
+                window.addEventListener('mouseup', function() {{
+                  if (!drag) return;
+                  drag.hdr.style.cursor = 'grab';
+                  var r = drag.pnl.getBoundingClientRect();
+                  saveP(r.left, r.top);
+                  drag = null;
+                }}, true);
 
-                function endDrag() {{
-                  if (!activeDrag) return;
-                  var rect = activeDrag.dlg.getBoundingClientRect();
-                  savePos(rect.left, rect.top);
-                  activeDrag = null;
-                }}
-
-                document.addEventListener('pointerdown', startDrag, true);
-                document.addEventListener('pointermove', moveDrag, true);
-                document.addEventListener('pointerup', endDrag, true);
-                document.addEventListener('pointercancel', endDrag, true);
-
-                // Auto-restore saved position whenever the dialog mounts in DOM
-                var obs = new MutationObserver(function() {{
-                  var dlg = findDialog();
-                  if (dlg && dlg.dataset.woNamesPosRestored !== '1') {{
-                    dlg.dataset.woNamesPosRestored = '1';
-                    setTimeout(window.__restoreWoNamesPreviewPos, 15);
-                    setTimeout(window.__restoreWoNamesPreviewPos, 90);
+                window.addEventListener('click', function(ev) {{
+                  var pnl = document.getElementById('agr-wo-created-preview-panel');
+                  if (!pnl) return;
+                  var btn = ev.target && ev.target.closest ? ev.target.closest('#agr-wo-created-preview-panel button') : null;
+                  if (btn) {{
+                    pnl.remove();
                   }}
-                }});
-                obs.observe(document.body, {{ childList: true, subtree: true }});
+                }}, true);
+
+                window.addEventListener('keydown', function(ev) {{
+                  if (ev.key === 'Escape') {{
+                    var pnl = document.getElementById('agr-wo-created-preview-panel');
+                    if (pnl) pnl.remove();
+                  }}
+                }}, true);
               }})();
               `;
               (pDoc.head || pDoc.documentElement).appendChild(sc);
-            }}
-
-            if (typeof pWin.__restoreWoNamesPreviewPos === 'function') {{
-              pWin.__restoreWoNamesPreviewPos();
-              setTimeout(pWin.__restoreWoNamesPreviewPos, 60);
-              setTimeout(pWin.__restoreWoNamesPreviewPos, 200);
             }}
           }} catch (e) {{}}
         }})();
@@ -12758,21 +12729,30 @@ def render_agreement_wo_section() -> None:
             font-size: 0.96rem;
             padding: 10px 12px;
         }
-        /* Work Order Generation Form Header Row — Centered Title (1.2x) & Right-Aligned Preview Button */
+        /* Work Order Generation Form Header Row — Centered Title (1.3x) & Adjacent Wrapped Preview Button */
         .st-key-wo_gen_form_hdr_row {
-            padding: 4px 6px !important;
-            margin: 0 0 6px 0 !important;
+            padding: 2px 6px 0 6px !important;
+            margin: 0 !important;
             min-height: 0 !important;
             width: 100% !important;
         }
-        .st-key-wo_gen_form_hdr_row > div {
-            display: grid !important;
-            grid-template-columns: 1fr auto 1fr !important;
+        .st-key-wo_gen_form_hdr_row [data-testid="stHorizontalBlock"] {
             align-items: center !important;
-            gap: 8px !important;
+            gap: 10px !important;
             width: 100% !important;
-            padding: 0 !important;
-            margin: 0 !important;
+        }
+        .st-key-wo_gen_form_hdr_row [data-testid="stColumn"] {
+            min-width: 0 !important;
+        }
+        .st-key-wo_gen_form_hdr_row [data-testid="stColumn"]:nth-child(2) {
+            display: flex !important;
+            justify-content: center !important;
+            align-items: center !important;
+        }
+        .st-key-wo_gen_form_hdr_row [data-testid="stColumn"]:nth-child(3) {
+            display: flex !important;
+            justify-content: flex-start !important;
+            align-items: center !important;
         }
         .st-key-wo_gen_form_hdr_row [data-testid="stElementContainer"],
         .st-key-wo_gen_form_hdr_row [data-testid="stMarkdown"],
@@ -12780,58 +12760,40 @@ def render_agreement_wo_section() -> None:
         .st-key-wo_gen_form_hdr_row [data-testid="stButton"] {
             margin: 0 !important;
             padding: 0 !important;
-            display: flex !important;
-            align-items: center !important;
-        }
-        .st-key-wo_gen_form_hdr_row > div > :nth-child(2) {
-            justify-self: center !important;
-            justify-content: center !important;
-        }
-        .st-key-wo_gen_form_hdr_row > div > :nth-child(3) {
-            justify-self: end !important;
-            justify-content: flex-end !important;
         }
         .st-key-wo_gen_form_hdr_row .wo-gen-hdr-title {
-            font-size: calc(1.04rem * 1.2 * 1.2) !important;
+            font-size: calc(1.04rem * 1.2 * 1.2 * 1.3) !important;
             font-weight: 900;
             color: #fbbf24;
             line-height: 1.2;
             white-space: nowrap;
             text-align: center;
+            width: 100%;
             margin: 0;
             padding: 0;
-        }
-        .st-key-wo_gen_form_hdr_row .wo-gen-hdr-spacer {
-            width: 1px;
-            height: 1px;
-        }
-        @media (max-width: 768px) {
-            .st-key-wo_gen_form_hdr_row > div {
-                display: flex !important;
-                flex-wrap: wrap !important;
-                justify-content: space-between !important;
-            }
-            .st-key-wo_gen_form_hdr_row .wo-gen-hdr-spacer {
-                display: none !important;
-            }
         }
         .st-key-agr_preview_wo_names_btn button {
             display: inline-flex !important;
             align-items: center !important;
             justify-content: center !important;
-            gap: 8px !important;
-            padding: 2px 12px !important;
-            min-height: 32px !important;
-            height: 32px !important;
-            line-height: 1.2 !important;
+            gap: 6px !important;
+            padding: 5px 14px !important;
+            min-height: 36px !important;
+            height: auto !important;
+            width: auto !important;
+            min-width: max-content !important;
+            max-width: none !important;
+            line-height: 1.22 !important;
             border-radius: 8px !important;
             background: #4C1D95 !important;
             background-color: #4C1D95 !important;
             border: 1.5px solid #7C3AED !important;
             color: #FEF08A !important;
-            font-weight: 600 !important;
-            font-size: 0.88rem !important;
+            font-weight: 700 !important;
+            font-size: 0.86rem !important;
             white-space: nowrap !important;
+            overflow: visible !important;
+            text-align: center !important;
             box-shadow: 0 3px 10px rgba(76, 29, 149, 0.36) !important;
             transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease !important;
         }
@@ -12856,9 +12818,12 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_preview_wo_names_btn button p {
             margin: 0 !important;
             line-height: 1.2 !important;
-            font-weight: 600 !important;
-            font-size: 0.88rem !important;
+            font-weight: 700 !important;
+            font-size: 0.86rem !important;
             color: inherit !important;
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
         }
         /* Exact Vertical Alignment for Read-Only AFE Panel in Work Order Generation Form */
         div[data-testid="stElementContainer"]:has(.wo-proj-afe-readonly-note),
@@ -13120,10 +13085,11 @@ def render_agreement_wo_section() -> None:
             min-width: 0 !important;
         }
         .st-key-wo_gen_inner_form_box {
-            padding: 8px 10px 8px 10px !important;
+            margin-top: -16px !important;
+            padding: 6px 10px 6px 10px !important;
         }
         .st-key-wo_gen_inner_form_box > [data-testid="stVerticalBlock"] {
-            gap: 6px !important;
+            gap: 4px !important;
         }
         .st-key-wo_desc_row_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
         .st-key-wo_desc_row_wrap [data-testid="stHorizontalBlock"] {
@@ -13263,23 +13229,27 @@ def render_agreement_wo_section() -> None:
             background: rgba(15, 23, 42, 0.76);
             color: #ffffff;
         }
-        /* Prompt #47/#53/#58: High-Visibility Thick Colored Frame Around Work Order Header & Description Panel */
-        .st-key-wo_meta_compact_card {
+        /* Prompt #47/#53/#58: High-Visibility Thick Colored Frame Around Work Order Header & Description Panel (Stage 1 & Manager Edit) */
+        .st-key-wo_meta_compact_card,
+        .st-key-mgr_edit_fields_frame {
             background: rgba(15, 23, 42, 0.68) !important;
             border: 3.5px solid #0ea5e9 !important;
             border-radius: 10px !important;
             padding: 10px 12px 9px 12px !important;
-            margin-bottom: 6px !important;
+            margin-bottom: 4px !important;
             box-sizing: border-box !important;
             box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 6px 20px rgba(14, 165, 233, 0.32), inset 0 1px 0 rgba(125, 211, 252, 0.25) !important;
         }
-        .st-key-wo_meta_compact_card > [data-testid="stVerticalBlock"] {
+        .st-key-wo_meta_compact_card > [data-testid="stVerticalBlock"],
+        .st-key-mgr_edit_fields_frame > [data-testid="stVerticalBlock"] {
             gap: 5px !important;
         }
-        .st-key-wo_meta_compact_card [data-testid="stHorizontalBlock"] {
+        .st-key-wo_meta_compact_card [data-testid="stHorizontalBlock"],
+        .st-key-mgr_edit_fields_frame [data-testid="stHorizontalBlock"] {
             gap: 6px !important;
         }
-        .st-key-wo_meta_compact_card [data-testid="stColumn"] {
+        .st-key-wo_meta_compact_card [data-testid="stColumn"],
+        .st-key-mgr_edit_fields_frame [data-testid="stColumn"] {
             min-width: 0 !important;
         }
         .st-key-wo_meta_compact_card label,
@@ -13289,21 +13259,34 @@ def render_agreement_wo_section() -> None:
         .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"] [data-testid="stMarkdownContainer"] p,
         .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"] p,
         .st-key-wo_meta_compact_card .wo-seg-field-lbl,
-        .st-key-wo_meta_compact_card .wo-seg-field-lbl span {
+        .st-key-wo_meta_compact_card .wo-seg-field-lbl span,
+        .st-key-mgr_edit_fields_frame label,
+        .st-key-mgr_edit_fields_frame label p,
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"],
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] [data-testid="stMarkdownContainer"],
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] [data-testid="stMarkdownContainer"] p,
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] p,
+        .st-key-mgr_edit_fields_frame .wo-seg-field-lbl,
+        .st-key-mgr_edit_fields_frame .wo-seg-field-lbl span {
             font-size: 1.014rem !important;
             font-weight: 800 !important;
             line-height: 1.28 !important;
         }
         .st-key-wo_meta_compact_card [data-testid="stWidgetLabel"],
-        .st-key-wo_meta_compact_card .wo-seg-field-lbl {
+        .st-key-wo_meta_compact_card .wo-seg-field-lbl,
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"],
+        .st-key-mgr_edit_fields_frame .wo-seg-field-lbl {
             margin-bottom: 3px !important;
         }
-        .st-key-wo_meta_compact_card .wo-proj-afe-readonly-note.wo-meta-inline-box {
+        .st-key-wo_meta_compact_card .wo-proj-afe-readonly-note.wo-meta-inline-box,
+        .st-key-mgr_edit_fields_frame .wo-proj-afe-readonly-note.wo-meta-inline-box {
             font-size: 1.014rem !important;
             font-weight: 800 !important;
         }
         .st-key-wo_meta_compact_card [data-baseweb="input"],
-        .st-key-wo_meta_compact_card [data-baseweb="select"] > div {
+        .st-key-wo_meta_compact_card [data-baseweb="select"] > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="input"],
+        .st-key-mgr_edit_fields_frame [data-baseweb="select"] > div {
             min-height: 34px !important;
             height: 34px !important;
         }
@@ -13358,6 +13341,7 @@ def render_agreement_wo_section() -> None:
             font-weight: 800 !important;
         }
         .st-key-wo_submit_btn_bar {
+            width: 100% !important;
             display: flex !important;
             flex-wrap: wrap !important;
             align-items: center !important;
@@ -13369,6 +13353,12 @@ def render_agreement_wo_section() -> None:
             min-height: 36px !important;
             padding: 4px 18px !important;
             font-weight: 900 !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn,
+        .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn [data-testid="stButton"],
+        .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn button {
+            width: 100% !important;
+            flex: 1 1 100% !important;
         }
         </style>""",
         unsafe_allow_html=True,
@@ -13383,24 +13373,25 @@ def render_agreement_wo_section() -> None:
     if _wo_is_open:
         with st.container(key="wo_combined_outer_frame"):
             # ── 5. Work Order Generation Form (with AI Translation & Proofreading Assistant) ──
-            with st.container(horizontal=True, vertical_alignment="center", key="wo_gen_form_hdr_row"):
-                st.markdown(
-                    '<div class="wo-gen-hdr-spacer" aria-hidden="true"></div>',
-                    unsafe_allow_html=True,
-                    width="content",
+            with st.container(key="wo_gen_form_hdr_row"):
+                _wo_hdr_l, _wo_hdr_c, _wo_hdr_r = st.columns(
+                    [0.85, 2.0, 1.35],
+                    gap="small",
+                    vertical_alignment="center",
                 )
-                st.markdown(
-                    '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
-                    unsafe_allow_html=True,
-                    width="content",
-                )
-                if st.button(
-                    "👁️ Preview the created work orders",
-                    key="agr_preview_wo_names_btn",
-                    help="Preview the created work orders — عرض أوامر الشغل المنشأة لتجنب التكرار",
-                ):
-                    st.session_state["show_wo_names_preview"] = True
-                    st.rerun()
+                with _wo_hdr_c:
+                    st.markdown(
+                        '<div class="wo-gen-hdr-title" dir="auto">📝 Work Order Generation Form</div>',
+                        unsafe_allow_html=True,
+                    )
+                with _wo_hdr_r:
+                    if st.button(
+                        "👁️ Preview the created work orders",
+                        key="agr_preview_wo_names_btn",
+                        help="Preview the created work orders — عرض أوامر الشغل المنشأة لتجنب التكرار",
+                    ):
+                        st.session_state["show_wo_names_preview"] = True
+                        st.rerun()
 
             if st.session_state.pop("_agr_scroll_to_wo_gen_form", False):
                 _scroll_nonce = time.time_ns()
@@ -13411,7 +13402,9 @@ def render_agreement_wo_section() -> None:
                         var pWin = window.parent || window;
                         var pDoc = (pWin && pWin.document) ? pWin.document : document;
                         function scrollFormToTop() {{
-                          var el = pDoc.querySelector('.st-key-wo_gen_form_hdr_row') || pDoc.querySelector('.wo-gen-hdr-title');
+                          var el = pDoc.querySelector('.st-key-wo_combined_outer_frame')
+                            || pDoc.querySelector('.st-key-wo_gen_form_hdr_row')
+                            || pDoc.querySelector('.wo-gen-hdr-title');
                           if (!el) return;
                           var headerEl = pDoc.querySelector('header[data-testid="stHeader"]');
                           var headerH = (headerEl && headerEl.getBoundingClientRect) ? headerEl.getBoundingClientRect().height : 0;
@@ -13422,7 +13415,7 @@ def render_agreement_wo_section() -> None:
                           if (scroller && scroller.scrollHeight > scroller.clientHeight + 5) {{
                             var sRect = scroller.getBoundingClientRect();
                             var eRect = el.getBoundingClientRect();
-                            var topOffset = (headerH > 0 && sRect.top < headerH) ? (headerH + 6) : 6;
+                            var topOffset = (headerH > 0 && sRect.top < headerH) ? (headerH + 14) : 14;
                             var targetTop = scroller.scrollTop + (eRect.top - sRect.top) - topOffset;
                             scroller.scrollTo({{ top: Math.max(0, targetTop), behavior: 'smooth' }});
                           }} else {{
@@ -13892,6 +13885,7 @@ def render_agreement_wo_section() -> None:
                             type="primary",
                             key="agr_wo_generate_submit_btn",
                             disabled=bool(_wo_dup_lock_key),
+                            **_BTN_STRETCH_KWARGS,
                         )
 
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
@@ -14417,20 +14411,15 @@ def render_agreement_wo_section() -> None:
                                 st.session_state["play_mgr_qty_confirm_beep"] = True
 
                         with st.container(key="mgr_edit_fields_frame"):
-                            st.markdown(
-                                '<div class="wo-seg-legend" dir="auto">الصيغة: سيريال الشهر (D) - الشهر (MM) - السنة (YYYY) - السيريال العام (S)</div>',
-                                unsafe_allow_html=True,
-                            )
-                            mr1_c1, mr1_c_prev, mr1_c2 = st.columns(
-                                [1.35, 1.20, 0.95],
+                            # Mirror Work Order Generation Form exact field & header order:
+                            # W.O No. (+ inline status) | Issued Date | Project Name | AFE | Contractor | Site
+                            m_wo_c, m_dt_c, m_proj_c, m_afe_c, m_cont_c, m_site_c = st.columns(
+                                [1.56, 0.76, 1.12, 0.58, 0.88, 0.62],
                                 gap="small",
                                 vertical_alignment="bottom",
                             )
-                            with mr1_c1:
-                                st.markdown(
-                                    '<div class="wo-seg-field-lbl" dir="auto">🔢 Work Order Number:</div>',
-                                    unsafe_allow_html=True,
-                                )
+                            with m_wo_c:
+                                mgr_wo_hdr_ph = st.empty()
                                 with st.container(key="mgr_wo_seg_input_row_frame"):
                                     msc_d, msc_s1, msc_mm, msc_s2, msc_yyyy, msc_s3, msc_s = st.columns(
                                         [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
@@ -14486,6 +14475,49 @@ def render_agreement_wo_section() -> None:
                                             args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
                                         )
 
+                                _m_live_segs, _ = validate_wo_segment_inputs(_m_d_val, _m_mm_val, _m_yyyy_val, _m_s_val)
+                                _m_live_dup_f = None
+                                _m_live_dup_s = None
+                                if _m_live_segs is not None:
+                                    _m_canon_prev = format_wo_number_canonical(*_m_live_segs)
+                                    _m_live_dup_f, _m_live_dup_s = check_wo_number_uniqueness(
+                                        _m_canon_prev,
+                                        _m_live_segs[3],
+                                        history,
+                                        exclude_wo_id=sel_id,
+                                    )
+                                    if _m_live_dup_f or _m_live_dup_s:
+                                        _m_inline_html = (
+                                            f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_canon_prev)}</span>'
+                                            f' <span style="color:#fca5a5; font-size:1.014rem; font-weight:800;">• ⚠️ يوجد تكرار في رقم الـ W.O</span>'
+                                        )
+                                    else:
+                                        _m_inline_html = (
+                                            f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_canon_prev)}</span>'
+                                            f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
+                                        )
+                                elif not (_m_d_val or _m_mm_val or _m_yyyy_val or _m_s_val) and _mgr_wo_cur_str:
+                                    _m_inline_html = (
+                                        f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_mgr_wo_cur_str)}</span>'
+                                        f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
+                                    )
+                                else:
+                                    _m_raw_prev = f"{_m_d_val.strip() or '?'}-{_m_mm_val.strip() or '??'}-{_m_yyyy_val.strip() or '????'}-{_m_s_val.strip() or '?'}"
+                                    _m_inline_html = (
+                                        f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_raw_prev)}</span>'
+                                        f' <span style="color:#fbbf24; font-size:1.014rem; font-weight:800;">• غير مكتمل</span>'
+                                    )
+
+                                mgr_wo_hdr_ph.markdown(
+                                    f'<div class="wo-seg-field-lbl" dir="auto" '
+                                    f'style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; white-space:nowrap;">'
+                                    f'<span>🔢 W.O No.:</span>'
+                                    f'{_m_inline_html}'
+                                    f'</div>',
+                                    unsafe_allow_html=True,
+                                )
+
+                                _m_dup_lock_key = _m_wo_s_key if _m_live_dup_s else (_m_wo_d_key if _m_live_dup_f else "")
                                 _focus_req_m = str(st.session_state.get("_agr_focus_wo_seg") or "")
                                 _focus_mgr_key = _m_wo_d_key if _focus_req_m == "manager" else ""
                                 if _focus_mgr_key:
@@ -14493,66 +14525,70 @@ def render_agreement_wo_section() -> None:
                                 _bind_wo_seg_numeric_guard(
                                     [_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key],
                                     focus_key=_focus_mgr_key,
+                                    dup_lock_key=_m_dup_lock_key,
+                                    dup_frame_key="mgr_wo_seg_input_row_frame",
                                 )
 
-                            with mr1_c_prev:
-                                _m_live_segs, _ = validate_wo_segment_inputs(_m_d_val, _m_mm_val, _m_yyyy_val, _m_s_val)
-                                if _m_live_segs is not None:
-                                    _m_canon_prev = format_wo_number_canonical(*_m_live_segs)
-                                    _m_panel_cls = "wo-seg-preview-ok"
-                                    _m_panel_inner = f'<span class="wo-seg-preview-val" dir="ltr">{html.escape(_m_canon_prev)}</span>'
-                                elif not (_m_d_val or _m_mm_val or _m_yyyy_val or _m_s_val) and _mgr_wo_cur_str:
-                                    _m_panel_cls = "wo-seg-preview-ok"
-                                    _m_panel_inner = f'<span class="wo-seg-preview-val" dir="ltr">{html.escape(_mgr_wo_cur_str)}</span>'
-                                else:
-                                    _m_raw_prev = f"{_m_d_val.strip() or '?'}-{_m_mm_val.strip() or '??'}-{_m_yyyy_val.strip() or '????'}-{_m_s_val.strip() or '?'}"
-                                    _m_panel_cls = "wo-seg-preview-warn"
-                                    _m_panel_inner = (
-                                        f'<span class="wo-seg-preview-val" dir="ltr">{html.escape(_m_raw_prev)}</span>'
-                                        f'<span style="color:#fde68a;">غير مكتمل</span>'
-                                    )
-                                st.markdown(
-                                    '<div class="wo-seg-field-lbl" dir="auto">🏷️ رقم الورك أوردر:</div>'
-                                    f'<div class="wo-meta-inline-box {_m_panel_cls}" dir="auto">{_m_panel_inner}</div>',
-                                    unsafe_allow_html=True,
-                                )
-
-                            with mr1_c2:
+                            with m_dt_c:
                                 st.date_input(
-                                    "📅 Issue Date:",
+                                    "📅 Issued Date:",
                                     key=_m_dt_key,
                                     on_change=_on_mgr_meta_change,
                                     args=("issue_date", _m_dt_key),
                                 )
 
-                            mr2_c0, mr2_c1, mr2_c2 = st.columns([1.35, 1.05, 1.25], gap="small")
-                            with mr2_c0:
-                                st.selectbox(
-                                    "🏗️ Project Site:",
+                            with m_proj_c:
+                                _m_proj_sel_val = st.selectbox(
+                                    "🏗️ Project Name:",
                                     options=_mgr_proj_opts,
                                     key=_m_proj_key,
                                     on_change=_on_mgr_meta_change,
                                     args=("project_site", _m_proj_key),
                                 )
-                            with mr2_c1:
-                                st.text_input(
-                                    "📍 Site:",
-                                    key=_m_site_key,
-                                    placeholder="Enter site / location (optional)...",
-                                    on_change=_on_mgr_meta_change,
-                                    args=("site", _m_site_key),
+
+                            _m_proj_clean = "" if _m_proj_sel_val == _PROJECT_NONE_OPTION else str(_m_proj_sel_val or "").strip()
+                            _m_proj_afe = get_project_afe(_m_proj_clean) if _m_proj_clean else None
+                            _m_afe_is_set = _m_proj_afe is not None
+                            _m_afe_val_only = format_afe_value(_m_proj_afe) if _m_afe_is_set else "غير محدد"
+                            _m_afe_bg = (
+                                "linear-gradient(135deg, rgba(120, 53, 15, 0.42) 0%, rgba(15, 23, 42, 0.86) 100%)"
+                                if _m_afe_is_set
+                                else "rgba(15, 23, 42, 0.72)"
+                            )
+                            _m_afe_border = "1.5px solid rgba(251, 191, 36, 0.62)" if _m_afe_is_set else "1.5px solid rgba(148, 163, 184, 0.40)"
+                            _m_afe_color = "#fde68a" if _m_afe_is_set else "#cbd5e1"
+
+                            with m_afe_c:
+                                st.markdown(
+                                    '<div class="wo-seg-field-lbl" dir="auto">💰 AFE:</div>'
+                                    f'<div class="wo-proj-afe-readonly-note wo-meta-inline-box" dir="auto" '
+                                    f'title="{html.escape(_m_afe_val_only)}" '
+                                    f'style="background:{_m_afe_bg}; border:{_m_afe_border}; color:{_m_afe_color}; width:100%;">'
+                                    f'{html.escape(_m_afe_val_only)}'
+                                    f'</div>',
+                                    unsafe_allow_html=True,
                                 )
-                            with mr2_c2:
+
+                            with m_cont_c:
                                 st.text_input(
                                     "🏢 Contractor:",
                                     key=_m_cont_key,
-                                    placeholder="Enter contractor or company name...",
+                                    placeholder="Contractor...",
                                     on_change=_on_mgr_meta_change,
                                     args=("contractor", _m_cont_key),
                                 )
 
+                            with m_site_c:
+                                st.text_input(
+                                    "📍 Site:",
+                                    key=_m_site_key,
+                                    placeholder="Optional...",
+                                    on_change=_on_mgr_meta_change,
+                                    args=("site", _m_site_key),
+                                )
+
                             _m_desc_val = st.text_area(
-                                "📝 Work Description:",
+                                "📋 Work Description / Scope of Work:",
                                 height=68,
                                 key=_m_desc_key,
                                 placeholder="Write scope of work in Arabic or English...",
@@ -15242,9 +15278,8 @@ def render_agreement_wo_section() -> None:
                 play_warning_sound(force=True)
             _show_import_json_confirm_dialog()
             _dialog_opened_this_run = True
-        elif st.session_state.get("show_wo_names_preview", False):
+        elif st.session_state.pop("show_wo_names_preview", False):
             _show_wo_names_preview_dialog()
-            _dialog_opened_this_run = True
         elif st.session_state.get("show_agr_excel_preview", False):
             _agr_popup_is_mgr = (
                 str(st.session_state.get("agr_popup_target_mode") or "create") == "manage_edit"
