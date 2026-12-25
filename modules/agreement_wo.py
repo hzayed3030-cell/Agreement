@@ -38,6 +38,8 @@ from utils.excel_sync import (
     JSON_CACHE_PATH,
     UPLOAD_META_PATH,
     build_unique_key_map,
+    check_wo_backdated,
+    check_wo_number_uniqueness,
     clean_cell_str,
     clean_exact_dataframe,
     clean_float,
@@ -45,13 +47,18 @@ from utils.excel_sync import (
     ensure_data_dir,
     export_wo_to_excel,
     export_wo_to_pdf,
+    format_wo_number_canonical,
     is_uploaded_file_synced,
     load_upload_meta,
+    normalize_wo_number_canonical,
+    parse_wo_number_segments,
+    predict_next_wo_segments,
     resolve_column_roles,
     save_upload_meta,
     suggest_next_wo_number,
     sync_agreement_excel,
     validate_uploaded_excel_headers,
+    validate_wo_segment_inputs,
 )
 from utils.iframe_helper import render_html_iframe
 from utils.sound_alert import play_warning_sound
@@ -162,30 +169,64 @@ def _detect_text_dir(text: str) -> str:
     return "ltr"
 
 
-def _bind_work_desc_auto_bidi(current_value: str) -> None:
+def _bind_work_desc_auto_bidi(
+    current_value: str,
+    widget_key: str = "agr_wo_work_desc",
+) -> None:
     """
-    Strictly enforce whole-paragraph LTR (left-aligned, left cursor) for English
-    and RTL (right-aligned, right cursor) for Arabic in real time on every keystroke
-    and immediately after programmatic updates (e.g., applying an AI proposal).
+    Strictly enforce:
+    - Single-line compact starting height (40px) with smooth wrapping and auto-growing vertical height
+      (`field-sizing: content` + JS `scrollHeight` fallback).
+    - Real-time `dir="auto"` whole-paragraph alignment: LTR (left-aligned) for English,
+      RTL (right-aligned) for Arabic, on every keystroke and after programmatic updates.
     """
+    w_key = str(widget_key or "agr_wo_work_desc").strip()
     init_dir = _detect_text_dir(current_value)
     init_align = "right" if init_dir == "rtl" else "left"
-    just_applied = bool(st.session_state.pop("_agr_wo_desc_just_applied", False))
-    sync_token = f"{init_dir}_{len(str(current_value or ''))}_{'1' if just_applied else '0'}"
+    just_applied = bool(
+        w_key == "agr_wo_work_desc"
+        and st.session_state.pop("_agr_wo_desc_just_applied", False)
+    )
+    sync_token = f"{w_key}_{init_dir}_{len(str(current_value or ''))}_{'1' if just_applied else '0'}"
 
     st.markdown(
         f"""
         <style>
-        .st-key-agr_wo_work_desc textarea,
-        div[class*="st-key-agr_wo_work_desc"] textarea {{
+        .st-key-{w_key} [data-baseweb="textarea"],
+        div[class*="st-key-{w_key}"] [data-baseweb="textarea"] {{
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            min-height: 40px !important;
+            height: auto !important;
+            box-sizing: border-box !important;
+        }}
+        .st-key-{w_key} textarea,
+        div[class*="st-key-{w_key}"] textarea {{
             direction: {init_dir} !important;
             text-align: {init_align} !important;
             unicode-bidi: isolate !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            min-height: 40px !important;
+            height: 40px;
+            line-height: 1.45 !important;
+            padding: 8px 12px !important;
+            overflow-x: hidden !important;
+            overflow-y: hidden !important;
+            resize: none !important;
+            white-space: pre-wrap !important;
+            overflow-wrap: anywhere !important;
+            word-break: break-word !important;
+            field-sizing: content;
+            box-sizing: border-box !important;
         }}
         </style>
         """,
         unsafe_allow_html=True,
     )
+    w_key_json = json.dumps(w_key, ensure_ascii=False)
     js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
     <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
     <!-- sync:{sync_token} -->
@@ -193,6 +234,7 @@ def _bind_work_desc_auto_bidi(current_value: str) -> None:
     (function() {{
       try {{
         var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var W_KEY = {w_key_json};
         var INIT_DIR = "{init_dir}";
         var JUST_APPLIED = {"true" if just_applied else "false"};
         var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/g;
@@ -208,23 +250,33 @@ def _bind_work_desc_auto_bidi(current_value: str) -> None:
           return 'ltr';
         }}
 
+        function autoGrow(ta) {{
+          if (!ta) return;
+          ta.style.setProperty('height', '40px', 'important');
+          var sh = ta.scrollHeight || 40;
+          ta.style.setProperty('height', Math.max(40, sh) + 'px', 'important');
+        }}
+
         function applyDir(ta, forcedDir) {{
           if (!ta) return;
           var d = forcedDir || detectDir(ta.value);
           var align = (d === 'rtl') ? 'right' : 'left';
-          ta.setAttribute('dir', d);
+          ta.setAttribute('dir', 'auto');
           ta.style.setProperty('direction', d, 'important');
           ta.style.setProperty('text-align', align, 'important');
           ta.style.setProperty('unicode-bidi', 'isolate', 'important');
+          autoGrow(ta);
         }}
 
         function findTextarea() {{
-          var ta = pDoc.querySelector('.st-key-agr_wo_work_desc textarea');
+          var ta = pDoc.querySelector('.st-key-' + W_KEY + ' textarea');
           if (ta) return ta;
-          var all = pDoc.querySelectorAll('textarea');
-          for (var i = 0; i < all.length; i++) {{
-            var lbl = (all[i].getAttribute('aria-label') || '');
-            if (lbl.indexOf('Work Description / Scope of Work') !== -1) return all[i];
+          if (W_KEY === 'agr_wo_work_desc') {{
+            var all = pDoc.querySelectorAll('textarea');
+            for (var i = 0; i < all.length; i++) {{
+              var lbl = (all[i].getAttribute('aria-label') || '');
+              if (lbl.indexOf('Work Description / Scope of Work') !== -1) return all[i];
+            }}
           }}
           return null;
         }}
@@ -242,8 +294,8 @@ def _bind_work_desc_auto_bidi(current_value: str) -> None:
               applyDir(ta, INIT_DIR);
             }}, 80);
           }}
-          if (ta.dataset.agrAutoBidiBound !== '1') {{
-            ta.dataset.agrAutoBidiBound = '1';
+          if (ta.dataset.agrAutoBidiBound !== W_KEY) {{
+            ta.dataset.agrAutoBidiBound = W_KEY;
             var handler = function() {{ applyDir(ta, null); }};
             ta.addEventListener('input', handler, true);
             ta.addEventListener('keyup', handler, true);
@@ -1181,6 +1233,417 @@ def _render_wo_duplicate_error_modal(duplicate_wo: str) -> None:
     }})();
     </script></body></html>"""
     render_html_iframe(modal_html, height=1, hidden=True)
+
+
+def _render_wo_rule03_alert_modal(
+    title: str,
+    messages: List[str],
+    focus_key: str = "",
+) -> None:
+    """
+    RULE_03: Render a centered amber/red validation & duplicate alert modal with clear Arabic instructions.
+    Optionally returns focus to a segmented Work Order input upon dismissal.
+    """
+    title_json = json.dumps(str(title or "⚠️ تنبيه — خطأ في رقم أمر الشغل (W.O No.)"), ensure_ascii=False)
+    msgs_json = json.dumps([str(m) for m in (messages or []) if str(m).strip()], ensure_ascii=False)
+    focus_json = json.dumps(str(focus_key or ""), ensure_ascii=False)
+    nonce_ns = time.time_ns()
+
+    modal_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-rule03-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var MODAL_ID = 'agr-wo-rule03-alert-modal';
+        var old = pDoc.getElementById(MODAL_ID);
+        if (old) old.remove();
+
+        var modalTitle = {title_json};
+        var msgList = {msgs_json};
+        var focusKey = {focus_json};
+
+        var backdrop = pDoc.createElement('div');
+        backdrop.id = MODAL_ID;
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.64);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;';
+
+        var card = pDoc.createElement('div');
+        card.style.cssText = 'background:linear-gradient(145deg,#b91c1c 0%,#7f1d1d 60%,#78350f 100%);border:2.5px solid #fbbf24;border-radius:14px;max-width:560px;width:94%;color:#ffffff;box-shadow:0 22px 60px rgba(185,28,28,0.55),0 0 0 1px rgba(251,191,36,0.32);overflow:hidden;text-align:right;';
+
+        var hdr = pDoc.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(127,29,29,0.88);border-bottom:1.5px solid rgba(251,191,36,0.45);';
+        var tEl = pDoc.createElement('div');
+        tEl.setAttribute('dir', 'auto');
+        tEl.style.cssText = 'font-size:16.5px;font-weight:900;color:#fef3c7;letter-spacing:0.01em;';
+        tEl.textContent = modalTitle;
+        var closeX = pDoc.createElement('button');
+        closeX.type = 'button';
+        closeX.textContent = '✕';
+        closeX.style.cssText = 'background:rgba(255,255,255,0.16);border:1.5px solid #fde68a;color:#ffffff;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;';
+        hdr.appendChild(tEl);
+        hdr.appendChild(closeX);
+
+        var body = pDoc.createElement('div');
+        body.style.cssText = 'padding:18px 22px;font-size:15.5px;line-height:1.65;color:#ffffff;max-height:70vh;overflow-y:auto;';
+
+        var listWrap = pDoc.createElement('div');
+        listWrap.style.cssText = 'padding:12px 16px;border-radius:10px;background:rgba(0,0,0,0.28);border:1px solid rgba(253,230,138,0.42);';
+        if (msgList.length <= 1) {{
+          var single = pDoc.createElement('div');
+          single.setAttribute('dir', 'auto');
+          single.style.cssText = 'font-size:15.5px;font-weight:800;color:#ffffff;text-align:center;';
+          single.textContent = msgList[0] || 'يرجى التحقق من رقم أمر الشغل (D-MM-YYYY-S).';
+          listWrap.appendChild(single);
+        }} else {{
+          var ul = pDoc.createElement('ul');
+          ul.style.cssText = 'margin:0;padding-right:20px;padding-left:6px;font-size:15px;font-weight:800;color:#ffffff;list-style-type:disc;';
+          msgList.forEach(function(item) {{
+            var li = pDoc.createElement('li');
+            li.setAttribute('dir', 'auto');
+            li.style.cssText = 'margin-bottom:6px;color:#ffffff;';
+            li.textContent = item;
+            ul.appendChild(li);
+          }});
+          listWrap.appendChild(ul);
+        }}
+        body.appendChild(listWrap);
+
+        var footer = pDoc.createElement('div');
+        footer.style.cssText = 'padding:12px 20px;background:rgba(0,0,0,0.24);border-top:1px solid rgba(253,230,138,0.28);display:flex;justify-content:center;';
+        var okBtn = pDoc.createElement('button');
+        okBtn.type = 'button';
+        okBtn.textContent = 'OK / إغلاق';
+        okBtn.style.cssText = 'padding:9px 30px;border-radius:8px;border:1.5px solid #fde68a;background:#dc2626;color:#ffffff;font-size:15.5px;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.28);';
+        footer.appendChild(okBtn);
+
+        function closeModal() {{
+          try {{ pDoc.removeEventListener('keydown', onKey); }} catch(e) {{}}
+          try {{ backdrop.remove(); }} catch(e) {{}}
+          if (focusKey) {{
+            setTimeout(function() {{
+              try {{
+                var inp = pDoc.querySelector('.st-key-' + focusKey + ' input');
+                if (inp) {{ inp.focus(); inp.select(); }}
+              }} catch(e) {{}}
+            }}, 40);
+          }}
+        }}
+        function onKey(ev) {{
+          if (ev.key === 'Escape' || ev.key === 'Enter') closeModal();
+        }}
+
+        closeX.addEventListener('click', closeModal);
+        okBtn.addEventListener('click', closeModal);
+        backdrop.addEventListener('click', function(ev) {{ if (ev.target === backdrop) closeModal(); }});
+        pDoc.addEventListener('keydown', onKey);
+
+        card.appendChild(hdr);
+        card.appendChild(body);
+        card.appendChild(footer);
+        backdrop.appendChild(card);
+        pDoc.body.appendChild(backdrop);
+        setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 30);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(modal_html, height=1, hidden=True)
+
+
+def _bind_wo_seg_numeric_guard(widget_keys: List[str], focus_key: str = "") -> None:
+    """
+    Enforce strict digits-only input on the 4 segmented Work Order Number boxes (D, MM, YYYY, S)
+    across keydown, beforeinput, input, and paste so letters/symbols/dashes can never be entered,
+    and optionally focus a target segment.
+    """
+    keys_json = json.dumps([str(k) for k in (widget_keys or []) if str(k).strip()], ensure_ascii=False)
+    focus_json = json.dumps(str(focus_key or ""), ensure_ascii=False)
+    nonce_ns = time.time_ns()
+    guard_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-seg-guard:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pWin = window.parent || window;
+        var pDoc = (pWin && pWin.document) ? pWin.document : document;
+        var keys = {keys_json};
+        var focusKey = {focus_json};
+        var allowedDigit = /^[0-9]$/;
+        var stripRe = /[^0-9]/g;
+        var arMap = {{'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9','۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9'}};
+        var navKeys = ['Backspace','Delete','Tab','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Enter','Escape'];
+
+        function normalizeDigits(s) {{
+          return String(s || '').replace(/[٠-٩۰-۹]/g, function(ch) {{ return arMap[ch] || ''; }}).replace(stripRe, '');
+        }}
+
+        function setNativeValue(inp, val) {{
+          var proto = Object.getOwnPropertyDescriptor(pWin.HTMLInputElement.prototype, 'value');
+          if (proto && proto.set) proto.set.call(inp, val);
+          else inp.value = val;
+        }}
+
+        function bindInput(inp) {{
+          if (!inp) return;
+          inp.setAttribute('inputmode', 'numeric');
+          inp.setAttribute('pattern', '[0-9]*');
+          inp.setAttribute('autocomplete', 'off');
+          if (inp.dataset.woSegBound === '2') return;
+          inp.dataset.woSegBound = '2';
+
+          inp.addEventListener('keydown', function(ev) {{
+            if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+            if (navKeys.indexOf(ev.key) !== -1) return;
+            if (ev.key && ev.key.length === 1) {{
+              var mapped = arMap[ev.key] || ev.key;
+              if (!allowedDigit.test(mapped)) {{
+                ev.preventDefault();
+                ev.stopPropagation();
+              }}
+            }}
+          }}, true);
+
+          inp.addEventListener('beforeinput', function(ev) {{
+            if (ev.inputType && ev.inputType.indexOf('delete') === 0) return;
+            if (typeof ev.data === 'string' && ev.data.length > 0) {{
+              var clean = normalizeDigits(ev.data);
+              if (clean !== ev.data) {{
+                ev.preventDefault();
+                if (clean.length > 0) {{
+                  var start = inp.selectionStart || 0;
+                  var end = inp.selectionEnd || 0;
+                  var cur = inp.value || '';
+                  var maxLen = inp.maxLength > 0 ? inp.maxLength : 9999;
+                  var nextVal = (cur.slice(0, start) + clean + cur.slice(end)).slice(0, maxLen);
+                  setNativeValue(inp, nextVal);
+                  inp.dispatchEvent(new pWin.Event('input', {{ bubbles: true }}));
+                }}
+              }}
+            }}
+          }}, true);
+
+          inp.addEventListener('input', function() {{
+            var cur = inp.value || '';
+            var clean = normalizeDigits(cur);
+            if (clean !== cur) {{
+              setNativeValue(inp, clean);
+              inp.dispatchEvent(new pWin.Event('input', {{ bubbles: true }}));
+            }}
+          }}, true);
+
+          inp.addEventListener('paste', function(ev) {{
+            try {{
+              var txt = (ev.clipboardData || pWin.clipboardData).getData('text') || '';
+              var clean = normalizeDigits(txt);
+              ev.preventDefault();
+              if (clean.length > 0) {{
+                var start = inp.selectionStart || 0;
+                var end = inp.selectionEnd || 0;
+                var cur = inp.value || '';
+                var maxLen = inp.maxLength > 0 ? inp.maxLength : 9999;
+                var nextVal = (cur.slice(0, start) + clean + cur.slice(end)).slice(0, maxLen);
+                setNativeValue(inp, nextVal);
+                inp.dispatchEvent(new pWin.Event('input', {{ bubbles: true }}));
+              }}
+            }} catch(e) {{}}
+          }}, true);
+        }}
+
+        function attach() {{
+          keys.forEach(function(k) {{
+            var inp = pDoc.querySelector('.st-key-' + k + ' input');
+            if (inp) bindInput(inp);
+          }});
+          if (focusKey) {{
+            var target = pDoc.querySelector('.st-key-' + focusKey + ' input');
+            if (target) {{
+              target.focus();
+              try {{ target.select(); }} catch(e) {{}}
+            }}
+          }}
+        }}
+
+        attach();
+        setTimeout(attach, 50);
+        setTimeout(attach, 200);
+        setTimeout(attach, 500);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(guard_html, height=1, hidden=True)
+
+
+def _set_stage1_wo_segments(
+    wo_no_or_segs: Any = None,
+    *,
+    history: Optional[List[Dict[str, Any]]] = None,
+    bump_version: bool = True,
+) -> Tuple[int, int, int, int]:
+    """
+    Safely initialize or update Stage 1 Work Order segmented inputs using versioned
+    st.session_state['wo_seg_version'] keys to prevent duplicate widget keys or StreamlitAPIException.
+    """
+    segs: Optional[Tuple[int, int, int, int]] = None
+    if isinstance(wo_no_or_segs, (tuple, list)) and len(wo_no_or_segs) == 4:
+        try:
+            d, mm, yyyy, s = (int(wo_no_or_segs[0]), int(wo_no_or_segs[1]), int(wo_no_or_segs[2]), int(wo_no_or_segs[3]))
+            if d >= 1 and 1 <= mm <= 12 and 1000 <= yyyy <= 9999 and s >= 1:
+                segs = (d, mm, yyyy, s)
+        except Exception:
+            segs = None
+    elif wo_no_or_segs is not None:
+        segs = parse_wo_number_segments(wo_no_or_segs)
+
+    if segs is None:
+        hist_src = history if history is not None else get_wo_history()
+        segs = predict_next_wo_segments(hist_src)
+
+    if bump_version:
+        ver = int(st.session_state.get("wo_seg_version", 0)) + 1
+        st.session_state["wo_seg_version"] = ver
+    else:
+        ver = int(st.session_state.get("wo_seg_version", 0))
+        st.session_state["wo_seg_version"] = ver
+
+    d, mm, yyyy, s = segs
+    canonical = format_wo_number_canonical(d, mm, yyyy, s)
+    st.session_state[f"wo_seg_d_v{ver}"] = str(d)
+    st.session_state[f"wo_seg_mm_v{ver}"] = f"{mm:02d}"
+    st.session_state[f"wo_seg_yyyy_v{ver}"] = f"{yyyy:04d}"
+    st.session_state[f"wo_seg_s_v{ver}"] = str(s)
+    st.session_state["agr_wo_number_input"] = canonical
+    return segs
+
+
+def _commit_stage1_wo_record(
+    wo_meta: Dict[str, Any],
+    *,
+    is_updating: bool,
+    editing_wo_id: str,
+) -> None:
+    """Persist a validated Stage 1 Work Order record, reset form state, and trigger Rule_01."""
+    history = get_wo_history()
+    if is_updating:
+        target_edit_id = str(st.session_state.get("editing_wo_original_key") or editing_wo_id).strip()
+        replaced = False
+        for idx_h, rec_h in enumerate(history):
+            if str(rec_h.get("id", "")) == target_edit_id:
+                history[idx_h] = wo_meta
+                replaced = True
+                break
+        if not replaced:
+            history.append(wo_meta)
+        msg_done = f"✅ تم تحديث أمر العمل '{wo_meta['wo_number']}' وحفظ التعديلات بنجاح"
+    else:
+        history.append(wo_meta)
+        msg_done = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved locally on your device!"
+
+    history = persist_wo_history(history)
+    st.session_state["agr_last_wo"] = wo_meta
+    st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
+    st.session_state["_agr_pending_wo_reset_after_save"] = True
+    st.session_state["wo_package_panel_open"] = False
+    st.session_state["wo_backdated_pending"] = False
+    st.session_state["wo_backdated_payload"] = None
+
+    _clear_wo_ai_proposals()
+    st.session_state["agr_wo_success_msg"] = msg_done
+    if is_updating:
+        show_success_banner(msg_done, scope="screen")
+    else:
+        show_success_banner(f"تم إنشاء وحفظ أمر العمل '{wo_meta['wo_number']}' بنجاح", scope="screen")
+
+
+@st.dialog(
+    "⚠️ تنبيه — تاريخ أمر الشغل أقدم من أحدث سجل محفوظ",
+    width="small",
+    dismissible=False,
+)
+def _show_wo_backdated_confirm_dialog() -> None:
+    """
+    Centered confirmation modal for backdated (MM, YYYY) Work Order numbers earlier
+    than the latest saved record.
+    - موافق -> commit & trigger Rule_01
+    - عودة -> dismiss & return focus to edit
+    """
+    payload = st.session_state.get("wo_backdated_payload")
+    if not isinstance(payload, dict):
+        st.session_state["wo_backdated_pending"] = False
+        st.session_state["wo_backdated_payload"] = None
+        return
+
+    mode = str(payload.get("mode") or "stage1")
+    entered_wo = str(payload.get("entered_wo_no") or "").strip()
+    entered_mm = int(payload.get("entered_mm") or 1)
+    entered_yyyy = int(payload.get("entered_yyyy") or 2026)
+    latest_mm = int(payload.get("latest_mm") or 1)
+    latest_yyyy = int(payload.get("latest_yyyy") or 2026)
+    latest_wo = str(payload.get("latest_wo_no") or "").strip()
+
+    st.markdown(
+        f"""<div dir="auto" style="text-align:center; padding:8px 6px 12px 6px; color:#f8fafc;">
+            <div style="font-size:1.0rem; font-weight:900; color:#fde68a; margin-bottom:10px;">
+                تأكيد حفظ أمر شغل بتاريخ شهر/سنة سابق (Backdated W.O)
+            </div>
+            <div style="padding:12px 14px; border-radius:10px;
+                background:rgba(120, 53, 15, 0.42); border:1.5px solid rgba(251, 191, 36, 0.72);
+                font-size:0.93rem; font-weight:800; line-height:1.7; color:#fef3c7;">
+                رقم أمر الشغل المُدخل <span dir="ltr" style="color:#ffffff; background:rgba(15,23,42,0.72); padding:2px 8px; border-radius:6px; font-weight:900;">{html.escape(entered_wo)}</span><br/>
+                يرجع إلى شهر/سنة <strong dir="ltr" style="color:#fca5a5;">{entered_mm:02d}-{entered_yyyy:04d}</strong>،
+                وهو أقدم من أحدث سجل محفوظ
+                <strong dir="ltr" style="color:#86efac;">{latest_mm:02d}-{latest_yyyy:04d}</strong>
+                (<span dir="ltr">{html.escape(latest_wo)}</span>).
+            </div>
+            <div style="margin-top:10px; font-size:0.95rem; font-weight:900; color:#ffffff;">
+                هل أنت متأكد من رغبتك في المتابعة والحفظ بهذا الرقم؟
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    c_ok, c_back = st.columns(2, gap="medium")
+    with c_ok:
+        if st.button(
+            "✅ موافق",
+            key="wo_backdated_confirm_btn",
+            type="primary",
+            width="stretch",
+        ):
+            if mode == "manager_edit":
+                wo_id = str(payload.get("wo_id") or "").strip()
+                draft_items = payload.get("draft_items") or []
+                edit_draft = payload.get("edit_draft") or {}
+                ok_saved, saved_wo_no, err_msg = _commit_manager_qty_edits(wo_id, draft_items, edit_draft)
+                st.session_state["wo_backdated_pending"] = False
+                st.session_state["wo_backdated_payload"] = None
+                if ok_saved:
+                    show_success_banner(f"تم حفظ تحديثات أمر العمل '{saved_wo_no}' بنجاح", scope="screen")
+                elif err_msg:
+                    st.session_state["_agr_live_wo_rule03_modal"] = {
+                        "title": "⚠️ تنبيه — خطأ في رقم أمر الشغل",
+                        "messages": [err_msg],
+                    }
+            else:
+                wo_meta = payload.get("wo_meta")
+                is_updating = bool(payload.get("is_updating", False))
+                editing_wo_id = str(payload.get("editing_wo_id") or "").strip()
+                if isinstance(wo_meta, dict):
+                    _commit_stage1_wo_record(
+                        wo_meta,
+                        is_updating=is_updating,
+                        editing_wo_id=editing_wo_id,
+                    )
+                else:
+                    st.session_state["wo_backdated_pending"] = False
+                    st.session_state["wo_backdated_payload"] = None
+            st.rerun()
+    with c_back:
+        if st.button(
+            "↩️ عودة",
+            key="wo_backdated_return_btn",
+            width="stretch",
+        ):
+            st.session_state["wo_backdated_pending"] = False
+            st.session_state["wo_backdated_payload"] = None
+            st.session_state["_agr_focus_wo_seg"] = "manager" if mode == "manager_edit" else "stage1"
+            if mode == "manager_edit":
+                st.session_state["_agr_pin_wo_mgr_scroll"] = True
+            st.rerun()
 
 
 def _render_project_duplicate_error_modal(
@@ -3471,15 +3934,16 @@ def _build_work_order_items_table_html(
   #woi-root-container {{
     width: 100%;
     direction: ltr;
-    padding: 2px 0 2px 0;
+    padding: 6px 6px 6px 6px;
   }}
   .woi-top-banner {{
     background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(6, 78, 59, 0.45) 100%);
-    border: 1.5px solid rgba(40, 167, 69, 0.72);
+    border: 3.5px solid #39ff14;
     border-radius: 10px;
     padding: 8px 12px;
-    margin-bottom: 8px;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    margin-bottom: 10px;
+    box-sizing: border-box;
+    box-shadow: 0 0 10px rgba(57, 255, 20, 0.42), 0 4px 14px rgba(0, 0, 0, 0.35);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -3557,10 +4021,11 @@ def _build_work_order_items_table_html(
   .woi-table-wrapper {{
     width: 100%;
     max-height: 400px;
-    border: 2px solid #28a745;
+    border: 3.5px solid #39ff14;
     border-radius: 10px;
     background: #0f172a;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    box-sizing: border-box;
+    box-shadow: 0 0 10px rgba(57, 255, 20, 0.42), 0 8px 24px rgba(0, 0, 0, 0.42);
     overflow-x: auto;
     overflow-y: auto;
   }}
@@ -4536,17 +5001,43 @@ def _commit_manager_qty_edits(
     rec = copy.deepcopy(history[target_idx])
     meta = edit_draft if isinstance(edit_draft, dict) else {}
 
-    new_wo_no = str(meta.get("wo_number") if "wo_number" in meta else rec.get("wo_number", "")).strip()
-    if not new_wo_no:
+    orig_wo_no = str(rec.get("wo_number", "")).strip()
+    new_wo_no_raw = str(meta.get("wo_number") if "wo_number" in meta else orig_wo_no).strip()
+    if not new_wo_no_raw:
         return (False, "", "رقم أمر العمل (Work Order Number) مطلوب ولا يمكن تركه فارغاً.")
 
-    # Prevent duplicate Work Order Number collision with any other saved Work Order
-    for idx_h, rec_h in enumerate(history):
-        if idx_h == target_idx or not isinstance(rec_h, dict):
-            continue
-        other_no = str(rec_h.get("wo_number", "")).strip()
-        if other_no and other_no.lower() == new_wo_no.lower():
+    segs_new = parse_wo_number_segments(new_wo_no_raw)
+    if segs_new is not None:
+        new_wo_no = format_wo_number_canonical(*segs_new)
+        dup_full, dup_s = check_wo_number_uniqueness(
+            new_wo_no,
+            segs_new[3],
+            history,
+            exclude_wo_id=str(rec.get("id") or wo_id),
+        )
+        if dup_full:
             return (False, "", f"رقم أمر العمل '{new_wo_no}' مستخدم بالفعل في أمر عمل آخر — يرجى اختيار رقم مختلف.")
+        if dup_s:
+            return (
+                False,
+                "",
+                f"السيريال العام (S = {segs_new[3]}) مستخدم بالفعل في أمر العمل '{dup_s}' — يجب أن يكون السيريال العام فريداً ولا يتكرر.",
+            )
+    else:
+        if new_wo_no_raw.lower() != orig_wo_no.lower():
+            return (
+                False,
+                "",
+                "صيغة رقم أمر الشغل غير صالحة — يجب أن تتبع الصيغة D-MM-YYYY-S (مثال: 2-08-2026-20).",
+            )
+        new_wo_no = new_wo_no_raw
+        # Prevent duplicate Work Order Number collision with any other saved Work Order
+        for idx_h, rec_h in enumerate(history):
+            if idx_h == target_idx or not isinstance(rec_h, dict):
+                continue
+            other_no = normalize_wo_number_canonical(rec_h.get("wo_number", ""))
+            if other_no and other_no.lower() == new_wo_no.lower():
+                return (False, "", f"رقم أمر العمل '{new_wo_no}' مستخدم بالفعل في أمر عمل آخر — يرجى اختيار رقم مختلف.")
 
     if "wo_number" in meta:
         rec["wo_number"] = new_wo_no
@@ -4863,21 +5354,39 @@ def _show_manager_qty_confirm_dialog() -> None:
         return
 
     wo_no_display = str(edit_snap.get("wo_number") or wo_id)
+    orig_wo_no = str(edit_snap.get("wo_number") or "").strip()
     new_wo_no = str(edit_draft.get("wo_number") or "").strip()
+    wo_hist_now = get_wo_history()
 
-    # Check for empty or duplicate Work Order Number collision
+    # Check for empty, invalid D-MM-YYYY-S, duplicate normalized full number, or duplicate S
     dup_err_msg = ""
+    segs_new = parse_wo_number_segments(new_wo_no)
     if not new_wo_no:
         dup_err_msg = "⚠️ رقم أمر العمل (Work Order Number) لا يمكن أن يكون فارغاً."
+    elif segs_new is not None:
+        canonical_new = format_wo_number_canonical(*segs_new)
+        dup_full, dup_s = check_wo_number_uniqueness(
+            canonical_new,
+            segs_new[3],
+            wo_hist_now,
+            exclude_wo_id=wo_id,
+        )
+        if dup_full:
+            dup_err_msg = f"⚠️ رقم أمر العمل '{canonical_new}' موجود بالفعل في أمر عمل آخر — لا يمكن التكرار."
+        elif dup_s:
+            dup_err_msg = f"⚠️ السيريال العام (S = {segs_new[3]}) مستخدم بالفعل في أمر العمل '{dup_s}' — لا يمكن التكرار."
     else:
-        for rec_h in get_wo_history():
-            if not isinstance(rec_h, dict):
-                continue
-            if str(rec_h.get("id", "")).strip() == wo_id:
-                continue
-            if str(rec_h.get("wo_number", "")).strip().lower() == new_wo_no.lower():
-                dup_err_msg = f"⚠️ رقم أمر العمل '{new_wo_no}' موجود بالفعل في أمر عمل آخر — لا يمكن التكرار."
-                break
+        if new_wo_no.lower() != orig_wo_no.lower():
+            dup_err_msg = "⚠️ صيغة رقم أمر الشغل غير صالحة — يجب أن تتبع الصيغة D-MM-YYYY-S."
+        else:
+            for rec_h in wo_hist_now:
+                if not isinstance(rec_h, dict):
+                    continue
+                if str(rec_h.get("id", "")).strip() == wo_id:
+                    continue
+                if normalize_wo_number_canonical(rec_h.get("wo_number", "")).lower() == new_wo_no.lower():
+                    dup_err_msg = f"⚠️ رقم أمر العمل '{new_wo_no}' موجود بالفعل في أمر عمل آخر — لا يمكن التكرار."
+                    break
 
     old_grand = round(sum(round(clean_float(r.get("Total_Price", 0.0), 0.0), 2) for r in snap_items), 2)
     new_grand = round(sum(round(clean_float(r.get("Total_Price", 0.0), 0.0), 2) for r in draft_items), 2)
@@ -4959,6 +5468,33 @@ def _show_manager_qty_confirm_dialog() -> None:
             disabled=bool(dup_err_msg),
             width="stretch",
         ):
+            _wo_no_changed = new_wo_no.lower() != orig_wo_no.lower()
+            if _wo_no_changed and segs_new is not None:
+                is_bd, latest_ym, latest_wo = check_wo_backdated(
+                    segs_new[1],
+                    segs_new[2],
+                    wo_hist_now,
+                    exclude_wo_id=wo_id,
+                )
+                if is_bd and latest_ym is not None:
+                    st.session_state["show_mgr_qty_confirm_popup"] = False
+                    st.session_state["play_mgr_qty_confirm_beep"] = False
+                    st.session_state["wo_backdated_pending"] = True
+                    st.session_state["play_wo_backdated_beep"] = True
+                    st.session_state["wo_backdated_payload"] = {
+                        "mode": "manager_edit",
+                        "wo_id": wo_id,
+                        "draft_items": copy.deepcopy(draft_items),
+                        "edit_draft": copy.deepcopy(edit_draft),
+                        "entered_wo_no": format_wo_number_canonical(*segs_new),
+                        "entered_mm": segs_new[1],
+                        "entered_yyyy": segs_new[2],
+                        "latest_mm": latest_ym[0],
+                        "latest_yyyy": latest_ym[1],
+                        "latest_wo_no": latest_wo,
+                    }
+                    st.rerun()
+
             ok_saved, saved_wo_no, err_msg = _commit_manager_qty_edits(wo_id, draft_items, edit_draft)
             if ok_saved:
                 show_success_banner(f"تم حفظ تحديثات أمر العمل '{saved_wo_no}' بنجاح", scope="screen")
@@ -9552,7 +10088,9 @@ def render_agreement_wo_section() -> None:
             st.session_state["editing_wo_original_key"] = _rec["id"]
             st.session_state["agr_wo_editing_id"] = _rec["id"]
             st.session_state["agr_wo_editing_number"] = _rec["wo_number"]
-            st.session_state["agr_wo_number_input"] = _rec["wo_number"]
+            _set_stage1_wo_segments(_rec["wo_number"], bump_version=True)
+            st.session_state["wo_backdated_pending"] = False
+            st.session_state["wo_backdated_payload"] = None
             try:
                 st.session_state["agr_wo_issue_date_input"] = datetime.date.fromisoformat(
                     str(_rec.get("issue_date") or "")[:10]
@@ -9668,7 +10206,9 @@ def render_agreement_wo_section() -> None:
         st.session_state["has_pending_qty_edits"] = False
         st.session_state["wo_items_editor_ver"] = int(st.session_state.get("wo_items_editor_ver", 0)) + 1
         _execute_clear_all_cost_plus()
-        st.session_state["agr_wo_number_input"] = suggest_next_wo_number(get_wo_history())
+        _set_stage1_wo_segments(suggest_next_wo_number(get_wo_history()), bump_version=True)
+        st.session_state["wo_backdated_pending"] = False
+        st.session_state["wo_backdated_payload"] = None
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
@@ -9706,6 +10246,9 @@ def render_agreement_wo_section() -> None:
         st.session_state["opened_wo_key"] = None
         st.session_state["agr_wo_editing_id"] = ""
         st.session_state["agr_wo_editing_number"] = ""
+        st.session_state["wo_backdated_pending"] = False
+        st.session_state["wo_backdated_payload"] = None
+        _set_stage1_wo_segments(suggest_next_wo_number(get_wo_history()), bump_version=True)
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
@@ -10154,24 +10697,27 @@ def render_agreement_wo_section() -> None:
         .st-key-wo_combined_outer_frame {
             background: linear-gradient(155deg, #172554 0%, #1e3a8a 46%, #0f172a 100%) !important;
             border: 2.5px solid #f59e0b !important;
-            border-radius: 18px !important;
-            padding: 18px 20px 18px 20px !important;
-            margin: 10px 0 20px 0 !important;
+            border-radius: 16px !important;
+            padding: 10px 14px 10px 14px !important;
+            margin: 4px 0 12px 0 !important;
             box-shadow: 0 16px 40px rgba(30, 58, 138, 0.50), inset 0 1px 0 rgba(251, 191, 36, 0.30) !important;
+        }
+        .st-key-wo_combined_outer_frame > [data-testid="stVerticalBlock"] {
+            gap: 6px !important;
         }
         .wo-outer-frame-hdr {
             display: flex;
             align-items: center;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 8px;
-            padding: 9px 14px;
-            margin-bottom: 12px;
-            border-radius: 10px;
+            gap: 6px;
+            padding: 5px 12px;
+            margin-bottom: 4px;
+            border-radius: 9px;
             background: linear-gradient(90deg, rgba(245, 158, 11, 0.22) 0%, rgba(56, 189, 248, 0.18) 100%);
             border: 1.5px solid rgba(251, 191, 36, 0.55);
             color: #fef3c7;
-            font-size: 0.94rem;
+            font-size: 0.88rem;
             font-weight: 900;
             direction: ltr;
         }
@@ -10346,14 +10892,18 @@ def render_agreement_wo_section() -> None:
             transform: translateY(-2px) !important;
             box-shadow: 0 8px 24px rgba(236, 72, 153, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.42) !important;
         }
-        /* Panel 3: Unified Work Order Items — Deep Emerald Green */
+        /* Panel 3: Unified Work Order Items — Prompt #59 Neon Fluorescent Green Frame */
         .st-key-wo_items_unified_panel {
             background: linear-gradient(160deg, rgba(6, 46, 36, 0.94) 0%, rgba(10, 62, 46, 0.86) 52%, rgba(12, 26, 26, 0.96) 100%) !important;
-            border: 2px solid rgba(52, 211, 153, 0.62) !important;
-            border-radius: 14px !important;
-            padding: 14px 16px 12px 16px !important;
-            margin: 0 0 14px 0 !important;
-            box-shadow: 0 10px 26px rgba(16, 185, 129, 0.20), inset 0 1px 0 rgba(110, 231, 183, 0.24) !important;
+            border: 3.5px solid #39ff14 !important;
+            border-radius: 10px !important;
+            padding: 10px 12px 10px 12px !important;
+            margin: 0 0 8px 0 !important;
+            box-sizing: border-box !important;
+            box-shadow: 0 0 12px rgba(57, 255, 20, 0.45), 0 8px 24px rgba(16, 185, 129, 0.25), inset 0 1px 0 rgba(187, 247, 208, 0.30) !important;
+        }
+        .st-key-wo_items_unified_panel > [data-testid="stVerticalBlock"] {
+            gap: 5px !important;
         }
         .woi-native-banner {
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(6, 78, 59, 0.48) 100%);
@@ -10735,6 +11285,9 @@ def render_agreement_wo_section() -> None:
             st.session_state["manager_edit_wo_id"] = ""
             st.session_state["show_mgr_qty_confirm_popup"] = False
             st.session_state["play_mgr_qty_confirm_beep"] = False
+            st.session_state["wo_backdated_pending"] = False
+            st.session_state["wo_backdated_payload"] = None
+            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(get_wo_history())
             st.rerun()
     with _agr_h_l2:
         if st.button(
@@ -12099,6 +12652,15 @@ def render_agreement_wo_section() -> None:
             play_warning_sound(force=True)
         _show_cancel_wo_creation_dialog()
         _dialog_opened_this_run = True
+    elif (
+        st.session_state.get("wo_backdated_pending", False)
+        and isinstance(st.session_state.get("wo_backdated_payload"), dict)
+    ):
+        if st.session_state.get("play_wo_backdated_beep", False):
+            st.session_state["play_wo_backdated_beep"] = False
+            play_warning_sound(force=True)
+        _show_wo_backdated_confirm_dialog()
+        _dialog_opened_this_run = True
     elif st.session_state.get("cp_ai_modal_open", False):
         _show_cost_plus_ai_dialog()
         _dialog_opened_this_run = True
@@ -12162,10 +12724,18 @@ def render_agreement_wo_section() -> None:
     history = get_wo_history()
     suggested_wo_no = suggest_next_wo_number(history)
 
+    st.session_state.setdefault("wo_seg_version", 0)
+    st.session_state.setdefault("wo_backdated_pending", False)
+    st.session_state.setdefault("wo_backdated_payload", None)
+
     if "_agr_pending_wo_number" in st.session_state:
-        st.session_state["agr_wo_number_input"] = str(st.session_state.pop("_agr_pending_wo_number") or suggested_wo_no)
-    elif "agr_wo_number_input" not in st.session_state:
-        st.session_state["agr_wo_number_input"] = suggested_wo_no
+        _pend_no = str(st.session_state.pop("_agr_pending_wo_number") or suggested_wo_no)
+        _set_stage1_wo_segments(_pend_no, history=history, bump_version=True)
+    else:
+        _cur_seg_v = int(st.session_state.get("wo_seg_version", 0))
+        if f"wo_seg_d_v{_cur_seg_v}" not in st.session_state:
+            _init_src = st.session_state.get("agr_wo_number_input") or suggested_wo_no
+            _set_stage1_wo_segments(_init_src, history=history, bump_version=False)
     if "agr_wo_editing_id" not in st.session_state:
         st.session_state["agr_wo_editing_id"] = ""
     if "agr_wo_editing_number" not in st.session_state:
@@ -12185,8 +12755,326 @@ def render_agreement_wo_section() -> None:
     if "agr_wo_gemini_model" not in st.session_state:
         st.session_state["agr_wo_gemini_model"] = GEMINI_WO_MODELS[0]
 
+    # Shared CSS for Compact Locked Segmented Dash Inputs ([D] - [MM] - [YYYY] - [S]) & Inline Read-Only Preview
+    st.markdown(
+        """<style>
+        .wo-seg-field-lbl {
+            font-size: 0.875rem;
+            font-weight: 800;
+            color: #f8fafc;
+            margin: 0 0 3px 0;
+            line-height: 1.3;
+        }
+        .wo-seg-legend {
+            display: inline-block;
+            font-size: 0.73rem;
+            font-weight: 800;
+            color: #fde68a;
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid rgba(251, 191, 36, 0.42);
+            border-radius: 6px;
+            padding: 2px 8px;
+            margin: 0 0 5px 0;
+            line-height: 1.35;
+        }
+        .wo-seg-dash {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 34px;
+            font-size: 1.15rem;
+            font-weight: 900;
+            color: #fbbf24;
+            user-select: none;
+            -webkit-user-select: none;
+            pointer-events: none;
+            line-height: 1;
+            margin: 0;
+            padding: 0;
+        }
+        .st-key-wo_seg_input_row_frame,
+        .st-key-mgr_wo_seg_input_row_frame {
+            max-width: 295px !important;
+            background: rgba(15, 23, 42, 0.82) !important;
+            border: 1.5px solid rgba(251, 191, 36, 0.75) !important;
+            border-radius: 10px !important;
+            padding: 3px 7px !important;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(251, 191, 36, 0.18) !important;
+            box-sizing: border-box !important;
+        }
+        .st-key-wo_seg_input_row_frame [data-testid="stHorizontalBlock"],
+        .st-key-mgr_wo_seg_input_row_frame [data-testid="stHorizontalBlock"] {
+            direction: ltr !important;
+            gap: 2px !important;
+            align-items: center !important;
+            flex-wrap: nowrap !important;
+        }
+        .st-key-wo_seg_input_row_frame [data-testid="stColumn"],
+        .st-key-mgr_wo_seg_input_row_frame [data-testid="stColumn"] {
+            min-width: 0 !important;
+            padding: 0 !important;
+        }
+        .st-key-wo_seg_input_row_frame [data-baseweb="input"],
+        .st-key-mgr_wo_seg_input_row_frame [data-baseweb="input"] {
+            height: 34px !important;
+            min-height: 34px !important;
+        }
+        .st-key-wo_seg_input_row_frame input,
+        .st-key-mgr_wo_seg_input_row_frame input {
+            direction: ltr !important;
+            text-align: center !important;
+            font-weight: 900 !important;
+            font-size: 0.94rem !important;
+            font-variant-numeric: tabular-nums !important;
+            padding: 2px 3px !important;
+            min-width: 0 !important;
+        }
+        .st-key-wo_gen_inner_form_box {
+            padding: 8px 10px 8px 10px !important;
+        }
+        .st-key-wo_gen_inner_form_box > [data-testid="stVerticalBlock"] {
+            gap: 6px !important;
+        }
+        .st-key-wo_desc_row_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+        .st-key-wo_desc_row_wrap [data-testid="stHorizontalBlock"] {
+            align-items: flex-start !important;
+            justify-content: space-between !important;
+            column-gap: 14px !important;
+            gap: 14px !important;
+            padding-inline-end: 0 !important;
+            margin-right: 0 !important;
+        }
+        .st-key-wo_desc_row_wrap [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+            flex: 1 1 auto !important;
+            width: auto !important;
+            max-width: calc(100% - 226px) !important;
+            min-width: 0 !important;
+            align-self: flex-start !important;
+            margin-top: -6px !important;
+            box-sizing: border-box !important;
+        }
+        .st-key-wo_desc_row_wrap [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
+            flex: 0 0 212px !important;
+            width: 212px !important;
+            min-width: 192px !important;
+            max-width: 232px !important;
+            align-self: flex-start !important;
+            margin-left: auto !important;
+            margin-right: 0 !important;
+            padding-inline-end: 0 !important;
+            padding-right: 0 !important;
+            box-sizing: border-box !important;
+        }
+        .st-key-wo_desc_row_wrap [data-testid="stColumn"]:first-child [data-testid="stTextArea"],
+        .st-key-wo_desc_row_wrap [data-testid="stColumn"]:first-child [data-baseweb="textarea"],
+        .st-key-wo_desc_row_wrap [data-testid="stColumn"]:first-child textarea {
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            box-sizing: border-box !important;
+            overflow-x: hidden !important;
+            overflow-wrap: anywhere !important;
+            word-break: break-word !important;
+        }
+        .st-key-wo_ai_btn_row {
+            width: 100% !important;
+            min-width: 0 !important;
+            padding-top: 22px !important;
+            padding-inline-end: 0 !important;
+            margin-left: auto !important;
+            margin-right: 0 !important;
+            align-self: flex-start !important;
+            transform: translateY(calc(-0.5 * var(--wo-action-btn-height, 34px))) !important;
+        }
+        .st-key-wo_ai_btn_row [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-start !important;
+            justify-content: flex-end !important;
+            gap: 6px !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            padding-inline-end: 0 !important;
+            margin-right: 0 !important;
+        }
+        .st-key-wo_desc_row_wrap .st-key-wo_ai_btn_row [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+        .st-key-wo_desc_row_wrap .st-key-wo_ai_btn_row [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child,
+        .st-key-wo_desc_row_wrap .st-key-wo_ai_btn_row [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
+            flex: 1 1 0 !important;
+            width: 50% !important;
+            min-width: 0 !important;
+            max-width: none !important;
+            margin-top: 0 !important;
+            margin-left: 0 !important;
+            margin-right: 0 !important;
+            padding: 0 !important;
+        }
+        .st-key-wo_ai_btn_row [data-testid="stElementContainer"],
+        .st-key-wo_ai_btn_row [data-testid="stButton"] {
+            width: 100% !important;
+            min-width: 0 !important;
+        }
+        .st-key-wo_ai_btn_row button {
+            width: 100% !important;
+            min-width: 0 !important;
+            min-height: 34px !important;
+            height: 34px !important;
+            padding: 2px 8px !important;
+            font-size: 0.78rem !important;
+            font-weight: 800 !important;
+            white-space: nowrap !important;
+            line-height: 1.1 !important;
+        }
+        .wo-seg-preview-wrap {
+            display: flex;
+            align-items: flex-end;
+            justify-content: center;
+            width: 100%;
+            min-height: 40px;
+        }
+        .wo-seg-preview {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: nowrap;
+            gap: 6px;
+            width: fit-content;
+            max-width: 100%;
+            height: 40px;
+            min-height: 40px;
+            margin: 0;
+            padding: 0 10px;
+            border-radius: 8px;
+            font-size: 0.82rem;
+            font-weight: 800;
+            white-space: nowrap;
+            user-select: text;
+            cursor: default;
+            box-sizing: border-box;
+        }
+        .wo-seg-preview-ok {
+            background: rgba(6, 78, 59, 0.48);
+            border: 1.5px solid rgba(52, 211, 153, 0.68);
+            color: #d1fae5;
+        }
+        .wo-seg-preview-warn {
+            background: rgba(153, 27, 27, 0.48);
+            border: 1.5px solid rgba(251, 191, 36, 0.82);
+            color: #fef3c7;
+        }
+        .wo-seg-preview-val {
+            font-size: 0.92rem;
+            font-weight: 900;
+            letter-spacing: 0.02em;
+            font-variant-numeric: tabular-nums;
+            padding: 1px 8px;
+            border-radius: 6px;
+            background: rgba(15, 23, 42, 0.76);
+            color: #ffffff;
+        }
+        /* Prompt #47/#53/#58: High-Visibility Thick Colored Frame Around Work Order Header & Description Panel */
+        .st-key-wo_meta_compact_card {
+            background: rgba(15, 23, 42, 0.68) !important;
+            border: 3.5px solid #0ea5e9 !important;
+            border-radius: 10px !important;
+            padding: 10px 12px 9px 12px !important;
+            margin-bottom: 6px !important;
+            box-sizing: border-box !important;
+            box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 6px 20px rgba(14, 165, 233, 0.32), inset 0 1px 0 rgba(125, 211, 252, 0.25) !important;
+        }
+        .st-key-wo_meta_compact_card > [data-testid="stVerticalBlock"] {
+            gap: 5px !important;
+        }
+        .st-key-wo_meta_compact_card [data-testid="stHorizontalBlock"] {
+            gap: 6px !important;
+        }
+        .st-key-wo_meta_compact_card [data-testid="stColumn"] {
+            min-width: 0 !important;
+        }
+        .st-key-wo_meta_compact_card label,
+        .st-key-wo_meta_compact_card .wo-seg-field-lbl {
+            font-size: 0.78rem !important;
+            margin-bottom: 2px !important;
+        }
+        .st-key-wo_meta_compact_card [data-baseweb="input"],
+        .st-key-wo_meta_compact_card [data-baseweb="select"] > div {
+            min-height: 34px !important;
+            height: 34px !important;
+        }
+        .wo-meta-row-sep {
+            height: 1px;
+            background: linear-gradient(90deg, transparent 0%, rgba(148, 163, 184, 0.38) 15%, rgba(148, 163, 184, 0.38) 85%, transparent 100%);
+            margin: 4px 0 4px 0;
+        }
+        .wo-meta-inline-box {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            width: fit-content;
+            max-width: 100%;
+            height: 34px;
+            min-height: 34px;
+            padding: 0 8px;
+            border-radius: 8px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            user-select: text;
+            cursor: default;
+            box-sizing: border-box;
+        }
+        .st-key-agr_wo_duration_input {
+            max-width: 125px !important;
+        }
+        .st-key-agr_wo_duration_input input {
+            direction: ltr !important;
+            text-align: center !important;
+            font-weight: 800 !important;
+            font-variant-numeric: tabular-nums !important;
+            padding: 4px 6px !important;
+        }
+        .st-key-wo_ai_btn_bar {
+            display: flex !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
+            gap: 8px !important;
+            margin-top: 4px !important;
+            margin-bottom: 6px !important;
+        }
+        .st-key-wo_ai_btn_bar button {
+            min-height: 36px !important;
+            padding: 4px 14px !important;
+            font-size: 0.84rem !important;
+            font-weight: 800 !important;
+        }
+        .st-key-wo_submit_btn_bar {
+            display: flex !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            gap: 8px !important;
+            margin-top: 4px !important;
+        }
+        .st-key-wo_submit_btn_bar button {
+            min-height: 36px !important;
+            padding: 4px 18px !important;
+            font-weight: 900 !important;
+        }
+        </style>""",
+        unsafe_allow_html=True,
+    )
+
     submitted_wo_new = False
     submitted_wo_update = False
+    wo_seg_d_raw = ""
+    wo_seg_mm_raw = ""
+    wo_seg_yyyy_raw = ""
+    wo_seg_s_raw = ""
     if _wo_is_open:
         st.markdown(
             '<div class="section-center-wrap"><div class="section-center-title section-center-title-wo">3- Generate &amp; Review Work Order إنشاء ومراجعة امر الشغل</div></div>',
@@ -12221,7 +13109,7 @@ def render_agreement_wo_section() -> None:
                     st.session_state["show_wo_names_preview"] = True
                     st.rerun()
 
-            with st.container(border=True):
+            with st.container(border=True, key="wo_gen_inner_form_box"):
                 _editing_wo_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
                 _editing_wo_no = str(st.session_state.get("agr_wo_editing_number") or "").strip()
                 _is_edit_mode_active = bool(st.session_state.get("wo_edit_mode", False)) and bool(_editing_wo_id)
@@ -12242,49 +13130,195 @@ def render_agreement_wo_section() -> None:
                             st.session_state["_agr_pending_wo_cancel_edit"] = True
                             st.rerun()
 
-                f_r1_c1, f_r1_c2, f_r1_c3 = st.columns([0.95, 0.80, 2.25])
-                with f_r1_c1:
-                    def _on_create_wo_no_change() -> None:
-                        _cand_no = str(st.session_state.get("agr_wo_number_input") or "").strip()
-                        if not _cand_no:
-                            return
-                        _cur_ed_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
-                        for _rec_c in get_wo_history():
-                            if not isinstance(_rec_c, dict):
-                                continue
-                            if _cur_ed_id and str(_rec_c.get("id", "")).strip() == _cur_ed_id:
-                                continue
-                            if str(_rec_c.get("wo_number", "")).strip().lower() == _cand_no.lower():
-                                st.session_state["_agr_live_dup_wo_modal"] = _cand_no
-                                break
+                _seg_ver = int(st.session_state.get("wo_seg_version", 0))
+                _seg_k_d = f"wo_seg_d_v{_seg_ver}"
+                _seg_k_mm = f"wo_seg_mm_v{_seg_ver}"
+                _seg_k_yyyy = f"wo_seg_yyyy_v{_seg_ver}"
+                _seg_k_s = f"wo_seg_s_v{_seg_ver}"
 
-                    wo_number = st.text_input(
-                        "🔢 Work Order No. (W.O No.):",
-                        key="agr_wo_number_input",
-                        on_change=_on_create_wo_no_change,
+                def _on_stage1_wo_seg_change(
+                    kd: str,
+                    kmm: str,
+                    kyyyy: str,
+                    ks: str,
+                ) -> None:
+                    _d_v = str(st.session_state.get(kd) or "").strip()
+                    _mm_v = str(st.session_state.get(kmm) or "").strip()
+                    _yyyy_v = str(st.session_state.get(kyyyy) or "").strip()
+                    _s_v = str(st.session_state.get(ks) or "").strip()
+                    if not (_d_v and _mm_v and _yyyy_v and _s_v):
+                        return
+                    _parsed_s, _seg_errs = validate_wo_segment_inputs(_d_v, _mm_v, _yyyy_v, _s_v)
+                    if _parsed_s is None:
+                        st.session_state["_agr_live_wo_rule03_modal"] = {
+                            "title": "⚠️ تنبيه — رقم أمر الشغل غير صالح (D-MM-YYYY-S)",
+                            "messages": _seg_errs,
+                            "focus_key": kd,
+                        }
+                        return
+                    _canon = format_wo_number_canonical(*_parsed_s)
+                    st.session_state["agr_wo_number_input"] = _canon
+                    _cur_ed_id = str(st.session_state.get("agr_wo_editing_id") or "").strip()
+                    _dup_f, _dup_s = check_wo_number_uniqueness(
+                        _canon,
+                        _parsed_s[3],
+                        get_wo_history(),
+                        exclude_wo_id=_cur_ed_id,
                     )
-                with f_r1_c2:
-                    st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
-                    issue_date = st.date_input(
-                        "📅 Issue Date:",
-                        key="agr_wo_issue_date_input",
+                    if _dup_f:
+                        st.session_state["_agr_live_wo_rule03_modal"] = {
+                            "title": "⚠️ تنبيه — رقم أمر الشغل مكرر",
+                            "messages": [
+                                f"رقم أمر الشغل '{_canon}' موجود بالفعل ضمن أوامر الشغل المحفوظة — يرجى اختيار رقم مختلف."
+                            ],
+                            "focus_key": kd,
+                        }
+                    elif _dup_s:
+                        st.session_state["_agr_live_wo_rule03_modal"] = {
+                            "title": "⚠️ تنبيه — السيريال العام (S) مكرر",
+                            "messages": [
+                                f"السيريال العام (S = {_parsed_s[3]}) مستخدم بالفعل في أمر الشغل '{_dup_s}' — السيريال العام فريد ولا يتكرر أبداً."
+                            ],
+                            "focus_key": ks,
+                        }
+
+                with st.container(key="wo_meta_compact_card"):
+                    # ── Prompt #53: Ultra-Compact Metadata & Description Cluster ──
+                    m_wo_col, m_dt_col, m_proj_col, m_afe_col, m_cont_col, m_dur_col = st.columns(
+                        [1.56, 0.76, 1.16, 0.60, 0.90, 0.50],
+                        gap="small",
+                        vertical_alignment="bottom",
                     )
-                with f_r1_c3:
+                    with m_wo_col:
+                        wo_hdr_inline_ph = st.empty()
+                        with st.container(key="wo_seg_input_row_frame"):
+                            sc_d, sc_sep1, sc_mm, sc_sep2, sc_yyyy, sc_sep3, sc_s = st.columns(
+                                [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
+                                gap="small",
+                                vertical_alignment="center",
+                            )
+                            with sc_d:
+                                wo_seg_d_raw = st.text_input(
+                                    "D",
+                                    key=_seg_k_d,
+                                    label_visibility="collapsed",
+                                    placeholder="D",
+                                    help="سيريال الشهر (D) — رقم صحيح موجب ≥ 1",
+                                    on_change=_on_stage1_wo_seg_change,
+                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                )
+                            with sc_sep1:
+                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                            with sc_mm:
+                                wo_seg_mm_raw = st.text_input(
+                                    "MM",
+                                    key=_seg_k_mm,
+                                    max_chars=2,
+                                    label_visibility="collapsed",
+                                    placeholder="MM",
+                                    help="الشهر (MM) — رقم من 01 إلى 12",
+                                    on_change=_on_stage1_wo_seg_change,
+                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                )
+                            with sc_sep2:
+                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                            with sc_yyyy:
+                                wo_seg_yyyy_raw = st.text_input(
+                                    "YYYY",
+                                    key=_seg_k_yyyy,
+                                    max_chars=4,
+                                    label_visibility="collapsed",
+                                    placeholder="YYYY",
+                                    help="السنة (YYYY) — 4 أرقام (مثال: 2026)",
+                                    on_change=_on_stage1_wo_seg_change,
+                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                )
+                            with sc_sep3:
+                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                            with sc_s:
+                                wo_seg_s_raw = st.text_input(
+                                    "S",
+                                    key=_seg_k_s,
+                                    label_visibility="collapsed",
+                                    placeholder="S",
+                                    help="السيريال العام (S) — رقم تسلسلي عام غير محدود ولا يتكرر",
+                                    on_change=_on_stage1_wo_seg_change,
+                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                )
+
+                        _live_segs, _live_seg_errs = validate_wo_segment_inputs(
+                            wo_seg_d_raw,
+                            wo_seg_mm_raw,
+                            wo_seg_yyyy_raw,
+                            wo_seg_s_raw,
+                        )
+                        if _live_segs is not None:
+                            wo_number = format_wo_number_canonical(*_live_segs)
+                            st.session_state["agr_wo_number_input"] = wo_number
+                            _live_dup_f, _live_dup_s = check_wo_number_uniqueness(
+                                wo_number,
+                                _live_segs[3],
+                                history,
+                                exclude_wo_id=_editing_wo_id,
+                            )
+                            if _live_dup_f:
+                                _inline_val_html = (
+                                    f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
+                                    f' <span style="color:#fca5a5; font-size:0.78rem; font-weight:800;">• ⚠️ مكرر</span>'
+                                )
+                            elif _live_dup_s:
+                                _inline_val_html = (
+                                    f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
+                                    f' <span style="color:#fca5a5; font-size:0.78rem; font-weight:800;">• ⚠️ S مكرر</span>'
+                                )
+                            else:
+                                _inline_val_html = (
+                                    f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
+                                    f' <span style="color:#4ade80; font-size:0.78rem; font-weight:800;">• مكتمل</span>'
+                                )
+                        else:
+                            wo_number = ""
+                            _raw_prev = f"{wo_seg_d_raw.strip() or '?'}-{wo_seg_mm_raw.strip() or '??'}-{wo_seg_yyyy_raw.strip() or '????'}-{wo_seg_s_raw.strip() or '?'}"
+                            st.session_state["agr_wo_number_input"] = _raw_prev
+                            _inline_val_html = (
+                                f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_raw_prev)}</span>'
+                                f' <span style="color:#fbbf24; font-size:0.78rem; font-weight:800;">• غير مكتمل</span>'
+                            )
+
+                        wo_hdr_inline_ph.markdown(
+                            f'<div class="wo-seg-field-lbl" dir="auto" '
+                            f'style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; white-space:nowrap;">'
+                            f'<span>🔢 W.O No.:</span>'
+                            f'{_inline_val_html}'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                        _focus_req = str(st.session_state.get("_agr_focus_wo_seg") or "")
+                        _focus_stage1_key = _seg_k_d if _focus_req == "stage1" else ""
+                        if _focus_stage1_key:
+                            st.session_state.pop("_agr_focus_wo_seg", None)
+                        _bind_wo_seg_numeric_guard(
+                            [_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s],
+                            focus_key=_focus_stage1_key,
+                        )
+
+                    with m_dt_col:
+                        st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
+                        issue_date = st.date_input(
+                            "📅 Issued Date:",
+                            key="agr_wo_issue_date_input",
+                        )
+
                     saved_projects = get_projects_list()
                     proj_options: List[str] = [_PROJECT_NONE_OPTION] + saved_projects
                     cur_proj_state = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
                     if not cur_proj_state:
                         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
                     elif cur_proj_state != _PROJECT_NONE_OPTION and cur_proj_state not in proj_options:
-                        # Keep legacy / deleted project name visible when editing an older Work Order
                         proj_options.append(cur_proj_state)
 
-                    proj_sel_col, proj_afe_col = st.columns(
-                        [2.25, 1.25],
-                        gap="small",
-                        vertical_alignment="bottom",
-                    )
-                    with proj_sel_col:
+                    with m_proj_col:
                         project_site_sel = st.selectbox(
                             "🏗️ Project Name:",
                             options=proj_options,
@@ -12294,11 +13328,7 @@ def render_agreement_wo_section() -> None:
                     project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
                     _sel_proj_afe = get_project_afe(project_site) if project_site else None
                     _afe_is_set = _sel_proj_afe is not None
-                    _afe_note_text = (
-                        f"AFE: {format_afe_value(_sel_proj_afe)}"
-                        if _afe_is_set
-                        else "AFE: غير محدد"
-                    )
+                    _afe_val_only = format_afe_value(_sel_proj_afe) if _afe_is_set else "غير محدد"
                     _afe_bg = (
                         "linear-gradient(135deg, rgba(120, 53, 15, 0.42) 0%, rgba(15, 23, 42, 0.86) 100%)"
                         if _afe_is_set
@@ -12307,85 +13337,94 @@ def render_agreement_wo_section() -> None:
                     _afe_border = "1.5px solid rgba(251, 191, 36, 0.62)" if _afe_is_set else "1.5px solid rgba(148, 163, 184, 0.40)"
                     _afe_color = "#fde68a" if _afe_is_set else "#cbd5e1"
 
-                    with proj_afe_col:
+                    with m_afe_col:
                         st.markdown(
-                            f'<div class="wo-proj-afe-readonly-note" dir="auto" '
-                            f'title="{html.escape(_afe_note_text)}" '
-                            f'style="height:42px; min-height:42px; margin:0; padding:0 10px; border-radius:9px; '
-                            f'background:{_afe_bg}; border:{_afe_border}; color:{_afe_color}; '
-                            f'display:flex; align-items:center; justify-content:center; '
-                            f'font-size:0.84rem; font-weight:800; line-height:1.25; '
-                            f'font-variant-numeric:tabular-nums; white-space:nowrap; '
-                            f'overflow:hidden; text-overflow:ellipsis; user-select:text; '
-                            f'cursor:default; box-sizing:border-box;">'
-                            f'💰&nbsp;{html.escape(_afe_note_text)}'
+                            '<div class="wo-seg-field-lbl" dir="auto">💰 AFE:</div>'
+                            f'<div class="wo-proj-afe-readonly-note wo-meta-inline-box" dir="auto" '
+                            f'title="{html.escape(_afe_val_only)}" '
+                            f'style="background:{_afe_bg}; border:{_afe_border}; color:{_afe_color}; width:100%;">'
+                            f'{html.escape(_afe_val_only)}'
                             f'</div>',
                             unsafe_allow_html=True,
                         )
 
-                _sel_proj_contractor = get_project_contractor(project_site) if project_site else ""
-                st.session_state["agr_wo_contractor_input"] = _sel_proj_contractor
-                _wo_c_dir = _detect_text_dir(_sel_proj_contractor) if _sel_proj_contractor else "ltr"
-                _wo_c_align = "right" if _wo_c_dir == "rtl" else "left"
-                st.markdown(
-                    f"""<style>
-                    .st-key-agr_wo_contractor_input input:disabled {{
-                        direction: {_wo_c_dir} !important;
-                        text-align: {_wo_c_align} !important;
-                        unicode-bidi: isolate !important;
-                        color: #f8fafc !important;
-                        -webkit-text-fill-color: #f8fafc !important;
-                        font-weight: 700 !important;
-                        opacity: 0.92 !important;
-                        cursor: not-allowed !important;
-                    }}
-                    .st-key-agr_wo_contractor_input [data-baseweb="base-input"] {{
-                        background: rgba(15, 23, 42, 0.72) !important;
-                        border: 1.5px solid rgba(148, 163, 184, 0.45) !important;
-                        cursor: not-allowed !important;
-                    }}
-                    </style>""",
-                    unsafe_allow_html=True,
-                )
-
-                f_r2_c1, f_r2_c2 = st.columns([1.6, 1.2])
-                with f_r2_c1:
-                    contractor_name = st.text_input(
-                        "🏢 Contractor:",
-                        placeholder="Auto-filled from selected Project Name...",
-                        key="agr_wo_contractor_input",
-                        disabled=True,
-                    )
-                with f_r2_c2:
-                    exec_duration = st.text_input(
-                        "⏱️ Execution Duration (Optional):",
-                        placeholder="e.g. 30 Days",
-                        key="agr_wo_duration_input",
+                    _sel_proj_contractor = get_project_contractor(project_site) if project_site else ""
+                    st.session_state["agr_wo_contractor_input"] = _sel_proj_contractor
+                    _wo_c_dir = _detect_text_dir(_sel_proj_contractor) if _sel_proj_contractor else "ltr"
+                    _wo_c_align = "right" if _wo_c_dir == "rtl" else "left"
+                    st.markdown(
+                        f"""<style>
+                        .st-key-agr_wo_contractor_input input:disabled {{
+                            direction: {_wo_c_dir} !important;
+                            text-align: {_wo_c_align} !important;
+                            unicode-bidi: isolate !important;
+                            color: #f8fafc !important;
+                            -webkit-text-fill-color: #f8fafc !important;
+                            font-weight: 700 !important;
+                            opacity: 0.92 !important;
+                            cursor: not-allowed !important;
+                        }}
+                        .st-key-agr_wo_contractor_input [data-baseweb="base-input"] {{
+                            background: rgba(15, 23, 42, 0.72) !important;
+                            border: 1.5px solid rgba(148, 163, 184, 0.45) !important;
+                            cursor: not-allowed !important;
+                        }}
+                        </style>""",
+                        unsafe_allow_html=True,
                     )
 
-                work_description = st.text_area(
-                    "📋 Work Description / Scope of Work:",
-                    height=110,
-                    placeholder="Write scope of work in Arabic or English... (T: Translate Arabic → English | C: Correct & Refine in same language: Arabic or English)",
-                    key="agr_wo_work_desc",
-                )
-                _bind_work_desc_auto_bidi(work_description)
+                    with m_cont_col:
+                        contractor_name = st.text_input(
+                            "🏢 Contractor:",
+                            placeholder="Auto-filled...",
+                            key="agr_wo_contractor_input",
+                            disabled=True,
+                        )
+                    with m_dur_col:
+                        exec_duration = st.text_input(
+                            "⏱️ Duration:",
+                            placeholder="Days",
+                            max_chars=5,
+                            key="agr_wo_duration_input",
+                            help="Execution Duration (Optional) — مدة التنفيذ بالأيام (أرقام فقط حتى 5 خانات)",
+                        )
+                        _bind_wo_seg_numeric_guard(["agr_wo_duration_input"])
 
-                ai_btn_c1, ai_btn_c2 = st.columns(2)
-                with ai_btn_c1:
-                    btn_translate_en = st.button(
-                        "🌐 Translate to English (T)",
-                        key="agr_wo_ai_translate_btn",
-                        help="Translate Arabic description to English (3 proposals) — Arabic → English only.",
-                        **_BTN_STRETCH_KWARGS,
-                    )
-                with ai_btn_c2:
-                    btn_correct_refine = st.button(
-                        "✨ Correct & Refine (C)",
-                        key="agr_wo_ai_refine_btn",
-                        help="Correct & refine description (3 proposals in the same language: Arabic or English).",
-                        **_BTN_STRETCH_KWARGS,
-                    )
+                    with st.container(key="wo_desc_row_wrap"):
+                        wd_text_col, wd_btns_col = st.columns(
+                            [4.6, 1.0],
+                            gap="small",
+                            vertical_alignment="top",
+                        )
+                        with wd_text_col:
+                            work_description = st.text_area(
+                                "📋 Work Description / Scope of Work:",
+                                height=68,
+                                placeholder="Write scope of work in Arabic or English...",
+                                key="agr_wo_work_desc",
+                            )
+                            _bind_work_desc_auto_bidi(work_description, widget_key="agr_wo_work_desc")
+                        with wd_btns_col:
+                            with st.container(key="wo_ai_btn_row"):
+                                _ai_t_col, _ai_c_col = st.columns(
+                                    [1, 1],
+                                    gap="small",
+                                    vertical_alignment="top",
+                                )
+                                with _ai_t_col:
+                                    btn_translate_en = st.button(
+                                        "Translate",
+                                        key="agr_wo_ai_translate_btn",
+                                        help="Translate Arabic description to English (3 proposals) — Arabic → English only.",
+                                        **_BTN_STRETCH_KWARGS,
+                                    )
+                                with _ai_c_col:
+                                    btn_correct_refine = st.button(
+                                        "Correct",
+                                        key="agr_wo_ai_refine_btn",
+                                        help="Correct and refine description (3 proposals in the same language: Arabic or English).",
+                                        **_BTN_STRETCH_KWARGS,
+                                    )
 
                 if btn_translate_en or btn_correct_refine:
                     ai_mode = "translate" if btn_translate_en else "refine"
@@ -12491,36 +13530,31 @@ def render_agreement_wo_section() -> None:
                         editor_ver=editor_ver,
                         allow_qty_edit=_is_stage1_create,
                     )
-                    woi_est_height = min(580, 210 + max(1, unified_wo_count) * 44)
+                    woi_est_height = 175 if unified_wo_count == 0 else min(560, 195 + unified_wo_count * 42)
                     render_html_iframe(woi_html, height=woi_est_height, scrolling=False)
 
                 submitted_wo_new = False
                 submitted_wo_update = False
-                if _is_edit_mode_active:
-                    sub_c1, sub_c2 = st.columns([2.2, 1.0], gap="small")
-                    with sub_c1:
+                with st.container(horizontal=True, vertical_alignment="center", key="wo_submit_btn_bar"):
+                    if _is_edit_mode_active:
                         submitted_wo_update = st.button(
                             "💾 Update Saved Work Order",
                             type="primary",
                             key="agr_wo_update_submit_btn",
-                            **_BTN_STRETCH_KWARGS,
                         )
-                    with sub_c2:
                         if st.button(
                             "إلغاء",
                             key="agr_wo_cancel_edit_bottom_btn",
                             help="إلغاء التعديلات والعودة مباشرة إلى Work Orders Manager",
-                            **_BTN_STRETCH_KWARGS,
                         ):
                             st.session_state["_agr_pending_wo_cancel_edit"] = True
                             st.rerun()
-                else:
-                    submitted_wo_new = st.button(
-                        "Generate & Review Work Order",
-                        type="primary",
-                        key="agr_wo_generate_submit_btn",
-                        **_BTN_STRETCH_KWARGS,
-                    )
+                    else:
+                        submitted_wo_new = st.button(
+                            "Generate & Review Work Order",
+                            type="primary",
+                            key="agr_wo_generate_submit_btn",
+                        )
 
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
     if wo_success_msg:
@@ -12543,24 +13577,24 @@ def render_agreement_wo_section() -> None:
             if isinstance(v, dict) and round(clean_float(v.get("qty", 0.0)), 2) > 0.0
         ]
         selected_cp_list = _get_active_cost_plus_items(st.session_state.get("agr_cost_plus_items"))
-        wo_no_clean = str(wo_number or "").strip()
         issue_date_clean = str(issue_date).strip() if issue_date is not None else ""
         project_site_clean = str(project_site or "").strip()
         contractor_clean = str(contractor_name or "").strip()
         work_desc_clean = str(work_description or "").strip()
         is_updating = bool(submitted_wo_update and _editing_wo_id)
+        excl_wo_id = _editing_wo_id if is_updating else ""
 
-        existing_wo_nos = {
-            str(h.get("wo_number", "")).strip().lower()
-            for h in history
-            if isinstance(h, dict)
-            and str(h.get("wo_number", "")).strip()
-            and (not is_updating or str(h.get("id", "")).strip() != _editing_wo_id)
-        }
+        sub_segs, seg_errors = validate_wo_segment_inputs(
+            wo_seg_d_raw,
+            wo_seg_mm_raw,
+            wo_seg_yyyy_raw,
+            wo_seg_s_raw,
+        )
+        wo_no_clean = format_wo_number_canonical(*sub_segs) if sub_segs is not None else ""
 
         missing_fields: List[str] = []
-        if not wo_no_clean:
-            missing_fields.append("Work Order Number (رقم أمر العمل)")
+        if seg_errors:
+            missing_fields.extend(seg_errors)
         if not issue_date_clean:
             missing_fields.append("Issue Date (تاريخ الإصدار)")
         if not project_site_clean:
@@ -12572,17 +13606,40 @@ def render_agreement_wo_section() -> None:
         if not selected_agr_pairs and not selected_cp_list:
             missing_fields.append("Work Order Items (بنود أمر العمل — يجب إضافة بند واحد على الأقل)")
 
-        duplicate_wo_no = wo_no_clean if (wo_no_clean and wo_no_clean.lower() in existing_wo_nos) else ""
+        dup_full_wo: Optional[str] = None
+        dup_s_holder: Optional[str] = None
+        if sub_segs is not None:
+            dup_full_wo, dup_s_holder = check_wo_number_uniqueness(
+                wo_no_clean,
+                sub_segs[3],
+                history,
+                exclude_wo_id=excl_wo_id,
+            )
 
         if missing_fields:
             play_warning_sound(force=True)
             _render_wo_validation_error_modal(
                 missing_fields=missing_fields,
-                duplicate_wo=duplicate_wo_no,
+                duplicate_wo=dup_full_wo or "",
             )
-        elif duplicate_wo_no:
+        elif dup_full_wo:
             play_warning_sound(force=True)
-            _render_wo_duplicate_error_modal(duplicate_wo=duplicate_wo_no)
+            _render_wo_rule03_alert_modal(
+                title="⚠️ تنبيه — رقم أمر الشغل مكرر",
+                messages=[
+                    f"رقم أمر الشغل '{wo_no_clean}' موجود بالفعل ضمن أوامر الشغل المحفوظة — برجاء اختيار رقم مختلف."
+                ],
+                focus_key=f"wo_seg_d_v{int(st.session_state.get('wo_seg_version', 0))}",
+            )
+        elif dup_s_holder:
+            play_warning_sound(force=True)
+            _render_wo_rule03_alert_modal(
+                title="⚠️ تنبيه — السيريال العام (S) مكرر",
+                messages=[
+                    f"السيريال العام (S = {sub_segs[3]}) مستخدم بالفعل في أمر الشغل '{dup_s_holder}' — السيريال العام فريد ولا يتكرر عبر الشهور أو السنوات."
+                ],
+                focus_key=f"wo_seg_s_v{int(st.session_state.get('wo_seg_version', 0))}",
+            )
         else:
             summary_rows = []
             agr_total_sum = 0.0
@@ -12654,34 +13711,34 @@ def render_agreement_wo_section() -> None:
             }
             wo_meta = migrate_wo_record(wo_meta_raw) or wo_meta_raw
 
-            if is_updating:
-                target_edit_id = str(st.session_state.get("editing_wo_original_key") or _editing_wo_id).strip()
-                replaced = False
-                for idx_h, rec_h in enumerate(history):
-                    if str(rec_h.get("id", "")) == target_edit_id:
-                        history[idx_h] = wo_meta
-                        replaced = True
-                        break
-                if not replaced:
-                    history.append(wo_meta)
-                msg_done = f"✅ تم تحديث أمر العمل '{wo_meta['wo_number']}' وحفظ التعديلات بنجاح"
-            else:
-                history.append(wo_meta)
-                msg_done = f"✅ Work Order '{wo_meta['wo_number']}' generated and saved locally on your device!"
+            is_bd, latest_ym, latest_wo_no = check_wo_backdated(
+                sub_segs[1],
+                sub_segs[2],
+                history,
+                exclude_wo_id=excl_wo_id,
+            )
+            if is_bd and latest_ym is not None:
+                st.session_state["wo_backdated_pending"] = True
+                st.session_state["play_wo_backdated_beep"] = True
+                st.session_state["wo_backdated_payload"] = {
+                    "mode": "stage1",
+                    "wo_meta": wo_meta,
+                    "is_updating": is_updating,
+                    "editing_wo_id": _editing_wo_id,
+                    "entered_wo_no": wo_no_clean,
+                    "entered_mm": sub_segs[1],
+                    "entered_yyyy": sub_segs[2],
+                    "latest_mm": latest_ym[0],
+                    "latest_yyyy": latest_ym[1],
+                    "latest_wo_no": latest_wo_no,
+                }
+                st.rerun()
 
-            history = persist_wo_history(history)
-            st.session_state["agr_last_wo"] = wo_meta
-            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
-            st.session_state["_agr_pending_wo_reset_after_save"] = True
-            st.session_state["wo_package_panel_open"] = False
-
-            _clear_wo_ai_proposals()
-            st.session_state["agr_wo_success_msg"] = msg_done
-            if is_updating:
-                # Rule_01: Centered green success banner with Arabic confirmation
-                show_success_banner(msg_done, scope="screen")
-            else:
-                show_success_banner(f"تم إنشاء وحفظ أمر العمل '{wo_meta['wo_number']}' بنجاح", scope="screen")
+            _commit_stage1_wo_record(
+                wo_meta,
+                is_updating=is_updating,
+                editing_wo_id=_editing_wo_id,
+            )
             st.rerun()
 
     # ── 6. Saved/Backup Work Orders Manager (Local Device Storage & JSON Backup/Import) ──
@@ -12915,7 +13972,10 @@ def render_agreement_wo_section() -> None:
                                 unsafe_allow_html=True,
                             )
 
-                        _m_wo_key = f"mgr_ed_wo_no_{sel_id}_v{mgr_ver}"
+                        _m_wo_d_key = f"mgr_ed_wo_d_{sel_id}_v{mgr_ver}"
+                        _m_wo_mm_key = f"mgr_ed_wo_mm_{sel_id}_v{mgr_ver}"
+                        _m_wo_yyyy_key = f"mgr_ed_wo_yyyy_{sel_id}_v{mgr_ver}"
+                        _m_wo_s_key = f"mgr_ed_wo_s_{sel_id}_v{mgr_ver}"
                         _m_dt_key = f"mgr_ed_issue_date_{sel_id}_v{mgr_ver}"
                         _m_site_key = f"mgr_ed_site_{sel_id}_v{mgr_ver}"
                         _m_proj_key = f"mgr_ed_proj_site_{sel_id}_v{mgr_ver}"
@@ -12934,22 +13994,185 @@ def render_agreement_wo_section() -> None:
                             _mgr_proj_opts.append(_cur_mgr_proj)
                         _cur_mgr_proj_sel = _cur_mgr_proj if _cur_mgr_proj else _PROJECT_NONE_OPTION
 
-                        st.session_state.setdefault(_m_wo_key, str(mgr_ed_draft.get("wo_number") or sel_no))
+                        _mgr_wo_cur_str = str(mgr_ed_draft.get("wo_number") or sel_no).strip()
+                        _mgr_wo_parsed = parse_wo_number_segments(_mgr_wo_cur_str)
+                        if _mgr_wo_parsed is not None:
+                            _m_def_d, _m_def_mm, _m_def_yyyy, _m_def_s = (
+                                str(_mgr_wo_parsed[0]),
+                                f"{_mgr_wo_parsed[1]:02d}",
+                                f"{_mgr_wo_parsed[2]:04d}",
+                                str(_mgr_wo_parsed[3]),
+                            )
+                        else:
+                            _m_def_d, _m_def_mm, _m_def_yyyy, _m_def_s = ("", "", "", "")
+
+                        st.session_state.setdefault(_m_wo_d_key, _m_def_d)
+                        st.session_state.setdefault(_m_wo_mm_key, _m_def_mm)
+                        st.session_state.setdefault(_m_wo_yyyy_key, _m_def_yyyy)
+                        st.session_state.setdefault(_m_wo_s_key, _m_def_s)
                         st.session_state.setdefault(_m_dt_key, _parsed_dt)
                         st.session_state.setdefault(_m_site_key, str(mgr_ed_draft.get("site") or ""))
                         st.session_state.setdefault(_m_proj_key, _cur_mgr_proj_sel)
                         st.session_state.setdefault(_m_cont_key, str(mgr_ed_draft.get("contractor") or ""))
                         st.session_state.setdefault(_m_desc_key, str(mgr_ed_draft.get("work_description") or ""))
 
+                        def _on_mgr_wo_seg_change(kd: str, kmm: str, kyyyy: str, ks: str) -> None:
+                            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                            _dv = str(st.session_state.get(kd) or "").strip()
+                            _mmv = str(st.session_state.get(kmm) or "").strip()
+                            _yyyyv = str(st.session_state.get(kyyyy) or "").strip()
+                            _sv = str(st.session_state.get(ks) or "").strip()
+                            if not (_dv and _mmv and _yyyyv and _sv):
+                                return
+                            _p_segs, _p_errs = validate_wo_segment_inputs(_dv, _mmv, _yyyyv, _sv)
+                            if _p_segs is None:
+                                st.session_state["_agr_live_wo_rule03_modal"] = {
+                                    "title": "⚠️ تنبيه — رقم أمر الشغل غير صالح (D-MM-YYYY-S)",
+                                    "messages": _p_errs,
+                                    "focus_key": kd,
+                                }
+                                return
+                            _canon_m = format_wo_number_canonical(*_p_segs)
+                            cur_wo_id = str(st.session_state.get("manager_edit_wo_id") or "").strip()
+                            _dup_f, _dup_s = check_wo_number_uniqueness(
+                                _canon_m,
+                                _p_segs[3],
+                                get_wo_history(),
+                                exclude_wo_id=cur_wo_id,
+                            )
+                            if _dup_f or _dup_s:
+                                st.session_state["_agr_live_wo_rule03_modal"] = {
+                                    "title": "⚠️ تنبيه — تكرار في رقم أمر الشغل",
+                                    "messages": [
+                                        f"رقم أمر الشغل '{_canon_m}' موجود بالفعل في أمر عمل آخر — لا يمكن التكرار."
+                                        if _dup_f
+                                        else f"السيريال العام (S = {_p_segs[3]}) مستخدم بالفعل في أمر الشغل '{_dup_s}' — السيريال العام فريد ولا يتكرر."
+                                    ],
+                                    "focus_key": ks if (_dup_s and not _dup_f) else kd,
+                                }
+                                next_v = int(st.session_state.get("manager_edit_version", 0)) + 1
+                                e_snap_cur = st.session_state.get("manager_edit_snapshot") or {}
+                                d_revert = dict(st.session_state.get("manager_edit_draft") or {})
+                                d_revert["wo_number"] = str(e_snap_cur.get("wo_number") or "")
+                                st.session_state["manager_edit_draft"] = d_revert
+                                st.session_state["manager_edit_version"] = next_v
+                                st.session_state["manager_qty_editor_ver"] = next_v
+                                st.session_state["show_mgr_qty_confirm_popup"] = False
+                                st.session_state["play_mgr_qty_confirm_beep"] = False
+                                return
+
+                            d_cur = dict(st.session_state.get("manager_edit_draft") or {})
+                            d_cur["wo_number"] = _canon_m
+                            st.session_state["manager_edit_draft"] = d_cur
+                            e_snap = st.session_state.get("manager_edit_snapshot") or {}
+                            q_snap = st.session_state.get("manager_qty_snapshot") or []
+                            q_draft = st.session_state.get("manager_qty_draft") or []
+                            has_any_chg, _, _ = _detect_manager_all_edits(e_snap, d_cur, q_snap, q_draft)
+                            if has_any_chg:
+                                st.session_state["show_mgr_qty_confirm_popup"] = True
+                                st.session_state["play_mgr_qty_confirm_beep"] = True
+
                         with st.container(key="mgr_edit_fields_frame"):
-                            mr1_c1, mr1_c2, mr1_c3 = st.columns([1.15, 0.95, 1.35], gap="small")
+                            st.markdown(
+                                '<div class="wo-seg-legend" dir="auto">الصيغة: سيريال الشهر (D) - الشهر (MM) - السنة (YYYY) - السيريال العام (S)</div>',
+                                unsafe_allow_html=True,
+                            )
+                            mr1_c1, mr1_c_prev, mr1_c2 = st.columns(
+                                [1.35, 1.20, 0.95],
+                                gap="small",
+                                vertical_alignment="bottom",
+                            )
                             with mr1_c1:
-                                st.text_input(
-                                    "🔢 Work Order Number:",
-                                    key=_m_wo_key,
-                                    on_change=_on_mgr_meta_change,
-                                    args=("wo_number", _m_wo_key),
+                                st.markdown(
+                                    '<div class="wo-seg-field-lbl" dir="auto">🔢 Work Order Number:</div>',
+                                    unsafe_allow_html=True,
                                 )
+                                with st.container(key="mgr_wo_seg_input_row_frame"):
+                                    msc_d, msc_s1, msc_mm, msc_s2, msc_yyyy, msc_s3, msc_s = st.columns(
+                                        [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
+                                        gap="small",
+                                        vertical_alignment="center",
+                                    )
+                                    with msc_d:
+                                        _m_d_val = st.text_input(
+                                            "D",
+                                            key=_m_wo_d_key,
+                                            label_visibility="collapsed",
+                                            placeholder="D",
+                                            help="سيريال الشهر (D)",
+                                            on_change=_on_mgr_wo_seg_change,
+                                            args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                        )
+                                    with msc_s1:
+                                        st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                    with msc_mm:
+                                        _m_mm_val = st.text_input(
+                                            "MM",
+                                            key=_m_wo_mm_key,
+                                            max_chars=2,
+                                            label_visibility="collapsed",
+                                            placeholder="MM",
+                                            help="الشهر (MM: 01–12)",
+                                            on_change=_on_mgr_wo_seg_change,
+                                            args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                        )
+                                    with msc_s2:
+                                        st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                    with msc_yyyy:
+                                        _m_yyyy_val = st.text_input(
+                                            "YYYY",
+                                            key=_m_wo_yyyy_key,
+                                            max_chars=4,
+                                            label_visibility="collapsed",
+                                            placeholder="YYYY",
+                                            help="السنة (YYYY)",
+                                            on_change=_on_mgr_wo_seg_change,
+                                            args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                        )
+                                    with msc_s3:
+                                        st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                    with msc_s:
+                                        _m_s_val = st.text_input(
+                                            "S",
+                                            key=_m_wo_s_key,
+                                            label_visibility="collapsed",
+                                            placeholder="S",
+                                            help="السيريال العام (S)",
+                                            on_change=_on_mgr_wo_seg_change,
+                                            args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                        )
+
+                                _focus_req_m = str(st.session_state.get("_agr_focus_wo_seg") or "")
+                                _focus_mgr_key = _m_wo_d_key if _focus_req_m == "manager" else ""
+                                if _focus_mgr_key:
+                                    st.session_state.pop("_agr_focus_wo_seg", None)
+                                _bind_wo_seg_numeric_guard(
+                                    [_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key],
+                                    focus_key=_focus_mgr_key,
+                                )
+
+                            with mr1_c_prev:
+                                _m_live_segs, _ = validate_wo_segment_inputs(_m_d_val, _m_mm_val, _m_yyyy_val, _m_s_val)
+                                if _m_live_segs is not None:
+                                    _m_canon_prev = format_wo_number_canonical(*_m_live_segs)
+                                    _m_panel_cls = "wo-seg-preview-ok"
+                                    _m_panel_inner = f'<span class="wo-seg-preview-val" dir="ltr">{html.escape(_m_canon_prev)}</span>'
+                                elif not (_m_d_val or _m_mm_val or _m_yyyy_val or _m_s_val) and _mgr_wo_cur_str:
+                                    _m_panel_cls = "wo-seg-preview-ok"
+                                    _m_panel_inner = f'<span class="wo-seg-preview-val" dir="ltr">{html.escape(_mgr_wo_cur_str)}</span>'
+                                else:
+                                    _m_raw_prev = f"{_m_d_val.strip() or '?'}-{_m_mm_val.strip() or '??'}-{_m_yyyy_val.strip() or '????'}-{_m_s_val.strip() or '?'}"
+                                    _m_panel_cls = "wo-seg-preview-warn"
+                                    _m_panel_inner = (
+                                        f'<span class="wo-seg-preview-val" dir="ltr">{html.escape(_m_raw_prev)}</span>'
+                                        f'<span style="color:#fde68a;">غير مكتمل</span>'
+                                    )
+                                st.markdown(
+                                    '<div class="wo-seg-field-lbl" dir="auto">🏷️ رقم الورك أوردر:</div>'
+                                    f'<div class="wo-meta-inline-box {_m_panel_cls}" dir="auto">{_m_panel_inner}</div>',
+                                    unsafe_allow_html=True,
+                                )
+
                             with mr1_c2:
                                 st.date_input(
                                     "📅 Issue Date:",
@@ -12957,7 +14180,9 @@ def render_agreement_wo_section() -> None:
                                     on_change=_on_mgr_meta_change,
                                     args=("issue_date", _m_dt_key),
                                 )
-                            with mr1_c3:
+
+                            mr2_c0, mr2_c1, mr2_c2 = st.columns([1.35, 1.05, 1.25], gap="small")
+                            with mr2_c0:
                                 st.selectbox(
                                     "🏗️ Project Site:",
                                     options=_mgr_proj_opts,
@@ -12965,8 +14190,6 @@ def render_agreement_wo_section() -> None:
                                     on_change=_on_mgr_meta_change,
                                     args=("project_site", _m_proj_key),
                                 )
-
-                            mr2_c1, mr2_c2 = st.columns([1.15, 1.35], gap="small")
                             with mr2_c1:
                                 st.text_input(
                                     "📍 Site:",
@@ -12984,14 +14207,15 @@ def render_agreement_wo_section() -> None:
                                     args=("contractor", _m_cont_key),
                                 )
 
-                            st.text_area(
+                            _m_desc_val = st.text_area(
                                 "📝 Work Description:",
-                                height=115,
+                                height=68,
                                 key=_m_desc_key,
                                 placeholder="Write scope of work in Arabic or English...",
                                 on_change=_on_mgr_meta_change,
                                 args=("work_description", _m_desc_key),
                             )
+                            _bind_work_desc_auto_bidi(_m_desc_val, widget_key=_m_desc_key)
 
                         # ── Visually Distinct Financial Card: Actual Work Order Value (Strictly in Work Orders Manager Edit) ──
                         _m_actual_key = f"mgr_ed_actual_val_{sel_id}_v{mgr_ver}"
@@ -13726,6 +14950,15 @@ def render_agreement_wo_section() -> None:
     if _live_dup_wo:
         play_warning_sound(force=True)
         _render_wo_duplicate_error_modal(duplicate_wo=_live_dup_wo)
+
+    _live_r03 = st.session_state.pop("_agr_live_wo_rule03_modal", None)
+    if isinstance(_live_r03, dict):
+        play_warning_sound(force=True)
+        _render_wo_rule03_alert_modal(
+            title=str(_live_r03.get("title") or "⚠️ تنبيه — خطأ في رقم أمر الشغل (W.O No.)"),
+            messages=list(_live_r03.get("messages") or []),
+            focus_key=str(_live_r03.get("focus_key") or ""),
+        )
 
     _pin_mgr_scroll = bool(st.session_state.pop("_agr_pin_wo_mgr_scroll", False))
     _scroll_target = str(st.session_state.pop("_agr_scroll_target", "") or "").strip()

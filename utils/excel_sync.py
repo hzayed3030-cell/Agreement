@@ -861,61 +861,217 @@ def save_wo_history(history: List[Dict[str, Any]]) -> None:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
 
-def suggest_next_wo_number(history: List[Dict[str, Any]]) -> str:
+_WO_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _normalize_wo_digits(raw: Any) -> str:
+    """Normalize Arabic-Indic/Persian digits to ASCII digits and trim whitespace."""
+    if raw is None:
+        return ""
+    return str(raw).translate(_WO_DIGIT_TRANS).strip()
+
+
+def format_wo_number_canonical(d: int, mm: int, yyyy: int, s: int) -> str:
+    """Format Work Order Number segments into canonical 'D-MM-YYYY-S' string."""
+    return f"{int(d)}-{int(mm):02d}-{int(yyyy):04d}-{int(s)}"
+
+
+def parse_wo_number_segments(raw: Any) -> Optional[Tuple[int, int, int, int]]:
     """
-    Suggest the next sequential Work Order number based on the last saved Work Order,
-    preserving its prefix and zero-padding width while guaranteeing uniqueness.
+    Parse a Work Order Number string into (D, MM, YYYY, S) integers if it strictly
+    matches the 'D-MM-YYYY-S' structure with valid positive/calendar ranges.
+    Returns None for legacy or invalid formats.
     """
-    existing_lower = {
-        str(rec.get("wo_number", "")).strip().lower()
-        for rec in history
-        if isinstance(rec, dict) and str(rec.get("wo_number", "")).strip()
-    }
+    txt = _normalize_wo_digits(raw)
+    if not txt:
+        return None
+    m = re.fullmatch(r"(\d+)\s*-\s*(\d{1,2})\s*-\s*(\d{4})\s*-\s*(\d+)", txt)
+    if not m:
+        return None
+    try:
+        d = int(m.group(1))
+        mm = int(m.group(2))
+        yyyy = int(m.group(3))
+        s = int(m.group(4))
+    except ValueError:
+        return None
+    if d < 1 or not (1 <= mm <= 12) or not (1000 <= yyyy <= 9999) or s < 1:
+        return None
+    return (d, mm, yyyy, s)
 
-    last_wo_no = ""
-    for rec in reversed(history):
-        if isinstance(rec, dict):
-            cand = str(rec.get("wo_number", "")).strip()
-            if cand:
-                last_wo_no = cand
-                break
 
-    if not last_wo_no:
-        return "WO-MP-001"
+def normalize_wo_number_canonical(raw: Any) -> str:
+    """Return canonical 'D-MM-YYYY-S' if parseable; otherwise stripped raw text."""
+    segs = parse_wo_number_segments(raw)
+    if segs is not None:
+        return format_wo_number_canonical(*segs)
+    return _normalize_wo_digits(raw)
 
-    m_last = re.search(r"^(.*?)(\d+)\s*$", last_wo_no)
-    if m_last:
-        prefix = m_last.group(1)
-        digits_str = m_last.group(2)
-        pad_width = len(digits_str)
-        max_num = int(digits_str)
 
-        prefix_lower = prefix.lower()
-        for rec in history:
-            if not isinstance(rec, dict):
-                continue
-            wo_no = str(rec.get("wo_number", "")).strip()
-            m_rec = re.search(r"^(.*?)(\d+)\s*$", wo_no)
-            if m_rec and m_rec.group(1).lower() == prefix_lower:
-                try:
-                    max_num = max(max_num, int(m_rec.group(2)))
-                except ValueError:
-                    pass
+def validate_wo_segment_inputs(
+    d_raw: Any,
+    mm_raw: Any,
+    yyyy_raw: Any,
+    s_raw: Any,
+) -> Tuple[Optional[Tuple[int, int, int, int]], List[str]]:
+    """
+    Validate the 4 segmented Work Order Number inputs (D, MM, YYYY, S).
+    Returns ((d, mm, yyyy, s), []) when valid, or (None, errors_list) when invalid.
+    """
+    d_s = _normalize_wo_digits(d_raw)
+    mm_s = _normalize_wo_digits(mm_raw)
+    yyyy_s = _normalize_wo_digits(yyyy_raw)
+    s_s = _normalize_wo_digits(s_raw)
 
-        next_num = max_num + 1
-        while True:
-            candidate = f"{prefix}{next_num:0{pad_width}d}"
-            if candidate.lower() not in existing_lower:
-                return candidate
-            next_num += 1
+    errors: List[str] = []
+    d_val: Optional[int] = None
+    mm_val: Optional[int] = None
+    yyyy_val: Optional[int] = None
+    s_val: Optional[int] = None
 
-    # Fallback when the last Work Order name has no trailing digits
-    next_suffix = 2
-    while True:
-        candidate = f"{last_wo_no}-{next_suffix}"
-        if candidate.lower() not in existing_lower:
-            return candidate
-        next_suffix += 1
+    if not d_s or not re.fullmatch(r"\d+", d_s) or int(d_s) < 1:
+        errors.append("سيريال الشهر (D) غير صالح — يجب إدخال رقم صحيح موجب (≥ 1).")
+    else:
+        d_val = int(d_s)
+
+    if not mm_s or not re.fullmatch(r"\d{1,2}", mm_s) or not (1 <= int(mm_s) <= 12):
+        errors.append("الشهر (MM) غير صالح — يجب إدخال شهر بين 01 و 12.")
+    else:
+        mm_val = int(mm_s)
+
+    if not yyyy_s or not re.fullmatch(r"\d{4}", yyyy_s) or not (1000 <= int(yyyy_s) <= 9999):
+        errors.append("السنة (YYYY) غير صالحة — يجب إدخال سنة من 4 أرقام (مثال: 2026).")
+    else:
+        yyyy_val = int(yyyy_s)
+
+    if not s_s or not re.fullmatch(r"\d+", s_s) or int(s_s) < 1:
+        errors.append("السيريال العام (S) غير صالح — يجب إدخال رقم صحيح موجب (≥ 1).")
+    else:
+        s_val = int(s_s)
+
+    if errors or d_val is None or mm_val is None or yyyy_val is None or s_val is None:
+        return (None, errors)
+
+    return ((d_val, mm_val, yyyy_val, s_val), [])
+
+
+def predict_next_wo_segments(
+    history: List[Dict[str, Any]],
+    ref_date: Optional[datetime.date] = None,
+) -> Tuple[int, int, int, int]:
+    """
+    Predict default (D, MM, YYYY, S) for a new Work Order:
+    - D: max D for current (MM, YYYY) + 1 (starts at 1 for a new month/year)
+    - MM: current month (1..12)
+    - YYYY: current 4-digit year
+    - S: max S ever across all saved records + 1 (never resets across months, years, or clones)
+    """
+    today = ref_date or datetime.date.today()
+    cur_mm = int(today.month)
+    cur_yyyy = int(today.year)
+
+    max_s_ever = 0
+    max_d_cur_ym = 0
+    for rec in (history or []):
+        if not isinstance(rec, dict):
+            continue
+        segs = parse_wo_number_segments(rec.get("wo_number", ""))
+        if segs is None:
+            continue
+        rd, rmm, ryyyy, rs = segs
+        if rs > max_s_ever:
+            max_s_ever = rs
+        if rmm == cur_mm and ryyyy == cur_yyyy and rd > max_d_cur_ym:
+            max_d_cur_ym = rd
+
+    return (max_d_cur_ym + 1, cur_mm, cur_yyyy, max_s_ever + 1)
+
+
+def check_wo_number_uniqueness(
+    canonical_wo: str,
+    s_val: int,
+    history: List[Dict[str, Any]],
+    exclude_wo_id: str = "",
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Check whether the canonical full Work Order number OR global serial S already exists
+    in saved history (excluding exclude_wo_id when editing an existing record).
+    Returns (duplicate_full_wo, duplicate_s_holder_wo).
+    """
+    target_norm_low = normalize_wo_number_canonical(canonical_wo).lower()
+    excl = str(exclude_wo_id or "").strip()
+    dup_full: Optional[str] = None
+    dup_s_holder: Optional[str] = None
+
+    for rec in (history or []):
+        if not isinstance(rec, dict):
+            continue
+        if excl and str(rec.get("id", "")).strip() == excl:
+            continue
+        raw_no = str(rec.get("wo_number", "")).strip()
+        if not raw_no:
+            continue
+        other_norm = normalize_wo_number_canonical(raw_no)
+        if dup_full is None and other_norm.lower() == target_norm_low:
+            dup_full = other_norm
+        other_segs = parse_wo_number_segments(raw_no)
+        if dup_s_holder is None and other_segs is not None and other_segs[3] == int(s_val):
+            dup_s_holder = other_norm
+
+    return (dup_full, dup_s_holder)
+
+
+def check_wo_backdated(
+    mm: int,
+    yyyy: int,
+    history: List[Dict[str, Any]],
+    exclude_wo_id: str = "",
+) -> Tuple[bool, Optional[Tuple[int, int]], str]:
+    """
+    Check if (MM, YYYY) is strictly earlier than the latest saved record's (MM, YYYY).
+    Returns (is_backdated, latest_mm_yyyy_tuple, latest_wo_number).
+    """
+    excl = str(exclude_wo_id or "").strip()
+    latest_ym_key: Optional[Tuple[int, int]] = None  # (yyyy, mm)
+    latest_s = -1
+    latest_wo_no = ""
+
+    for rec in (history or []):
+        if not isinstance(rec, dict):
+            continue
+        if excl and str(rec.get("id", "")).strip() == excl:
+            continue
+        raw_no = str(rec.get("wo_number", "")).strip()
+        segs = parse_wo_number_segments(raw_no)
+        if segs is None:
+            continue
+        _, rmm, ryyyy, rs = segs
+        ym_key = (ryyyy, rmm)
+        if latest_ym_key is None or ym_key > latest_ym_key or (ym_key == latest_ym_key and rs >= latest_s):
+            latest_ym_key = ym_key
+            latest_s = rs
+            latest_wo_no = format_wo_number_canonical(*segs)
+
+    if latest_ym_key is None:
+        return (False, None, "")
+
+    is_backdated = (int(yyyy), int(mm)) < latest_ym_key
+    return (is_backdated, (latest_ym_key[1], latest_ym_key[0]), latest_wo_no)
+
+
+def suggest_next_wo_number(
+    history: List[Dict[str, Any]],
+    ref_date: Optional[datetime.date] = None,
+) -> str:
+    """
+    Suggest the next canonical Work Order number 'D-MM-YYYY-S':
+    - D: next monthly serial for current (MM, YYYY)
+    - MM: current month with leading zero (01-12)
+    - YYYY: current 4-digit year
+    - S: max_s_ever + 1 (globally monotonic, never resetting across months/years/clones)
+    """
+    d, mm, yyyy, s = predict_next_wo_segments(history, ref_date=ref_date)
+    return format_wo_number_canonical(d, mm, yyyy, s)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
