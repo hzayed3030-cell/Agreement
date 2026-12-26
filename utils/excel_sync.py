@@ -1348,13 +1348,15 @@ def export_wo_to_excel(
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
         cell.border = hdr_border
 
-    # Write Table Body
-    cur_row = hdr_row + 1
+    # Write Table Body (dynamic Excel formulas in Column H for live recalculation)
+    first_data_row = hdr_row + 1
+    cur_row = first_data_row
     for seq_idx, vals in enumerate(parsed_rows, start=1):
         is_even = (seq_idx % 2 == 0)
         max_row_lines = 1
         for col_idx, val in enumerate(vals, start=1):
-            cell = ws.cell(row=cur_row, column=col_idx, value=val)
+            cell_val: Any = f"=ROUND(F{cur_row}*G{cur_row},2)" if col_idx == 8 else val
+            cell = ws.cell(row=cur_row, column=col_idx, value=cell_val)
             cell.font = body_font
             cell.border = cell_border
             if is_even:
@@ -1372,8 +1374,9 @@ def export_wo_to_excel(
 
         ws.row_dimensions[cur_row].height = max(24, max_row_lines * 17 + 10)
         cur_row += 1
+    last_data_row = cur_row - 1
 
-    # Grand Total Row
+    # Grand Total Row (dynamic SUM formula over Column H)
     ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=7)
     tot_lbl = ws.cell(row=cur_row, column=1, value="الإجمالي العام لقيمة أمر الشغل (Grand Total Cost — EGP)")
     tot_lbl.font = bold_font
@@ -1382,7 +1385,12 @@ def export_wo_to_excel(
         ws.cell(row=cur_row, column=c_i).fill = total_fill
         ws.cell(row=cur_row, column=c_i).border = total_border
 
-    tot_val = ws.cell(row=cur_row, column=8, value=round(grand_total, 2))
+    grand_total_val: Any = (
+        f"=SUM(H{first_data_row}:H{last_data_row})"
+        if last_data_row >= first_data_row
+        else 0.0
+    )
+    tot_val = ws.cell(row=cur_row, column=8, value=grand_total_val)
     tot_val.font = bold_font
     tot_val.fill = total_fill
     tot_val.alignment = Alignment(horizontal="center", vertical="center", readingOrder=1)
@@ -1431,73 +1439,51 @@ _PDF_FONT_CACHE: Optional[Tuple[str, str]] = None
 
 def _register_wo_pdf_fonts() -> Tuple[str, str]:
     """
-    Register a Unicode TTF font pair (Regular, Bold) with full Arabic + Latin
-    glyph coverage for ReportLab, cached across calls.
+    Register the repository-bundled Unicode TTF font pair (Regular, Bold) with
+    full Arabic + Latin + engineering unit glyph coverage (m², m³, kg/cm², etc.)
+    via a relative path from this module so Local and Deployed PDFs match 100%.
     """
     global _PDF_FONT_CACHE
     if _PDF_FONT_CACHE is not None:
         return _PDF_FONT_CACHE
 
+    from pathlib import Path
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    candidates: List[Tuple[str, str, str, str]] = [
-        (
-            "WOArabicSans",
-            "WOArabicSans-Bold",
-            r"C:\Windows\Fonts\arial.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-        ),
-        (
-            "WOArabicSans",
-            "WOArabicSans-Bold",
-            r"C:\Windows\Fonts\tahoma.ttf",
-            r"C:\Windows\Fonts\tahomabd.ttf",
-        ),
-        (
-            "WOArabicSans",
-            "WOArabicSans-Bold",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ),
-        (
-            "WOArabicSans",
-            "WOArabicSans-Bold",
-            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        ),
-    ]
+    fonts_dir = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+    reg_name = "WOArabicSans"
+    bold_name = "WOArabicSans-Bold"
+    reg_path = fonts_dir / "DejaVuSans.ttf"
+    bold_path = fonts_dir / "DejaVuSans-Bold.ttf"
 
-    # Add matplotlib's bundled DejaVuSans as a reliable cross-platform fallback
-    try:
-        import matplotlib
-
-        mpl_ttf_dir = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
-        candidates.append(
-            (
-                "WOArabicSans",
-                "WOArabicSans-Bold",
-                os.path.join(mpl_ttf_dir, "DejaVuSans.ttf"),
-                os.path.join(mpl_ttf_dir, "DejaVuSans-Bold.ttf"),
-            )
-        )
-    except Exception:
-        pass
-
-    for reg_name, bold_name, reg_path, bold_path in candidates:
-        if os.path.isfile(reg_path):
-            try:
-                if reg_name not in pdfmetrics.getRegisteredFontNames():
-                    pdfmetrics.registerFont(TTFont(reg_name, reg_path))
-                if os.path.isfile(bold_path):
-                    if bold_name not in pdfmetrics.getRegisteredFontNames():
-                        pdfmetrics.registerFont(TTFont(bold_name, bold_path))
-                    _PDF_FONT_CACHE = (reg_name, bold_name)
-                else:
-                    _PDF_FONT_CACHE = (reg_name, reg_name)
-                return _PDF_FONT_CACHE
-            except Exception:
-                continue
+    if reg_path.is_file():
+        try:
+            if reg_name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(reg_name, str(reg_path)))
+            if bold_path.is_file():
+                if bold_name not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont(bold_name, str(bold_path)))
+                pdfmetrics.registerFontFamily(
+                    reg_name,
+                    normal=reg_name,
+                    bold=bold_name,
+                    italic=reg_name,
+                    boldItalic=bold_name,
+                )
+                _PDF_FONT_CACHE = (reg_name, bold_name)
+            else:
+                pdfmetrics.registerFontFamily(
+                    reg_name,
+                    normal=reg_name,
+                    bold=reg_name,
+                    italic=reg_name,
+                    boldItalic=reg_name,
+                )
+                _PDF_FONT_CACHE = (reg_name, reg_name)
+            return _PDF_FONT_CACHE
+        except Exception:
+            pass
 
     _PDF_FONT_CACHE = ("Helvetica", "Helvetica-Bold")
     return _PDF_FONT_CACHE
