@@ -1401,9 +1401,9 @@ def export_wo_to_excel(
     # Signature Blocks
     sig_row = cur_row + 3
     sigs = [
-        (1, 2, "المهندس المختص\n(Site / QS Engineer)"),
-        (3, 5, "مدير المشروع\n(Project Manager)"),
-        (6, 8, "المقاول / الشركة المنفذة\n(Contractor Approval)"),
+        (1, 2, "المهندس المدني\n(Civil Engineer)"),
+        (3, 5, "نائب مدير عام المشروعات\n(Deputy Projects General Manager)"),
+        (6, 8, "مدير عام المشروعات\n(Projects General Manager)"),
     ]
     ws.row_dimensions[sig_row].height = 36
     ws.row_dimensions[sig_row + 1].height = 32
@@ -1830,9 +1830,9 @@ def export_wo_to_pdf(
     # 4. Signature Blocks (kept together so they don't split across pages)
     sig_col_w = [usable_w / 3.0] * 3
     sig_titles = [
-        "المهندس المختص\n(Site / QS Engineer)",
-        "مدير المشروع\n(Project Manager)",
-        "المقاول / الشركة المنفذة\n(Contractor Approval)",
+        "المهندس المدني\n(Civil Engineer)",
+        "نائب مدير عام المشروعات\n(Deputy Projects General Manager)",
+        "مدير عام المشروعات\n(Projects General Manager)",
     ]
     sig_tbl = Table(
         [
