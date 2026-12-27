@@ -2694,3 +2694,431 @@ def export_detailed_cost_to_pdf(
     doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
     buf.seek(0)
     return buf.getvalue()
+
+
+
+def export_filtered_wos_to_excel(
+    records: List[Dict[str, Any]],
+    period_label: str,
+    sort_label: str = "Issue Date (Descending)",
+) -> bytes:
+    """
+    Export filtered Work Orders (from Work Orders Sort & Filter) to a formatted
+    Excel (.xlsx) workbook with Period Scope header and 100% RULE_08 dynamic formulas.
+    """
+    import math
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Filtered Work Orders"
+    ws.views.sheetView[0].rightToLeft = False
+    ws.views.sheetView[0].showGridLines = True
+
+    font_name = "Calibri"
+    title_font = Font(name=font_name, size=14, bold=True, color="FFFFFF")
+    meta_lbl_font = Font(name=font_name, size=10, bold=True, color="0F172A")
+    meta_val_font = Font(name=font_name, size=10, bold=False, color="1E293B")
+    hdr_font = Font(name=font_name, size=10, bold=True, color="FFFFFF")
+    body_font = Font(name=font_name, size=10, bold=False, color="111827")
+    bold_font = Font(name=font_name, size=10.5, bold=True, color="0F172A")
+
+    navy_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    sub_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    meta_lbl_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    meta_val_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    total_fill = PatternFill(start_color="DBEAFE", end_color="DBEAFE", fill_type="solid")
+
+    thin = Side(border_style="thin", color="CBD5E1")
+    med_dark = Side(border_style="medium", color="0F172A")
+    cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    hdr_border = Border(left=thin, right=thin, top=med_dark, bottom=med_dark)
+    total_border = Border(left=thin, right=thin, top=med_dark, bottom=med_dark)
+
+    total_cols = 9
+    # Row 1: Title Banner
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+    t_cell = ws.cell(
+        row=1,
+        column=1,
+        value="Petromaint Agreement and Work Orders {CSA} — Filtered Work Orders Report",
+    )
+    t_cell.font = title_font
+    t_cell.fill = navy_fill
+    t_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+    ws.row_dimensions[1].height = 34
+
+    period_clean = _sanitize_excel_text(clean_cell_str(period_label) or "All Periods")
+    sort_clean = _sanitize_excel_text(clean_cell_str(sort_label) or "Issue Date")
+    gen_date = datetime.date.today().strftime("%Y-%m-%d")
+
+    # Metadata Block (Rows 3-5)
+    meta_rows = [
+        (3, "نطاق الفترة (Period Scope):", period_clean, "تاريخ التصدير (Export Date):", gen_date),
+        (4, "الفرز المعتمد (Sort Order):", sort_clean, "عدد أوامر الشغل (Work Orders):", 0),
+        (5, "المصدر (Source):", "Work Orders Manager — Sort & Filter", "الإجمالي العام (Total Value — EGP):", 0.0),
+    ]
+    for r_idx, l1, v1, l2, v2 in meta_rows:
+        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=2)
+        ws.merge_cells(start_row=r_idx, start_column=3, end_row=r_idx, end_column=5)
+        ws.merge_cells(start_row=r_idx, start_column=6, end_row=r_idx, end_column=7)
+        ws.merge_cells(start_row=r_idx, start_column=8, end_row=r_idx, end_column=9)
+
+        c_l1 = ws.cell(row=r_idx, column=1, value=l1)
+        c_l1.font = meta_lbl_font
+        c_l1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+        c_v1 = ws.cell(row=r_idx, column=3, value=v1)
+        c_v1.font = meta_val_font
+        _ar1 = _contains_arabic(str(v1))
+        c_v1.alignment = Alignment(
+            horizontal="right" if _ar1 else "left",
+            vertical="center",
+            wrap_text=True,
+            readingOrder=2 if _ar1 else 1,
+        )
+        c_l2 = ws.cell(row=r_idx, column=6, value=l2)
+        c_l2.font = meta_lbl_font
+        c_l2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+        c_v2 = ws.cell(row=r_idx, column=8, value=v2)
+        c_v2.font = bold_font if r_idx == 5 else meta_val_font
+        c_v2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+        if r_idx == 4:
+            c_v2.number_format = "#,##0"
+        elif r_idx == 5:
+            c_v2.number_format = "#,##0.00"
+
+        for ci in range(1, total_cols + 1):
+            cc = ws.cell(row=r_idx, column=ci)
+            cc.border = cell_border
+            cc.fill = meta_lbl_fill if ci in (1, 2, 6, 7) else meta_val_fill
+        ws.row_dimensions[r_idx].height = 24
+
+    # Table Header (Row 7)
+    hdr_row = 7
+    headers = [
+        "#",
+        "Work Order Number",
+        "Issue Date",
+        "Year",
+        "Month",
+        "Project Name",
+        "Location",
+        "Total Value (EGP)",
+        "Work Description",
+    ]
+    for ci, h_txt in enumerate(headers, start=1):
+        hc = ws.cell(row=hdr_row, column=ci, value=h_txt)
+        hc.font = hdr_font
+        hc.fill = sub_fill
+        hc.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+        hc.border = hdr_border
+    ws.row_dimensions[hdr_row].height = 28
+
+    col_widths = {1: 6.0, 2: 20.0, 3: 14.0, 4: 9.0, 5: 13.0, 6: 26.0, 7: 22.0, 8: 20.0, 9: 46.0}
+    month_names = {
+        1: "01 - Jan", 2: "02 - Feb", 3: "03 - Mar", 4: "04 - Apr",
+        5: "05 - May", 6: "06 - Jun", 7: "07 - Jul", 8: "08 - Aug",
+        9: "09 - Sep", 10: "10 - Oct", 11: "11 - Nov", 12: "12 - Dec",
+    }
+
+    first_data_row = hdr_row + 1
+    cur_row = first_data_row
+    for idx, rec in enumerate(records or [], start=1):
+        wo_no = _sanitize_excel_text(clean_cell_str(rec.get("wo_number") or "—"))
+        iss_dt = _sanitize_excel_text(clean_cell_str(rec.get("issue_date") or "—"))
+        yr_val: Any = "—"
+        mo_val = "—"
+        try:
+            parts = iss_dt[:10].split("-")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                yr_val = int(parts[0])
+                mo_val = month_names.get(int(parts[1]), parts[1])
+        except Exception:
+            pass
+        proj = _sanitize_excel_text(clean_cell_str(rec.get("project_site") or "—"))
+        loc = _sanitize_excel_text(clean_cell_str(rec.get("location") or "—"))
+        gt_val = round(clean_float(rec.get("grand_total", 0.0)), 2)
+        wdesc = _sanitize_excel_text(clean_cell_str(rec.get("work_description") or "—"))
+
+        row_vals = [idx, wo_no, iss_dt, yr_val, mo_val, proj, loc, gt_val, wdesc]
+        is_even = (idx % 2 == 0)
+        max_lines = 1
+        for ci, val in enumerate(row_vals, start=1):
+            c = ws.cell(row=cur_row, column=ci, value=val)
+            c.font = body_font
+            c.border = cell_border
+            if is_even:
+                c.fill = zebra_fill
+            if ci == 8:
+                c.number_format = "#,##0.00"
+                c.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+            elif ci in (6, 7, 9):
+                _is_ar = _contains_arabic(str(val))
+                c.alignment = Alignment(
+                    horizontal="right" if _is_ar else "left",
+                    vertical="center",
+                    wrap_text=True,
+                    readingOrder=2 if _is_ar else 1,
+                )
+            else:
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+            s_len = len(str(val))
+            eff_w = max(8.0, col_widths[ci] - 2.0)
+            max_lines = max(max_lines, max(1, int(math.ceil(s_len / eff_w))))
+
+        ws.row_dimensions[cur_row].height = max(22, min(96, max_lines * 16 + 8))
+        cur_row += 1
+
+    last_data_row = cur_row - 1
+    grand_row = cur_row
+
+    # Grand Total Row (RULE_08 dynamic SUM formula)
+    ws.merge_cells(start_row=grand_row, start_column=1, end_row=grand_row, end_column=7)
+    gt_lbl = ws.cell(row=grand_row, column=1, value="الإجمالي العام للأوامر المفلترة (Grand Total — EGP)")
+    gt_lbl.font = bold_font
+    gt_lbl.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+    for ci in range(1, total_cols + 1):
+        cc = ws.cell(row=grand_row, column=ci)
+        cc.fill = total_fill
+        cc.border = total_border
+
+    gt_cell = ws.cell(
+        row=grand_row,
+        column=8,
+        value=f"=SUM(H{first_data_row}:H{last_data_row})" if last_data_row >= first_data_row else 0.0,
+    )
+    gt_cell.font = bold_font
+    gt_cell.number_format = "#,##0.00"
+    gt_cell.alignment = Alignment(horizontal="right", vertical="center", readingOrder=1)
+    ws.row_dimensions[grand_row].height = 28
+
+    # RULE_08 dynamic metadata formulas (Count & Total Value linked directly to table)
+    ws.cell(
+        row=4,
+        column=8,
+        value=f"=COUNTA(B{first_data_row}:B{last_data_row})" if last_data_row >= first_data_row else 0,
+    )
+    ws.cell(row=5, column=8, value=f"=H{grand_row}")
+
+    for ci, w in col_widths.items():
+        ws.column_dimensions[get_column_letter(ci)].width = w
+
+    ws.freeze_panes = f"A{first_data_row}"
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def export_filtered_wos_to_pdf(
+    records: List[Dict[str, Any]],
+    period_label: str,
+    sort_label: str = "Issue Date (Descending)",
+) -> bytes:
+    """
+    Export filtered Work Orders (from Work Orders Sort & Filter) to a clean
+    Landscape A4 PDF report with Period Scope in the header.
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    reg_font, bold_font = _register_wo_pdf_fonts()
+    page_w, _ = landscape(A4)
+    margin_x = 12 * mm
+    margin_top = 12 * mm
+    margin_bottom = 14 * mm
+    usable_w = page_w - 2 * margin_x
+
+    navy_bg = colors.HexColor("#0F172A")
+    sub_bg = colors.HexColor("#1E3A8A")
+    meta_lbl_bg = colors.HexColor("#E2E8F0")
+    meta_val_bg = colors.HexColor("#F8FAFC")
+    zebra_bg = colors.HexColor("#F1F5F9")
+    total_bg = colors.HexColor("#DBEAFE")
+    grid_clr = colors.HexColor("#CBD5E1")
+    dark_text = colors.HexColor("#0F172A")
+
+    def _p(txt: Any, font: str = reg_font, size: float = 8.2, color: Any = dark_text, align: int = TA_LEFT, col_w: float = 80.0) -> Paragraph:
+        s = _format_pdf_text(str(txt or ""), font_name=font, font_size=size, max_width=max(20.0, col_w - 8.0))
+        style = ParagraphStyle(
+            name=f"sf_p_{id(txt)}_{size}",
+            fontName=font,
+            fontSize=size,
+            leading=size * 1.32,
+            textColor=color,
+            alignment=align,
+        )
+        return Paragraph(s, style)
+
+    period_clean = clean_cell_str(period_label) or "All Periods"
+    sort_clean = clean_cell_str(sort_label) or "Issue Date"
+    gen_date = datetime.date.today().strftime("%Y-%m-%d")
+    grand_total = round(sum(clean_float(r.get("grand_total", 0.0)) for r in (records or [])), 2)
+
+    story: List[Any] = []
+
+    # 1. Title Banner
+    title_tbl = Table(
+        [[_p("Petromaint Agreement and Work Orders {CSA} — Filtered Work Orders Report", font=bold_font, size=11.5, color=colors.white, align=TA_CENTER, col_w=usable_w)]],
+        colWidths=[usable_w],
+    )
+    title_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), navy_bg),
+                ("TOPPADDING", (0, 0), (-1, -1), 8),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ]
+        )
+    )
+    story.append(title_tbl)
+    story.append(Spacer(1, 5))
+
+    # 2. Period Scope & Summary Metadata Table
+    m_widths = [usable_w * 0.16, usable_w * 0.34, usable_w * 0.18, usable_w * 0.32]
+    meta_data = [
+        [
+            _p("Period Scope:", font=bold_font, size=8.2, color=dark_text, align=TA_LEFT, col_w=m_widths[0]),
+            _p(period_clean, font=bold_font, size=8.2, color=sub_bg, align=TA_LEFT, col_w=m_widths[1]),
+            _p("Export Date:", font=bold_font, size=8.2, color=dark_text, align=TA_LEFT, col_w=m_widths[2]),
+            _p(gen_date, font=reg_font, size=8.2, color=dark_text, align=TA_LEFT, col_w=m_widths[3]),
+        ],
+        [
+            _p("Sort Order:", font=bold_font, size=8.2, color=dark_text, align=TA_LEFT, col_w=m_widths[0]),
+            _p(sort_clean, font=reg_font, size=8.2, color=dark_text, align=TA_LEFT, col_w=m_widths[1]),
+            _p("Work Orders / Total:", font=bold_font, size=8.2, color=dark_text, align=TA_LEFT, col_w=m_widths[2]),
+            _p(f"{len(records or [])} W.O(s)  |  {grand_total:,.2f} EGP", font=bold_font, size=8.5, color=sub_bg, align=TA_LEFT, col_w=m_widths[3]),
+        ],
+    ]
+    meta_tbl = Table(meta_data, colWidths=m_widths)
+    meta_tbl.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.5, grid_clr),
+                ("BACKGROUND", (0, 0), (0, -1), meta_lbl_bg),
+                ("BACKGROUND", (2, 0), (2, -1), meta_lbl_bg),
+                ("BACKGROUND", (1, 0), (1, -1), meta_val_bg),
+                ("BACKGROUND", (3, 0), (3, -1), meta_val_bg),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(meta_tbl)
+    story.append(Spacer(1, 7))
+
+    # 3. Filtered Work Orders Table
+    col_w = [
+        usable_w * 0.04,  # #
+        usable_w * 0.14,  # W.O Number
+        usable_w * 0.10,  # Issue Date
+        usable_w * 0.18,  # Project Name
+        usable_w * 0.14,  # Location
+        usable_w * 0.13,  # Total Value (EGP)
+        usable_w * 0.27,  # Work Description
+    ]
+    tbl_rows: List[List[Any]] = [
+        [
+            _p("#", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[0]),
+            _p("Work Order No.", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[1]),
+            _p("Issue Date", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[2]),
+            _p("Project Name", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[3]),
+            _p("Location", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[4]),
+            _p("Total Value (EGP)", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[5]),
+            _p("Work Description", font=bold_font, size=8.0, color=colors.white, align=TA_CENTER, col_w=col_w[6]),
+        ]
+    ]
+    style_cmds: List[Any] = [
+        ("GRID", (0, 0), (-1, -1), 0.5, grid_clr),
+        ("BACKGROUND", (0, 0), (-1, 0), sub_bg),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]
+
+    for idx, rec in enumerate(records or [], start=1):
+        wo_no = clean_cell_str(rec.get("wo_number") or "—")
+        iss_dt = clean_cell_str(rec.get("issue_date") or "—")
+        proj = clean_cell_str(rec.get("project_site") or "—")
+        loc = clean_cell_str(rec.get("location") or "—")
+        gt_val = round(clean_float(rec.get("grand_total", 0.0)), 2)
+        wdesc = clean_cell_str(rec.get("work_description") or "—")
+
+        tbl_rows.append(
+            [
+                _p(str(idx), font=reg_font, size=7.8, align=TA_CENTER, col_w=col_w[0]),
+                _p(wo_no, font=bold_font, size=7.8, align=TA_CENTER, col_w=col_w[1]),
+                _p(iss_dt, font=reg_font, size=7.8, align=TA_CENTER, col_w=col_w[2]),
+                _p(proj, font=reg_font, size=7.8, align=TA_RIGHT if _contains_arabic(proj) else TA_LEFT, col_w=col_w[3]),
+                _p(loc, font=reg_font, size=7.8, align=TA_RIGHT if _contains_arabic(loc) else TA_LEFT, col_w=col_w[4]),
+                _p(f"{gt_val:,.2f}", font=bold_font, size=7.8, align=TA_RIGHT, col_w=col_w[5]),
+                _p(wdesc, font=reg_font, size=7.8, align=TA_RIGHT if _contains_arabic(wdesc) else TA_LEFT, col_w=col_w[6]),
+            ]
+        )
+        if idx % 2 == 0:
+            style_cmds.append(("BACKGROUND", (0, idx), (-1, idx), zebra_bg))
+
+    # Grand Total Row
+    gt_row_i = len(tbl_rows)
+    tbl_rows.append(
+        [
+            _p("Grand Total (EGP)", font=bold_font, size=8.5, color=dark_text, align=TA_CENTER, col_w=sum(col_w[:5])),
+            "", "", "", "",
+            _p(f"{grand_total:,.2f}", font=bold_font, size=8.5, color=sub_bg, align=TA_RIGHT, col_w=col_w[5]),
+            _p(f"{len(records or [])} Work Order(s)", font=bold_font, size=8.0, color=dark_text, align=TA_CENTER, col_w=col_w[6]),
+        ]
+    )
+    style_cmds.extend(
+        [
+            ("SPAN", (0, gt_row_i), (4, gt_row_i)),
+            ("BACKGROUND", (0, gt_row_i), (-1, gt_row_i), total_bg),
+            ("LINEABOVE", (0, gt_row_i), (-1, gt_row_i), 1.0, navy_bg),
+        ]
+    )
+
+    main_tbl = Table(tbl_rows, colWidths=col_w, repeatRows=1)
+    main_tbl.setStyle(TableStyle(style_cmds))
+    story.append(main_tbl)
+
+    def _draw_sf_footer(canvas_obj: Any, doc_obj: Any) -> None:
+        canvas_obj.saveState()
+        canvas_obj.setFont(reg_font, 7.5)
+        canvas_obj.setFillColor(colors.HexColor("#64748B"))
+        canvas_obj.drawString(margin_x, 7 * mm, f"Filtered Work Orders — {period_clean}")
+        canvas_obj.drawRightString(page_w - margin_x, 7 * mm, f"Page {doc_obj.page}")
+        canvas_obj.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=margin_x,
+        rightMargin=margin_x,
+        topMargin=margin_top,
+        bottomMargin=margin_bottom,
+        title=f"Filtered Work Orders - {period_clean}",
+        author="Petromaint Agreement and Work Orders {CSA}",
+    )
+    doc.build(story, onFirstPage=_draw_sf_footer, onLaterPages=_draw_sf_footer)
+    buf.seek(0)
+    return buf.getvalue()

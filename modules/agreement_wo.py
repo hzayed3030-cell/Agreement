@@ -47,6 +47,8 @@ from utils.excel_sync import (
     ensure_data_dir,
     export_detailed_cost_to_excel,
     export_detailed_cost_to_pdf,
+    export_filtered_wos_to_excel,
+    export_filtered_wos_to_pdf,
     export_wo_to_excel,
     export_wo_to_pdf,
     format_wo_number_canonical,
@@ -1494,6 +1496,7 @@ def _collapse_locked_sections_for_mode(mode: str) -> None:
     if mode == "create":
         if _EXPANDER_SUPPORTS_ON_CHANGE:
             st.session_state[_exp_key("agr_hist_exp")] = False
+            st.session_state[_exp_key("agr_wo_sf_exp")] = False
             st.session_state[_exp_key("agr_detailed_cost_exp")] = False
             st.session_state[_exp_key("agr_backup_restore_exp")] = False
             st.session_state[_exp_key("agr_changes_exp")] = False
@@ -1501,6 +1504,7 @@ def _collapse_locked_sections_for_mode(mode: str) -> None:
     elif mode == "edit":
         if _EXPANDER_SUPPORTS_ON_CHANGE:
             st.session_state[_exp_key("agr_hist_exp")] = True
+            st.session_state[_exp_key("agr_wo_sf_exp")] = False
             st.session_state[_exp_key("agr_detailed_cost_exp")] = False
             st.session_state[_exp_key("agr_backup_restore_exp")] = False
             st.session_state[_exp_key("agr_changes_exp")] = False
@@ -12385,7 +12389,9 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"][data-testid="stExpander"],
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"],
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"],
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"],
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"],
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"],
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"],
         [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"],
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] {
@@ -12749,7 +12755,8 @@ def render_agreement_wo_section() -> None:
             color: #FBBF24 !important;
             font-weight: 800 !important;
         }
-        [class*="st-key-agr_detailed_cost_exp"] {
+        [class*="st-key-agr_detailed_cost_exp"],
+        [class*="st-key-agr_wo_sf_exp"] {
             margin-top: 4px !important;
             margin-bottom: 4px !important;
         }
@@ -12759,7 +12766,9 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"][data-testid="stExpander"] details:not([open]),
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] details:not([open]),
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] details:not([open]),
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] details:not([open]),
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] details:not([open]),
         [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] details:not([open]),
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details:not([open]) {
@@ -12769,7 +12778,9 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary,
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] summary,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] summary,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary,
         [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary {
@@ -12787,7 +12798,9 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"][data-testid="stExpander"] details[open] > summary,
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] details[open] > summary,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] details[open] > summary,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] details[open] > summary,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] details[open] > summary,
         [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] details[open] > summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details[open] > summary {
@@ -12797,7 +12810,9 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary:hover,
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary:hover,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] summary:hover,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] summary:hover,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary:hover,
         [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary:hover,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary:hover {
@@ -12812,11 +12827,17 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary span,
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary div,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary p,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] summary p,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary span,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] summary span,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary div,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] summary div,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary p,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] summary p,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary span,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] summary span,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary div,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] summary div,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary p,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary span,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary div,
@@ -12836,7 +12857,9 @@ def render_agreement_wo_section() -> None:
         [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary svg,
         [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary svg,
         [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_wo_sf_exp"][data-testid="stExpander"] summary svg,
         [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_wo_sf_exp"] [data-testid="stExpander"] summary svg,
         [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary svg,
         [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary svg,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary svg {
@@ -12847,6 +12870,7 @@ def render_agreement_wo_section() -> None:
         .st-key-locked_bar_agr_changes_exp,
         .st-key-locked_bar_agr_hist_exp,
         .st-key-locked_bar_agr_detailed_cost_exp,
+        .st-key-locked_bar_agr_wo_sf_exp,
         .st-key-locked_bar_agr_backup_restore_exp {
             margin-top: 4px !important;
             margin-bottom: 4px !important;
@@ -12854,6 +12878,7 @@ def render_agreement_wo_section() -> None:
         .st-key-locked_bar_agr_changes_exp button,
         .st-key-locked_bar_agr_hist_exp button,
         .st-key-locked_bar_agr_detailed_cost_exp button,
+        .st-key-locked_bar_agr_wo_sf_exp button,
         .st-key-locked_bar_agr_backup_restore_exp button {
             background: #e2e8f0 !important;
             background-color: #e2e8f0 !important;
@@ -12874,15 +12899,20 @@ def render_agreement_wo_section() -> None:
         .st-key-locked_bar_agr_changes_exp button:hover,
         .st-key-locked_bar_agr_hist_exp button:hover,
         .st-key-locked_bar_agr_detailed_cost_exp button:hover,
+        .st-key-locked_bar_agr_wo_sf_exp button:hover,
         .st-key-locked_bar_agr_backup_restore_exp button:hover {
             background: #cbd5e1 !important;
             border-color: #f59e0b !important;
             color: #1e293b !important;
             opacity: 0.95 !important;
         }
-        /* Unified Global Dropdown Styling — Palette #1: Warm Amber Gold (All st.selectbox across Agreement) */
+        /* Unified Global Dropdown Styling — Palette #1: Warm Amber Gold (All st.selectbox & st.multiselect across Agreement) */
         [data-testid="stSelectbox"] [data-testid="stWidgetLabel"] p,
-        [data-testid="stSelectbox"] > label {
+        [data-testid="stSelectbox"] > label,
+        [data-testid="stMultiSelect"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stMultiSelect"] > label,
+        .st-key-agr_wo_sf_months [data-testid="stWidgetLabel"] p,
+        .st-key-agr_wo_sf_months > label {
             color: #FBBF24 !important;
             font-weight: 800 !important;
         }
@@ -12893,7 +12923,9 @@ def render_agreement_wo_section() -> None:
             font-weight: 800 !important;
         }
         [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
-        [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+        [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]),
+        [data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
             background: #FEF3C7 !important;
             background-color: #FEF3C7 !important;
             border: 2px solid #D97706 !important;
@@ -12903,9 +12935,18 @@ def render_agreement_wo_section() -> None:
             font-weight: 700 !important;
             transition: border-color 0.16s ease, box-shadow 0.16s ease !important;
         }
+        [data-testid="stMultiSelect"] [data-testid="stMultiSelectTagsContainer"],
+        [data-testid="stMultiSelect"] div[data-baseweb="select"] > div > div {
+            background: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+        }
         [data-testid="stSelectbox"] div:has(> input[role="combobox"])[data-focus-within],
         [data-testid="stSelectbox"] div:has(> input[role="combobox"]):focus-within,
-        [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within {
+        [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within,
+        [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]):focus-within,
+        [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"])[data-focus-within],
+        [data-testid="stMultiSelect"] div[data-baseweb="select"] > div:focus-within {
             border-color: #B45309 !important;
             box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.36) !important;
         }
@@ -12913,20 +12954,52 @@ def render_agreement_wo_section() -> None:
         [data-testid="stSelectbox"] input[role="combobox"],
         [data-testid="stSelectbox"] div[data-baseweb="select"] span,
         [data-testid="stSelectbox"] div[data-baseweb="select"] input,
-        [data-testid="stSelectbox"] div[data-baseweb="select"] div {
+        [data-testid="stSelectbox"] div[data-baseweb="select"] div,
+        [data-testid="stMultiSelect"] input,
+        [data-testid="stMultiSelect"] input[role="combobox"],
+        [data-testid="stMultiSelect"] div[data-baseweb="select"] input {
             color: #1E293B !important;
             -webkit-text-fill-color: #1E293B !important;
             caret-color: #B45309 !important;
             font-weight: 700 !important;
             background: transparent !important;
         }
+        [data-testid="stMultiSelect"] input::placeholder {
+            color: #78350F !important;
+            -webkit-text-fill-color: #78350F !important;
+            opacity: 0.85 !important;
+            font-weight: 700 !important;
+        }
         [data-testid="stSelectbox"] svg,
-        [data-testid="stSelectbox"] div[data-baseweb="select"] svg {
+        [data-testid="stSelectbox"] div[data-baseweb="select"] svg,
+        [data-testid="stMultiSelect"] svg,
+        [data-testid="stMultiSelect"] div[data-baseweb="select"] svg {
             color: #B45309 !important;
             fill: #B45309 !important;
         }
+        [data-testid="stMultiSelect"] [data-tag],
+        [data-testid="stMultiSelect"] [data-baseweb="tag"] {
+            background: #D97706 !important;
+            background-color: #D97706 !important;
+            color: #FFFFFF !important;
+            border: 1px solid #92400E !important;
+            border-radius: 6px !important;
+            font-weight: 700 !important;
+        }
+        [data-testid="stMultiSelect"] [data-tag] *,
+        [data-testid="stMultiSelect"] [data-baseweb="tag"] span {
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+            font-weight: 700 !important;
+        }
+        [data-testid="stMultiSelect"] [data-tag] svg,
+        [data-testid="stMultiSelect"] [data-baseweb="tag"] svg {
+            color: #FFFFFF !important;
+            fill: #FFFFFF !important;
+        }
         /* Unified Global Opened Dropdown Menu Options (Streamlit 1.57+ React Aria & BaseWeb) */
         [data-testid="stSelectboxVirtualDropdown"],
+        [data-testid="stMultiSelectDropdown"],
         div[data-baseweb="popover"] ul[role="listbox"],
         div[data-baseweb="popover"] [data-baseweb="menu"] {
             background: #FEF3C7 !important;
@@ -12937,6 +13010,8 @@ def render_agreement_wo_section() -> None:
         }
         [data-testid="stSelectboxVirtualDropdown"] [role="option"],
         [data-testid="stSelectboxVirtualDropdown"] [role="option"] *,
+        [data-testid="stMultiSelectDropdown"] [role="option"],
+        [data-testid="stMultiSelectDropdown"] [role="option"] *,
         div[data-baseweb="popover"] li[role="option"],
         div[data-baseweb="popover"] li[role="option"] * {
             background: #FEF3C7 !important;
@@ -12951,6 +13026,12 @@ def render_agreement_wo_section() -> None:
         [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused="true"] *,
         [data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"],
         [data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] *,
+        [data-testid="stMultiSelectDropdown"] [role="option"]:hover,
+        [data-testid="stMultiSelectDropdown"] [role="option"]:hover *,
+        [data-testid="stMultiSelectDropdown"] [role="option"][data-focused="true"],
+        [data-testid="stMultiSelectDropdown"] [role="option"][data-focused="true"] *,
+        [data-testid="stMultiSelectDropdown"] [role="option"][aria-selected="true"],
+        [data-testid="stMultiSelectDropdown"] [role="option"][aria-selected="true"] *,
         div[data-baseweb="popover"] li[role="option"]:hover,
         div[data-baseweb="popover"] li[role="option"]:hover *,
         div[data-baseweb="popover"] li[role="option"][aria-selected="true"],
@@ -13180,7 +13261,9 @@ def render_agreement_wo_section() -> None:
         div[class*="st-key-agr_wo_mgr_dl_"] button,
         .st-key-agr_wo_mgr_export_selected_xlsx_btn button,
         .st-key-agr_dc_dl_excel_btn button,
-        .st-key-agr_dc_dl_pdf_btn button {
+        .st-key-agr_dc_dl_pdf_btn button,
+        .st-key-agr_wo_sf_dl_excel_btn button,
+        .st-key-agr_wo_sf_dl_pdf_btn button {
             background: #DC2626 !important;
             background-color: #DC2626 !important;
             color: #FFFFFF !important;
@@ -13193,7 +13276,9 @@ def render_agreement_wo_section() -> None:
         div[class*="st-key-agr_wo_mgr_dl_"] button:hover:not(:disabled),
         .st-key-agr_wo_mgr_export_selected_xlsx_btn button:hover:not(:disabled),
         .st-key-agr_dc_dl_excel_btn button:hover:not(:disabled),
-        .st-key-agr_dc_dl_pdf_btn button:hover:not(:disabled) {
+        .st-key-agr_dc_dl_pdf_btn button:hover:not(:disabled),
+        .st-key-agr_wo_sf_dl_excel_btn button:hover:not(:disabled),
+        .st-key-agr_wo_sf_dl_pdf_btn button:hover:not(:disabled) {
             background: #B91C1C !important;
             background-color: #B91C1C !important;
             border-color: #450A0A !important;
@@ -13207,9 +13292,89 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_dc_dl_excel_btn button p,
         .st-key-agr_dc_dl_excel_btn button span,
         .st-key-agr_dc_dl_pdf_btn button p,
-        .st-key-agr_dc_dl_pdf_btn button span {
+        .st-key-agr_dc_dl_pdf_btn button span,
+        .st-key-agr_wo_sf_dl_excel_btn button p,
+        .st-key-agr_wo_sf_dl_excel_btn button span,
+        .st-key-agr_wo_sf_dl_pdf_btn button p,
+        .st-key-agr_wo_sf_dl_pdf_btn button span {
             color: #FFFFFF !important;
             font-weight: 700 !important;
+        }
+        .st-key-agr_wo_sf_toggle_btn button {
+            background: linear-gradient(135deg, #1E3A8A 0%, #0369A1 100%) !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #38BDF8 !important;
+            border-radius: 10px !important;
+            font-weight: 800 !important;
+            font-size: 0.90rem !important;
+            box-shadow: 0 3px 10px rgba(3, 105, 161, 0.30) !important;
+        }
+        .st-key-agr_wo_sf_toggle_btn button p,
+        .st-key-agr_wo_sf_toggle_btn button span {
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+        }
+        div[class*="st-key-agr_wo_sf_load_"] button {
+            background: #1D4ED8 !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #60A5FA !important;
+            border-radius: 8px !important;
+            font-weight: 700 !important;
+            font-size: 0.78rem !important;
+            padding: 0.22rem 0.55rem !important;
+            min-height: 30px !important;
+        }
+        div[class*="st-key-agr_wo_sf_load_"] button:hover:not(:disabled) {
+            background: #1E40AF !important;
+            border-color: #93C5FD !important;
+        }
+        div[class*="st-key-agr_wo_sf_load_"] button p,
+        div[class*="st-key-agr_wo_sf_load_"] button span {
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+            font-size: 0.78rem !important;
+        }
+        /* Work Orders Filter & Sort Toolbar — Balanced Horizontal Proportions & Unified Row Height */
+        .st-key-agr_wo_sf_toolbar [data-testid="stHorizontalBlock"] {
+            align-items: flex-end !important;
+        }
+        .st-key-agr_wo_sf_toolbar [data-testid="stColumn"] {
+            min-width: 0 !important;
+        }
+        .st-key-agr_wo_sf_toolbar [data-testid="stSelectbox"],
+        .st-key-agr_wo_sf_toolbar [data-testid="stMultiSelect"],
+        .st-key-agr_wo_sf_toolbar [data-testid="stButton"] {
+            width: 100% !important;
+            min-width: 0 !important;
+        }
+        .st-key-agr_wo_sf_toolbar [data-testid="stWidgetLabel"] p {
+            white-space: normal !important;
+            line-height: 1.25 !important;
+            overflow-wrap: break-word !important;
+        }
+        .st-key-agr_wo_sf_toolbar [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
+        .st-key-agr_wo_sf_toolbar [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        .st-key-agr_wo_sf_toolbar [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]),
+        .st-key-agr_wo_sf_toolbar [data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
+            width: 100% !important;
+            min-width: 0 !important;
+            min-height: 42px !important;
+            box-sizing: border-box !important;
+        }
+        .st-key-agr_wo_sf_toolbar [data-testid="stSelectbox"] input,
+        .st-key-agr_wo_sf_toolbar [data-testid="stSelectbox"] div[data-baseweb="select"] span,
+        .st-key-agr_wo_sf_toolbar [data-testid="stMultiSelect"] input {
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+        }
+        .st-key-agr_wo_sf_toolbar .st-key-agr_wo_sf_reset_btn button {
+            min-height: 42px !important;
+            height: 42px !important;
+            width: 100% !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
         }
         .st-key-agr_dc_open_new_proj_btn button {
             background: #1D4ED8 !important;
@@ -15777,6 +15942,315 @@ def render_agreement_wo_section() -> None:
                                 st.session_state["agr_wo_mgr_preview_rec"] = None
                                 st.rerun()
 
+    # ── 6b. Standalone Collapsible Section: Work Orders Filter & Sort (Independent View & Export) ──
+    _sf_ek = _exp_key("agr_wo_sf_exp")
+
+    def _has_active_mgr_wo_edit_state() -> bool:
+        """Rule 3 Check: True when any Work Order is currently loaded/opened or under edit in Work Orders Manager."""
+        _, _ed_flag = _sync_wo_workflow_mode_flags()
+        if _ed_flag:
+            return True
+        if str(st.session_state.get("wo_lifecycle_mode") or "") == "manage_edit":
+            return True
+        if str(st.session_state.get("manager_edit_wo_id") or "").strip():
+            return True
+        if str(st.session_state.get("opened_wo_key") or "").strip():
+            return True
+        _mgr_sel_val = str(st.session_state.get("agr_wo_mgr_select") or _WO_NONE_OPTION)
+        if _mgr_sel_val and _mgr_sel_val != _WO_NONE_OPTION:
+            return True
+        return False
+
+    def _trigger_wo_sf_edit_lock_rule03() -> None:
+        """Queue Rule 3 validation modal blocking Sort & Filter while a Work Order is open in Work Orders Manager."""
+        st.session_state["_agr_live_wo_rule03_modal"] = {
+            "title": "⚠️ تنبيه — تعارض مع أمر شغل مفتوح (Rule 3)",
+            "messages": [
+                "يتعذّر فتح قسم Work Orders Filter & Sort أو تنفيذ عمليات الفرز والتصفية أثناء وجود أمر شغل (Work Order) مفتوح أو قيد التعديل في قسم Work Orders Manager.",
+                "يرجى إغلاق أو إنهاء تعديل أمر الشغل المفتوح في قسم Work Orders Manager أولاً، ثم إعادة المحاولة.",
+            ],
+            "focus_key": "",
+        }
+
+    def _on_wo_sf_expander_change(exp_key: str) -> None:
+        """Expander on_change guard enforcing Create/Edit lock + Rule 3 mutual exclusion with Work Orders Manager."""
+        _on_locked_expander_change(exp_key, allow_in_edit=False)
+        if bool(st.session_state.get(exp_key, False)) and _has_active_mgr_wo_edit_state():
+            st.session_state[exp_key] = False
+            _trigger_wo_sf_edit_lock_rule03()
+
+    _sf_mgr_edit_conflict = _has_active_mgr_wo_edit_state()
+    _enforce_locked_expander_state(_sf_ek, allow_in_edit=False)
+    if _sf_mgr_edit_conflict and _EXPANDER_SUPPORTS_ON_CHANGE and bool(st.session_state.get(_sf_ek, False)):
+        st.session_state[_sf_ek] = False
+
+    if _wo_any_focus_lock:
+        _render_locked_section_bar(
+            f"🔍 Work Orders Filter & Sort ({len(history)})",
+            "locked_bar_agr_wo_sf_exp",
+        )
+    else:
+        sf_exp_kwargs: Dict[str, Any] = {"expanded": False}
+        if _EXPANDER_SUPPORTS_ON_CHANGE:
+            sf_exp_kwargs["key"] = _sf_ek
+            sf_exp_kwargs["on_change"] = _on_wo_sf_expander_change
+            sf_exp_kwargs["args"] = (_sf_ek,)
+        with st.expander(
+            f"🔍 Work Orders Filter & Sort ({len(history)})",
+            **sf_exp_kwargs,
+        ):
+            if _sf_mgr_edit_conflict:
+                pass
+            elif _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get(_sf_ek, False):
+                st.caption("💡 Click to filter and sort saved Work Orders by Year and Month, and export filtered results to Excel or PDF.")
+            else:
+                with st.container(key="agr_wo_sf_panel"):
+                    if not history:
+                        st.info("ℹ️ No saved Work Orders yet. Generate or import a Work Order to filter and export.")
+                    else:
+                        sf_rev_history = list(reversed(history))
+                        _SF_MONTH_LABELS: Dict[int, str] = {
+                            1: "01 - Jan", 2: "02 - Feb", 3: "03 - Mar", 4: "04 - Apr",
+                            5: "05 - May", 6: "06 - Jun", 7: "07 - Jul", 8: "08 - Aug",
+                            9: "09 - Sep", 10: "10 - Oct", 11: "11 - Nov", 12: "12 - Dec",
+                        }
+                        _SF_MONTH_NUM_BY_LBL: Dict[str, int] = {v: k for k, v in _SF_MONTH_LABELS.items()}
+                        _SF_SORT_FIELDS: List[str] = [
+                            "Issue Date",
+                            "Work Order Number",
+                            "Project Name",
+                            "Total Value (EGP)",
+                        ]
+                        _SF_SORT_DIRS: List[str] = ["Descending", "Ascending"]
+
+                        def _sf_parse_wo_ym(rec: Dict[str, Any]) -> Tuple[Optional[int], Optional[int], str]:
+                            dt_s = str(rec.get("issue_date") or "").strip()[:10]
+                            if len(dt_s) >= 7 and dt_s[0:4].isdigit() and dt_s[5:7].isdigit():
+                                y_i, m_i = int(dt_s[0:4]), int(dt_s[5:7])
+                                if 1 <= m_i <= 12:
+                                    return y_i, m_i, dt_s
+                            segs = parse_wo_number_segments(str(rec.get("wo_number") or ""))
+                            if segs is not None:
+                                return int(segs[2]), int(segs[1]), dt_s
+                            cr_s = str(rec.get("created_at") or "").strip()[:10]
+                            if len(cr_s) >= 7 and cr_s[0:4].isdigit() and cr_s[5:7].isdigit():
+                                y_i, m_i = int(cr_s[0:4]), int(cr_s[5:7])
+                                if 1 <= m_i <= 12:
+                                    return y_i, m_i, cr_s
+                            return None, None, dt_s
+
+                        _sf_avail_years_set = set()
+                        for _r_y in sf_rev_history:
+                            _yy, _, _ = _sf_parse_wo_ym(_r_y)
+                            if _yy is not None:
+                                _sf_avail_years_set.add(_yy)
+                        _sf_year_options: List[str] = ["All Years"] + [str(y) for y in sorted(_sf_avail_years_set, reverse=True)]
+
+                        if "agr_wo_sf_year" not in st.session_state or st.session_state["agr_wo_sf_year"] not in _sf_year_options:
+                            st.session_state["agr_wo_sf_year"] = "All Years"
+                        if "agr_wo_sf_months" not in st.session_state or not isinstance(st.session_state["agr_wo_sf_months"], list):
+                            st.session_state["agr_wo_sf_months"] = []
+                        if "agr_wo_sf_sort_by" not in st.session_state or st.session_state["agr_wo_sf_sort_by"] not in _SF_SORT_FIELDS:
+                            st.session_state["agr_wo_sf_sort_by"] = "Issue Date"
+                        if "agr_wo_sf_sort_dir" not in st.session_state or st.session_state["agr_wo_sf_sort_dir"] not in _SF_SORT_DIRS:
+                            st.session_state["agr_wo_sf_sort_dir"] = "Descending"
+
+                        def _sf_on_reset_click() -> None:
+                            st.session_state["agr_wo_sf_year"] = "All Years"
+                            st.session_state["agr_wo_sf_months"] = []
+                            st.session_state.pop("agr_wo_sf_quick_range", None)
+                            st.session_state["agr_wo_sf_sort_by"] = "Issue Date"
+                            st.session_state["agr_wo_sf_sort_dir"] = "Descending"
+
+                        # Balanced Single-Row Filter & Sort Toolbar (Equal Width for Year | Months | Sort By | Order | Reset)
+                        with st.container(key="agr_wo_sf_toolbar"):
+                            _sf_c1, _sf_c2, _sf_c3, _sf_c4, _sf_c5 = st.columns(
+                                [1.0, 1.0, 1.0, 1.0, 1.0],
+                                gap="small",
+                                vertical_alignment="bottom",
+                            )
+                            with _sf_c1:
+                                st.selectbox("📅 Year:", options=_sf_year_options, key="agr_wo_sf_year")
+                            with _sf_c2:
+                                st.multiselect(
+                                    "🗓️ Months:",
+                                    options=list(_SF_MONTH_LABELS.values()),
+                                    key="agr_wo_sf_months",
+                                    placeholder="All Months",
+                                )
+                            with _sf_c3:
+                                st.selectbox("↕️ Sort By:", options=_SF_SORT_FIELDS, key="agr_wo_sf_sort_by")
+                            with _sf_c4:
+                                st.selectbox("🔽 Order:", options=_SF_SORT_DIRS, key="agr_wo_sf_sort_dir")
+                            with _sf_c5:
+                                st.button(
+                                    "🔄 Reset (Display All)",
+                                    key="agr_wo_sf_reset_btn",
+                                    on_click=_sf_on_reset_click,
+                                    **_BTN_STRETCH_KWARGS,
+                                )
+
+                        # Compute filtered & sorted records
+                        _sf_sel_year_str = str(st.session_state.get("agr_wo_sf_year") or "All Years")
+                        _sf_sel_year_int: Optional[int] = int(_sf_sel_year_str) if _sf_sel_year_str.isdigit() else None
+                        _sf_sel_month_lbls: List[str] = list(st.session_state.get("agr_wo_sf_months") or [])
+                        _sf_sel_month_nums = {_SF_MONTH_NUM_BY_LBL[m] for m in _sf_sel_month_lbls if m in _SF_MONTH_NUM_BY_LBL}
+                        _sf_sort_by = str(st.session_state.get("agr_wo_sf_sort_by") or "Issue Date")
+                        _sf_sort_dir = str(st.session_state.get("agr_wo_sf_sort_dir") or "Descending")
+                        _sf_sort_desc = (_sf_sort_dir == "Descending")
+
+                        sf_filtered_records: List[Dict[str, Any]] = []
+                        for _r_sf in sf_rev_history:
+                            _ry, _rm, _ = _sf_parse_wo_ym(_r_sf)
+                            if _sf_sel_year_int is not None and _ry != _sf_sel_year_int:
+                                continue
+                            if _sf_sel_month_nums and (_rm not in _sf_sel_month_nums):
+                                continue
+                            sf_filtered_records.append(_r_sf)
+
+                        def _sf_sort_key(rec: Dict[str, Any]) -> Any:
+                            _ry, _rm, _dts = _sf_parse_wo_ym(rec)
+                            _segs = parse_wo_number_segments(str(rec.get("wo_number") or ""))
+                            _wo_tuple = (
+                                (int(_segs[2]), int(_segs[1]), int(_segs[3]), int(_segs[0]))
+                                if _segs is not None
+                                else (0, 0, 0, 0)
+                            )
+                            if _sf_sort_by == "Work Order Number":
+                                return (_wo_tuple, str(rec.get("wo_number") or "").lower())
+                            if _sf_sort_by == "Project Name":
+                                return (str(rec.get("project_site") or "").strip().lower(), _dts, _wo_tuple)
+                            if _sf_sort_by == "Total Value (EGP)":
+                                return (round(clean_float(rec.get("grand_total", 0.0)), 2), _dts, _wo_tuple)
+                            return (_dts, _wo_tuple, str(rec.get("created_at") or ""))
+
+                        sf_filtered_records = sorted(sf_filtered_records, key=_sf_sort_key, reverse=_sf_sort_desc)
+                        _sf_filter_is_active = (_sf_sel_year_int is not None) or bool(_sf_sel_month_nums)
+
+                        if not _sf_filter_is_active:
+                            sf_period_label = "All Years • All Months"
+                        else:
+                            _p_yr = _sf_sel_year_str
+                            if _sf_sel_month_nums:
+                                _p_mo = ", ".join(_SF_MONTH_LABELS[m].split(" - ")[1] for m in sorted(_sf_sel_month_nums))
+                            else:
+                                _p_mo = "All Months"
+                            sf_period_label = f"{_p_yr} • {_p_mo}"
+                        sf_sort_label = f"{_sf_sort_by} ({_sf_sort_dir})"
+
+                        # Period Summary Bar
+                        _sf_total_val = round(sum(clean_float(_r.get("grand_total", 0.0)) for _r in sf_filtered_records), 2)
+                        st.markdown(
+                            f"""<div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center;
+                                gap:10px; padding:8px 14px; margin:8px 0 10px 0; border-radius:9px;
+                                background:rgba(15,23,42,0.88); border:1px solid rgba(56,189,248,0.40);
+                                font-size:0.86rem; font-weight:700; color:#F8FAFC;">
+                                <span>📆 Period: <strong style="color:#7DD3FC;">{html.escape(sf_period_label)}</strong></span>
+                                <span>📋 Work Orders: <strong style="color:#FDE047;">{len(sf_filtered_records)}</strong> / {len(sf_rev_history)}</span>
+                                <span>💰 Total Value: <strong style="color:#34D399;">{_sf_total_val:,.2f} EGP</strong></span>
+                            </div>""",
+                            unsafe_allow_html=True,
+                        )
+
+                        # Hierarchical Read-Only Grouping: Year -> Month
+                        if not sf_filtered_records:
+                            st.info("ℹ️ No Work Orders match the selected Year / Month filter.")
+                        else:
+                            _sf_tree: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+                            for _rec_g in sf_filtered_records:
+                                _gy, _gm, _ = _sf_parse_wo_ym(_rec_g)
+                                _yk = str(_gy) if _gy is not None else "Unknown Year"
+                                _mk = _SF_MONTH_LABELS.get(_gm, "Unknown Month") if _gm is not None else "Unknown Month"
+                                _sf_tree.setdefault(_yk, {}).setdefault(_mk, []).append(_rec_g)
+
+                            for _yr_k, _months_dict in _sf_tree.items():
+                                _yr_recs = [r for _ml in _months_dict.values() for r in _ml]
+                                _yr_sum = round(sum(clean_float(r.get("grand_total", 0.0)) for r in _yr_recs), 2)
+                                st.markdown(
+                                    f"""<div style="padding:5px 12px; margin:8px 0 4px 0; border-radius:7px;
+                                        background:linear-gradient(90deg, rgba(30,64,175,0.65), rgba(15,23,42,0.85));
+                                        border-left:4px solid #38BDF8; color:#F8FAFC; font-weight:800; font-size:0.88rem;
+                                        display:flex; justify-content:space-between;">
+                                        <span>📅 Year: {html.escape(_yr_k)} ({len(_yr_recs)} W.O)</span>
+                                        <span style="color:#FDE047;">{_yr_sum:,.2f} EGP</span>
+                                    </div>""",
+                                    unsafe_allow_html=True,
+                                )
+                                for _mo_k, _mo_recs in _months_dict.items():
+                                    _mo_sum = round(sum(clean_float(r.get("grand_total", 0.0)) for r in _mo_recs), 2)
+                                    st.markdown(
+                                        f"""<div style="padding:3px 12px; margin:4px 0 4px 12px; border-radius:6px;
+                                            background:rgba(30,41,59,0.75); border-left:3px solid #34D399;
+                                            color:#E2E8F0; font-weight:700; font-size:0.82rem;
+                                            display:flex; justify-content:space-between;">
+                                            <span>🗓️ {html.escape(_mo_k)} ({len(_mo_recs)} W.O)</span>
+                                            <span style="color:#6EE7B7;">{_mo_sum:,.2f} EGP</span>
+                                        </div>""",
+                                        unsafe_allow_html=True,
+                                    )
+                                    for _m_i, _rec_m in enumerate(_mo_recs):
+                                        _m_no = str(_rec_m.get("wo_number") or "—")
+                                        _m_dt = str(_rec_m.get("issue_date") or "—")
+                                        _m_pj = str(_rec_m.get("project_site") or "—")
+                                        _m_lc = str(_rec_m.get("location") or "—")
+                                        _m_ds = re.sub(r"\s+", " ", str(_rec_m.get("work_description") or "—").strip()) or "—"
+                                        _m_gt = round(clean_float(_rec_m.get("grand_total", 0.0)), 2)
+
+                                        _rc1, _rc2, _rc3, _rc4, _rc5, _rc6 = st.columns(
+                                            [1.05, 0.80, 1.35, 1.05, 1.65, 1.00],
+                                            gap="small",
+                                            vertical_alignment="center",
+                                        )
+                                        with _rc1:
+                                            st.markdown(f"<div style='font-size:0.82rem; font-weight:800; color:#93C5FD; padding-left:14px;'>{html.escape(_m_no)}</div>", unsafe_allow_html=True)
+                                        with _rc2:
+                                            st.markdown(f"<div style='font-size:0.80rem; color:#CBD5E1;'>{html.escape(_m_dt)}</div>", unsafe_allow_html=True)
+                                        with _rc3:
+                                            st.markdown(f"<div dir='auto' style='font-size:0.81rem; color:#F8FAFC; font-weight:600;'>{html.escape(_m_pj)}</div>", unsafe_allow_html=True)
+                                        with _rc4:
+                                            st.markdown(f"<div dir='auto' style='font-size:0.79rem; color:#CBD5E1;'>{html.escape(_m_lc)}</div>", unsafe_allow_html=True)
+                                        with _rc5:
+                                            st.markdown(f"<div dir='auto' style='font-size:0.78rem; color:#94A3B8;'>{html.escape(_m_ds)}</div>", unsafe_allow_html=True)
+                                        with _rc6:
+                                            st.markdown(f"<div style='font-size:0.82rem; font-weight:800; color:#34D399; text-align:right;'>{_m_gt:,.2f} EGP</div>", unsafe_allow_html=True)
+
+                            # Filtered Excel & PDF Exports
+                            st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
+                            _sf_safe_p = re.sub(r"[^A-Za-z0-9_-]+", "_", sf_period_label).strip("_") or "All_Periods"
+                            _sf_xlsx_fn = f"Filtered_Work_Orders_{_sf_safe_p}.xlsx"
+                            _sf_pdf_fn = f"Filtered_Work_Orders_{_sf_safe_p}.pdf"
+                            _sf_xlsx_bytes = export_filtered_wos_to_excel(
+                                sf_filtered_records,
+                                period_label=sf_period_label,
+                                sort_label=sf_sort_label,
+                            )
+                            _sf_pdf_bytes = export_filtered_wos_to_pdf(
+                                sf_filtered_records,
+                                period_label=sf_period_label,
+                                sort_label=sf_sort_label,
+                            )
+                            _sf_ex1, _sf_ex2, _sf_ex_sp = st.columns([1.20, 1.20, 2.60], gap="small", vertical_alignment="center")
+                            with _sf_ex1:
+                                if st.download_button(
+                                    label="📥 Download Filtered Excel",
+                                    data=_sf_xlsx_bytes,
+                                    file_name=_sf_xlsx_fn,
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key="agr_wo_sf_dl_excel_btn",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    show_success_banner(f"تم تصدير ملف الإكسل المفلتر ({_sf_xlsx_fn}) بنجاح", scope="screen")
+                            with _sf_ex2:
+                                if st.download_button(
+                                    label="📄 Download Filtered PDF",
+                                    data=_sf_pdf_bytes,
+                                    file_name=_sf_pdf_fn,
+                                    mime="application/pdf",
+                                    key="agr_wo_sf_dl_pdf_btn",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    show_success_banner(f"تم تصدير ملف الـ PDF المفلتر ({_sf_pdf_fn}) بنجاح", scope="screen")
+
     # ── 7. Standalone Collapsible Section: Detailed Estimated Cost for Projects ──
     _dc_saved_projects_count = len(get_projects_list())
     _dc_ek = _exp_key("agr_detailed_cost_exp")
@@ -15804,6 +16278,7 @@ def render_agreement_wo_section() -> None:
             # 2. Rotate expander_epoch so Streamlit cleanly remounts ALL expanders in Collapsed state
             st.session_state["agr_expander_epoch"] = int(st.session_state.get("agr_expander_epoch", 0)) + 1
             st.session_state[_exp_key("agr_detailed_cost_exp")] = False
+            st.session_state[_exp_key("agr_wo_sf_exp")] = False
             st.session_state[_exp_key("agr_hist_exp")] = False
             st.session_state[_exp_key("agr_backup_restore_exp")] = False
             st.session_state[_exp_key("agr_changes_exp")] = False
@@ -15820,6 +16295,7 @@ def render_agreement_wo_section() -> None:
             st.session_state["_agr_global_prev_exp_states"] = {
                 "agr_changes_exp": False,
                 "agr_hist_exp": False,
+                "agr_wo_sf_exp": False,
                 "agr_detailed_cost_exp": False,
                 "agr_backup_restore_exp": False,
             }
@@ -16295,6 +16771,7 @@ def render_agreement_wo_section() -> None:
 
                     function findDcExpander() {{
                       var el = pDoc.querySelector('[class*="st-key-agr_detailed_cost_exp"]');
+                      var el = pDoc.querySelector('[class*="st-key-agr_wo_sf_exp"]');
                       if (el) return el;
                       var allExp = pDoc.querySelectorAll('[data-testid="stExpander"]');
                       for (var i = 0; i < allExp.length; i++) {{
@@ -16699,6 +17176,7 @@ def render_agreement_wo_section() -> None:
     _any_exp_open_for_scroll = bool(
         st.session_state.get("wo_manager_expanded", False)
         or st.session_state.get(_exp_key("agr_hist_exp"), False)
+        or st.session_state.get(_exp_key("agr_wo_sf_exp"), False)
         or st.session_state.get(_exp_key("agr_detailed_cost_exp"), False)
         or st.session_state.get(_exp_key("agr_backup_restore_exp"), False)
         or st.session_state.get(_exp_key("agr_changes_exp"), False)
@@ -16792,6 +17270,7 @@ def render_agreement_wo_section() -> None:
     _GLOBAL_EXPANDER_KEYS = (
         "agr_changes_exp",
         "agr_hist_exp",
+        "agr_wo_sf_exp",
         "agr_detailed_cost_exp",
         "agr_backup_restore_exp",
     )
