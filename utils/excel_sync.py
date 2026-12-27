@@ -1092,6 +1092,27 @@ def _sanitize_excel_text(val: Any) -> str:
     return s
 
 
+def _audit_wo_export_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """
+    Audit and normalize Work Order metadata against the canonical Data Contract
+    before PDF/Excel export:
+      - Strictly segregates `project_site` (Project Name) and `location` (Location).
+      - Maps `contractor` strictly to the canonical `Contractor` entity (no Company alias).
+      - Ensures all expected Work Order fields exist with sanitized values.
+    """
+    raw = metadata if isinstance(metadata, dict) else {}
+    return {
+        "wo_number": _sanitize_excel_text(raw.get("wo_number", "")) or "—",
+        "issue_date": _sanitize_excel_text(raw.get("issue_date", "")) or "—",
+        "project_site": _sanitize_excel_text(raw.get("project_site", "")) or "—",
+        "contractor": _sanitize_excel_text(raw.get("contractor", "")) or "—",
+        "location": _sanitize_excel_text(raw.get("location", "")) or "—",
+        "duration": _sanitize_excel_text(raw.get("duration", "")) or "—",
+        "work_description": _sanitize_excel_text(raw.get("work_description", "")) or "—",
+        "notes": _sanitize_excel_text(raw.get("notes", "")),
+    }
+
+
 def export_wo_to_excel(
     metadata: Dict[str, Any],
     items_df: pd.DataFrame,
@@ -1177,17 +1198,20 @@ def export_wo_to_excel(
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
     ws.row_dimensions[1].height = 34
 
-    # Prepare Metadata Block (Rows 3+)
+    # Prepare Metadata Block (Rows 3+) — Audited against canonical Work Order Data Contract
+    audited_meta = _audit_wo_export_metadata(metadata)
     meta_pairs = [
-        ("رقم أمر الشغل (W.O No.):", _sanitize_excel_text(metadata.get("wo_number", "")),
-         "تاريخ الإصدار (Issue Date):", _sanitize_excel_text(metadata.get("issue_date", ""))),
-        ("المشروع / الموقع (Project / Site):", _sanitize_excel_text(metadata.get("project_site", "")),
-         "مدة التنفيذ (Duration):", _sanitize_excel_text(metadata.get("duration", "") or "—")),
-        ("اسم الشركة / المقاول (Contractor):", _sanitize_excel_text(metadata.get("contractor", "")),
+        ("رقم أمر الشغل (W.O No.):", audited_meta["wo_number"],
+         "تاريخ الإصدار (Issued Date):", audited_meta["issue_date"]),
+        ("اسم المشروع (Project Name):", audited_meta["project_site"],
+         "مدة التنفيذ (Duration):", audited_meta["duration"]),
+        ("المقاول (Contractor):", audited_meta["contractor"],
          "عدد البنود (Items Count):", str(len(items_df))),
-        ("وصف الأعمال (Work Description):", _sanitize_excel_text(metadata.get("work_description", "") or "—"), "", ""),
-        ("ملاحظات (Notes):", _sanitize_excel_text(metadata.get("notes", "") or "—"), "", ""),
+        ("الموقع (Location):", audited_meta["location"], "", ""),
+        ("وصف الأعمال (Work Description):", audited_meta["work_description"], "", ""),
     ]
+    if audited_meta["notes"]:
+        meta_pairs.append(("ملاحظات (Notes):", audited_meta["notes"], "", ""))
 
     # Table Header definition
     hdr_row = 3 + len(meta_pairs) + 1
@@ -1295,7 +1319,13 @@ def export_wo_to_excel(
             c_v1 = ws.cell(row=offset, column=3, value=v1)
             c_v1.font = meta_val_font
             c_v1.fill = meta_val_fill
-            c_v1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+            _v1_is_ar = _contains_arabic(str(v1 or ""))
+            c_v1.alignment = Alignment(
+                horizontal="right" if _v1_is_ar else "left",
+                vertical="center",
+                wrap_text=True,
+                readingOrder=2 if _v1_is_ar else 1,
+            )
             for c_i in range(3, 6):
                 ws.cell(row=offset, column=c_i).border = cell_border
                 ws.cell(row=offset, column=c_i).fill = meta_val_fill
@@ -1323,12 +1353,18 @@ def export_wo_to_excel(
             )
             ws.row_dimensions[offset].height = max(26, row_lines * 18 + 10)
         else:
-            # Full-width rows (Work Description & Notes): English LTR left-to-right alignment
+            # Full-width rows (Location, Work Description, optional Notes): auto-bidi alignment
             ws.merge_cells(start_row=offset, start_column=3, end_row=offset, end_column=8)
             c_v1 = ws.cell(row=offset, column=3, value=v1)
             c_v1.font = meta_val_font
             c_v1.fill = meta_val_fill
-            c_v1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+            _v1_is_ar = _contains_arabic(str(v1 or ""))
+            c_v1.alignment = Alignment(
+                horizontal="right" if _v1_is_ar else "left",
+                vertical="center",
+                wrap_text=True,
+                readingOrder=2 if _v1_is_ar else 1,
+            )
             for c_i in range(3, 9):
                 ws.cell(row=offset, column=c_i).border = cell_border
                 ws.cell(row=offset, column=c_i).fill = meta_val_fill
@@ -1375,6 +1411,15 @@ def export_wo_to_excel(
         ws.row_dimensions[cur_row].height = max(24, max_row_lines * 17 + 10)
         cur_row += 1
     last_data_row = cur_row - 1
+
+    # RULE_08: Dynamic Excel formula for Items Count in Metadata (Row 5, Col H)
+    cnt_cell = ws.cell(row=5, column=8)
+    cnt_cell.value = (
+        f"=COUNTA(C{first_data_row}:C{last_data_row})"
+        if last_data_row >= first_data_row
+        else 0
+    )
+    cnt_cell.number_format = "#,##0"
 
     # Grand Total Row (dynamic SUM formula over Column H)
     ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=7)
@@ -1656,15 +1701,17 @@ def export_wo_to_pdf(
     story.append(title_tbl)
     story.append(Spacer(1, 5 * mm))
 
-    # 2. Metadata Block
-    wo_no_str = _sanitize_excel_text(metadata.get("wo_number", "")) or "—"
-    issue_dt_str = _sanitize_excel_text(metadata.get("issue_date", "")) or "—"
-    site_str = _sanitize_excel_text(metadata.get("project_site", "")) or "—"
-    dur_str = _sanitize_excel_text(metadata.get("duration", "")) or "—"
-    contractor_str = _sanitize_excel_text(metadata.get("contractor", "")) or "—"
+    # 2. Metadata Block — Audited against canonical Work Order Data Contract
+    audited_meta = _audit_wo_export_metadata(metadata)
+    wo_no_str = audited_meta["wo_number"]
+    issue_dt_str = audited_meta["issue_date"]
+    project_name_str = audited_meta["project_site"]
+    dur_str = audited_meta["duration"]
+    contractor_str = audited_meta["contractor"]
+    location_str = audited_meta["location"]
     items_cnt_str = str(len(items_df))
-    wdesc_str = _sanitize_excel_text(metadata.get("work_description", "")) or "—"
-    notes_str = _sanitize_excel_text(metadata.get("notes", "")) or "—"
+    wdesc_str = audited_meta["work_description"]
+    notes_str = audited_meta["notes"]
 
     meta_col_w = [usable_w * 0.21, usable_w * 0.36, usable_w * 0.21, usable_w * 0.22]
     full_val_w = meta_col_w[1] + meta_col_w[2] + meta_col_w[3]
@@ -1676,20 +1723,26 @@ def export_wo_to_pdf(
         [
             _p("رقم أمر الشغل (W.O No.):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
             _p(wo_no_str, font=bold_font, size=8.5, align=_val_align(wo_no_str), col_w=meta_col_w[1]),
-            _p("تاريخ الإصدار (Issue Date):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p("تاريخ الإصدار (Issued Date):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
             _p(issue_dt_str, font=reg_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
         ],
         [
-            _p("المشروع / الموقع (Project / Site):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
-            _p(site_str, font=reg_font, size=8.5, align=_val_align(site_str), col_w=meta_col_w[1]),
+            _p("اسم المشروع (Project Name):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(project_name_str, font=reg_font, size=8.5, align=_val_align(project_name_str), col_w=meta_col_w[1]),
             _p("مدة التنفيذ (Duration):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
             _p(dur_str, font=reg_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
         ],
         [
-            _p("اسم الشركة / المقاول (Contractor):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p("المقاول (Contractor):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
             _p(contractor_str, font=reg_font, size=8.5, align=_val_align(contractor_str), col_w=meta_col_w[1]),
             _p("عدد البنود (Items Count):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
             _p(items_cnt_str, font=bold_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p("الموقع (Location):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(location_str, font=reg_font, size=8.5, align=_val_align(location_str), col_w=full_val_w),
+            "",
+            "",
         ],
         [
             _p("وصف الأعمال (Work Description):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
@@ -1697,33 +1750,33 @@ def export_wo_to_pdf(
             "",
             "",
         ],
-        [
-            _p("ملاحظات (Notes):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
-            _p(notes_str, font=reg_font, size=8.5, align=_val_align(notes_str), col_w=full_val_w),
-            "",
-            "",
-        ],
     ]
-
-    meta_tbl = Table(meta_rows, colWidths=meta_col_w)
-    meta_tbl.setStyle(
-        TableStyle(
+    if notes_str:
+        meta_rows.append(
             [
-                ("GRID", (0, 0), (-1, -1), 0.6, border_clr),
-                ("BACKGROUND", (0, 0), (0, -1), meta_lbl_bg),
-                ("BACKGROUND", (2, 0), (2, 2), meta_lbl_bg),
-                ("BACKGROUND", (1, 0), (1, -1), meta_val_bg),
-                ("BACKGROUND", (3, 0), (3, 2), meta_val_bg),
-                ("SPAN", (1, 3), (3, 3)),
-                ("SPAN", (1, 4), (3, 4)),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                _p("ملاحظات (Notes):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+                _p(notes_str, font=reg_font, size=8.5, align=_val_align(notes_str), col_w=full_val_w),
+                "",
+                "",
             ]
         )
-    )
+
+    meta_tbl = Table(meta_rows, colWidths=meta_col_w)
+    meta_style_cmds = [
+        ("GRID", (0, 0), (-1, -1), 0.6, border_clr),
+        ("BACKGROUND", (0, 0), (0, -1), meta_lbl_bg),
+        ("BACKGROUND", (2, 0), (2, 2), meta_lbl_bg),
+        ("BACKGROUND", (1, 0), (1, -1), meta_val_bg),
+        ("BACKGROUND", (3, 0), (3, 2), meta_val_bg),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+    ]
+    for _fw_r in range(3, len(meta_rows)):
+        meta_style_cmds.append(("SPAN", (1, _fw_r), (3, _fw_r)))
+    meta_tbl.setStyle(TableStyle(meta_style_cmds))
     story.append(meta_tbl)
     story.append(Spacer(1, 5 * mm))
 
@@ -1891,4 +1944,753 @@ def export_wo_to_pdf(
         author="Petromaint Agreement and Work Orders {CSA}",
     )
     doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
+    return buf.getvalue()
+
+
+def export_detailed_cost_to_excel(
+    scope_label: str,
+    contractor_label: str,
+    wo_groups: List[Dict[str, Any]],
+    grand_total: float,
+    afe_value: Optional[float] = None,
+    afe_title: str = "Project AFE",
+    is_all_projects: bool = True,
+    location_label: str = "—",
+) -> bytes:
+    """
+    Generate a professionally formatted Excel workbook (.xlsx) for the
+    'Detailed Estimated Cost for Projects' report with dynamic formulas,
+    per-Work-Order subtotals, Grand Total, and AFE variance comparison.
+    """
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Detailed Estimated Cost"
+    ws.views.sheetView[0].rightToLeft = False
+
+    # Palette & Styles (matching Petromaint Work Order exports)
+    navy_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    sub_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    meta_lbl_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    meta_val_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    wo_sub_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    total_fill = PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid")
+    surplus_fill = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+    over_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+
+    title_font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    hdr_font = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    meta_lbl_font = Font(name="Calibri", size=10.5, bold=True, color="0F172A")
+    meta_val_font = Font(name="Calibri", size=10.5, bold=False, color="0F172A")
+    body_font = Font(name="Calibri", size=10, color="0F172A")
+    wo_sub_font = Font(name="Calibri", size=10.5, bold=True, color="92400E")
+    bold_green_font = Font(name="Calibri", size=11, bold=True, color="065F46")
+    bold_red_font = Font(name="Calibri", size=11, bold=True, color="991B1B")
+
+    thin = Side(border_style="thin", color="94A3B8")
+    med = Side(border_style="medium", color="1E3A8A")
+    dbl = Side(border_style="double", color="065F46")
+
+    cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    hdr_border = Border(left=thin, right=thin, top=med, bottom=med)
+    sub_border = Border(left=thin, right=thin, top=med, bottom=thin)
+    total_border = Border(left=thin, right=thin, top=med, bottom=dbl)
+
+    # Row 1: Title Banner (10 columns: A..J)
+    ws.merge_cells("A1:J1")
+    ws["A1"] = "Petromaint Agreement — Detailed Estimated Cost for Projects"
+    ws["A1"].font = title_font
+    ws["A1"].fill = navy_fill
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+    ws.row_dimensions[1].height = 32
+
+    scope_clean = _sanitize_excel_text(scope_label) or "All Projects"
+    contractor_clean = _sanitize_excel_text(contractor_label) or "—"
+    location_clean = _sanitize_excel_text(location_label) or "—"
+    total_items_cnt = sum(len(g.get("items") or []) for g in (wo_groups or []))
+
+    # Metadata Block (Rows 3..6)
+    meta_rows_spec = [
+        ("اسم المشروع (Project Name):", scope_clean, "عدد أوامر الشغل (Work Orders):", len(wo_groups or [])),
+        ("المقاول (Contractor):", contractor_clean, "عدد البنود (Items Count):", total_items_cnt),
+        (
+            f"{_sanitize_excel_text(afe_title) or 'Project AFE'} (ميزانية المشروع):",
+            float(afe_value) if afe_value is not None else "غير محدد",
+            "التكلفة الإجمالية (Total Cost):",
+            round(float(grand_total or 0.0), 2),
+        ),
+    ]
+
+    afe_cell_coord: Optional[str] = None
+    meta_total_cell_coord: Optional[str] = None
+
+    for r_idx, (l1, v1, l2, v2) in enumerate(meta_rows_spec, start=3):
+        ws.merge_cells(start_row=r_idx, start_column=1, end_row=r_idx, end_column=2)
+        c_l1 = ws.cell(row=r_idx, column=1, value=l1)
+        c_l1.font = meta_lbl_font
+        c_l1.fill = meta_lbl_fill
+        c_l1.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+        for ci in (1, 2):
+            ws.cell(row=r_idx, column=ci).border = cell_border
+            ws.cell(row=r_idx, column=ci).fill = meta_lbl_fill
+
+        ws.merge_cells(start_row=r_idx, start_column=3, end_row=r_idx, end_column=7)
+        c_v1 = ws.cell(row=r_idx, column=3, value=v1)
+        c_v1.font = meta_val_font
+        c_v1.fill = meta_val_fill
+        if isinstance(v1, (int, float)):
+            c_v1.number_format = "#,##0.00"
+            c_v1.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+            if r_idx == 5:
+                afe_cell_coord = f"C{r_idx}"
+        else:
+            _v1_ar = _contains_arabic(str(v1 or ""))
+            c_v1.alignment = Alignment(
+                horizontal="right" if _v1_ar else "left",
+                vertical="center",
+                wrap_text=True,
+                readingOrder=2 if _v1_ar else 1,
+            )
+        for ci in range(3, 8):
+            ws.cell(row=r_idx, column=ci).border = cell_border
+            ws.cell(row=r_idx, column=ci).fill = meta_val_fill
+
+        ws.merge_cells(start_row=r_idx, start_column=8, end_row=r_idx, end_column=9)
+        c_l2 = ws.cell(row=r_idx, column=8, value=l2)
+        c_l2.font = meta_lbl_font
+        c_l2.fill = meta_lbl_fill
+        c_l2.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+        for ci in (8, 9):
+            ws.cell(row=r_idx, column=ci).border = cell_border
+            ws.cell(row=r_idx, column=ci).fill = meta_lbl_fill
+
+        c_v2 = ws.cell(row=r_idx, column=10, value=v2)
+        c_v2.font = bold_green_font if r_idx == 5 else meta_val_font
+        c_v2.fill = total_fill if r_idx == 5 else meta_val_fill
+        if r_idx == 5:
+            c_v2.number_format = "#,##0.00"
+            meta_total_cell_coord = f"J{r_idx}"
+        elif isinstance(v2, int):
+            c_v2.number_format = "#,##0"
+        c_v2.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+        c_v2.border = cell_border
+        ws.row_dimensions[r_idx].height = 26
+
+    # Row 6: Dedicated segregated Location row (full-width value)
+    loc_row = 6
+    ws.merge_cells(start_row=loc_row, start_column=1, end_row=loc_row, end_column=2)
+    c_loc_l = ws.cell(row=loc_row, column=1, value="الموقع (Location):")
+    c_loc_l.font = meta_lbl_font
+    c_loc_l.fill = meta_lbl_fill
+    c_loc_l.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, readingOrder=1)
+    for ci in (1, 2):
+        ws.cell(row=loc_row, column=ci).border = cell_border
+        ws.cell(row=loc_row, column=ci).fill = meta_lbl_fill
+
+    ws.merge_cells(start_row=loc_row, start_column=3, end_row=loc_row, end_column=10)
+    c_loc_v = ws.cell(row=loc_row, column=3, value=location_clean)
+    c_loc_v.font = meta_val_font
+    c_loc_v.fill = meta_val_fill
+    _loc_is_ar = _contains_arabic(location_clean)
+    c_loc_v.alignment = Alignment(
+        horizontal="right" if _loc_is_ar else "left",
+        vertical="center",
+        wrap_text=True,
+        readingOrder=2 if _loc_is_ar else 1,
+    )
+    for ci in range(3, 11):
+        ws.cell(row=loc_row, column=ci).border = cell_border
+        ws.cell(row=loc_row, column=ci).fill = meta_val_fill
+    ws.row_dimensions[loc_row].height = 26
+
+    # Table Header (Row 8 — 10 columns: Work Order Number | Issue Date | Location | ...)
+    hdr_row = 8
+    headers = [
+        "Work Order Number",
+        "Issue Date",
+        "Location",
+        "Item",
+        "Description",
+        "Unit",
+        "Rate Type",
+        "Qty",
+        "Unit Price (EGP)",
+        "Estimated Cost (EGP)",
+    ]
+    col_widths: Dict[int, float] = {
+        1: 18.0,
+        2: 13.0,
+        3: 20.0,
+        4: 13.0,
+        5: 38.0,
+        6: 10.0,
+        7: 15.0,
+        8: 12.0,
+        9: 16.0,
+        10: 19.0,
+    }
+
+    ws.row_dimensions[hdr_row].height = 30
+    for c_i, h_txt in enumerate(headers, start=1):
+        hc = ws.cell(row=hdr_row, column=c_i, value=h_txt)
+        hc.font = hdr_font
+        hc.fill = sub_fill
+        hc.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+        hc.border = hdr_border
+
+    def _est_lines(txt: str, col_w: float) -> int:
+        eff_w = max(8.0, float(col_w) - 3.0)
+        total = 0
+        for ln in str(txt or "").split("\n"):
+            total += max(1, int((len(ln) + eff_w - 1) // eff_w))
+        return max(1, total)
+
+    cur_row = hdr_row + 1
+    subtotal_rows: List[int] = []
+    item_ranges: List[Tuple[int, int]] = []
+    seq_counter = 0
+
+    for grp in (wo_groups or []):
+        wo_no = _sanitize_excel_text(grp.get("wo_number", "")) or "—"
+        wo_proj = _sanitize_excel_text(grp.get("project_site", "")) or "—"
+        wo_dt_raw = _sanitize_excel_text(grp.get("issue_date", ""))
+        wo_dt = wo_dt_raw[:10] if len(wo_dt_raw) >= 10 and wo_dt_raw[4:5] == "-" else (wo_dt_raw or "—")
+        wo_loc = _sanitize_excel_text(grp.get("location", "")) or "—"
+        grp_items = grp.get("items") or []
+        if not grp_items:
+            continue
+
+        grp_start_row = cur_row
+        for it in grp_items:
+            seq_counter += 1
+            is_even = (seq_counter % 2 == 0)
+            item_txt = _sanitize_excel_text(it.get("Item", "")) or "—"
+            desc_txt = _sanitize_excel_text(it.get("Description", "")) or "—"
+            unit_txt = _sanitize_excel_text(it.get("Unit", "")) or "—"
+            rt_txt = _sanitize_excel_text(it.get("Rate Type", "")) or "—"
+            qty_v = round(clean_float(it.get("Qty", 0.0)), 2)
+            up_v = round(clean_float(it.get("Unit Price", 0.0)), 2)
+
+            row_vals: List[Any] = [
+                wo_no,
+                wo_dt,
+                wo_loc,
+                item_txt,
+                desc_txt,
+                unit_txt,
+                rt_txt,
+                qty_v,
+                up_v,
+                f"=ROUND(H{cur_row}*I{cur_row},2)",
+            ]
+            max_lines = 1
+            for c_i, val in enumerate(row_vals, start=1):
+                cell = ws.cell(row=cur_row, column=c_i, value=val)
+                cell.font = body_font
+                cell.border = cell_border
+                if is_even:
+                    cell.fill = zebra_fill
+                if c_i == 3:
+                    _l_ar = _contains_arabic(wo_loc)
+                    cell.alignment = Alignment(
+                        horizontal="right" if _l_ar else "left",
+                        vertical="center",
+                        wrap_text=True,
+                        readingOrder=2 if _l_ar else 1,
+                    )
+                    max_lines = max(max_lines, _est_lines(wo_loc, col_widths[3]))
+                elif c_i == 5:
+                    _d_ar = _contains_arabic(desc_txt)
+                    cell.alignment = Alignment(
+                        horizontal="right" if _d_ar else "left",
+                        vertical="center",
+                        wrap_text=True,
+                        readingOrder=2 if _d_ar else 1,
+                    )
+                    max_lines = max(max_lines, _est_lines(desc_txt, col_widths[5]))
+                elif c_i in (8, 9, 10):
+                    cell.number_format = "#,##0.00"
+                    cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+                else:
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+                    max_lines = max(max_lines, _est_lines(str(val), col_widths[c_i]))
+
+            ws.row_dimensions[cur_row].height = max(24, max_lines * 16 + 8)
+            cur_row += 1
+
+        grp_end_row = cur_row - 1
+        item_ranges.append((grp_start_row, grp_end_row))
+        # Per-Work-Order Subtotal Row
+        sub_lbl = (
+            f"Subtotal — {wo_no} ({wo_proj}) — Estimated Cost:"
+            if is_all_projects
+            else f"Subtotal — {wo_no} — Estimated Cost:"
+        )
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=9)
+        c_sl = ws.cell(row=cur_row, column=1, value=sub_lbl)
+        c_sl.font = wo_sub_font
+        c_sl.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+        for ci in range(1, 10):
+            ws.cell(row=cur_row, column=ci).fill = wo_sub_fill
+            ws.cell(row=cur_row, column=ci).border = sub_border
+
+        c_sv = ws.cell(row=cur_row, column=10, value=f"=SUM(J{grp_start_row}:J{grp_end_row})")
+        c_sv.font = wo_sub_font
+        c_sv.fill = wo_sub_fill
+        c_sv.number_format = "#,##0.00"
+        c_sv.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+        c_sv.border = sub_border
+        ws.row_dimensions[cur_row].height = 24
+        subtotal_rows.append(cur_row)
+        cur_row += 1
+
+    # Grand Total Row
+    grand_row = cur_row
+    wo_cnt = len(subtotal_rows)
+    grand_lbl = f"Total Cost ({scope_clean} — {wo_cnt} Work Order{'s' if wo_cnt != 1 else ''}):"
+    ws.merge_cells(start_row=grand_row, start_column=1, end_row=grand_row, end_column=9)
+    c_gl = ws.cell(row=grand_row, column=1, value=grand_lbl)
+    c_gl.font = bold_green_font
+    c_gl.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+    for ci in range(1, 10):
+        ws.cell(row=grand_row, column=ci).fill = total_fill
+        ws.cell(row=grand_row, column=ci).border = total_border
+
+    grand_formula = (
+        "=" + "+".join(f"J{r}" for r in subtotal_rows)
+        if subtotal_rows
+        else 0.0
+    )
+    c_gv = ws.cell(row=grand_row, column=10, value=grand_formula)
+    c_gv.font = bold_green_font
+    c_gv.fill = total_fill
+    c_gv.number_format = "#,##0.00"
+    c_gv.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+    c_gv.border = total_border
+    ws.row_dimensions[grand_row].height = 28
+
+    # Link metadata Total Cost & Items Count cells dynamically (RULE_08)
+    if meta_total_cell_coord:
+        ws[meta_total_cell_coord] = f"=J{grand_row}"
+    if item_ranges:
+        cnt_expr = "+".join(f"COUNTA(E{s}:E{e})" for s, e in item_ranges)
+        ws["J4"] = f"={cnt_expr}"
+        ws["J4"].number_format = "#,##0"
+
+    # AFE Variance Row (below Grand Total)
+    diff_row = grand_row + 2
+    ws.merge_cells(start_row=diff_row, start_column=1, end_row=diff_row, end_column=9)
+    if afe_value is not None and afe_cell_coord:
+        is_surplus = (float(afe_value) - float(grand_total or 0.0)) >= 0.0
+        diff_lbl = (
+            "Remaining Balance (المتبقي من الـ AFE) — [AFE − Total Cost]:"
+            if is_surplus
+            else "Over Budget (تجاوز الـ AFE) — [AFE − Total Cost]:"
+        )
+        d_fill = surplus_fill if is_surplus else over_fill
+        d_font = bold_green_font if is_surplus else bold_red_font
+        c_dl = ws.cell(row=diff_row, column=1, value=diff_lbl)
+        c_dl.font = d_font
+        c_dl.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+        for ci in range(1, 10):
+            ws.cell(row=diff_row, column=ci).fill = d_fill
+            ws.cell(row=diff_row, column=ci).border = total_border
+
+        c_dv = ws.cell(row=diff_row, column=10, value=f"=ROUND({afe_cell_coord}-J{grand_row},2)")
+        c_dv.font = d_font
+        c_dv.fill = d_fill
+        c_dv.number_format = "#,##0.00"
+        c_dv.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+        c_dv.border = total_border
+    else:
+        c_dl = ws.cell(row=diff_row, column=1, value="AFE − Total Cost (الفرق بين الميزانية والتكلفة الإجمالية):")
+        c_dl.font = meta_lbl_font
+        c_dl.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=1)
+        for ci in range(1, 10):
+            ws.cell(row=diff_row, column=ci).fill = meta_lbl_fill
+            ws.cell(row=diff_row, column=ci).border = cell_border
+        c_dv = ws.cell(row=diff_row, column=10, value="AFE غير محدد")
+        c_dv.font = meta_val_font
+        c_dv.fill = meta_val_fill
+        c_dv.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=2)
+        c_dv.border = cell_border
+    ws.row_dimensions[diff_row].height = 26
+
+    for c_i, w_val in col_widths.items():
+        ws.column_dimensions[get_column_letter(c_i)].width = w_val
+
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def export_detailed_cost_to_pdf(
+    scope_label: str,
+    contractor_label: str,
+    wo_groups: List[Dict[str, Any]],
+    grand_total: float,
+    afe_value: Optional[float] = None,
+    afe_title: str = "Project AFE",
+    is_all_projects: bool = True,
+    location_label: str = "—",
+) -> bytes:
+    """
+    Generate a professionally formatted Landscape A4 PDF report for
+    'Detailed Estimated Cost for Projects' using bundled Unicode TTF fonts
+    (DejaVuSans) with proper Arabic shaping/BiDi and untouched English numerals/units.
+    """
+    from xml.sax.saxutils import escape as xml_escape
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    reg_font, bold_font = _register_wo_pdf_fonts()
+
+    page_w, _page_h = landscape(A4)
+    margin_x = 12 * mm
+    margin_top = 12 * mm
+    margin_bottom = 14 * mm
+    usable_w = page_w - 2 * margin_x
+
+    navy_bg = colors.HexColor("#0F172A")
+    sub_bg = colors.HexColor("#1E3A8A")
+    meta_lbl_bg = colors.HexColor("#E2E8F0")
+    meta_val_bg = colors.HexColor("#F8FAFC")
+    zebra_bg = colors.HexColor("#F1F5F9")
+    wo_sub_bg = colors.HexColor("#FEF3C7")
+    total_bg = colors.HexColor("#D1FAE5")
+    surplus_bg = colors.HexColor("#DCFCE7")
+    over_bg = colors.HexColor("#FEE2E2")
+    border_clr = colors.HexColor("#94A3B8")
+    dark_text = colors.HexColor("#0F172A")
+    wo_sub_text = colors.HexColor("#92400E")
+    total_text = colors.HexColor("#065F46")
+    over_text = colors.HexColor("#991B1B")
+
+    def _p(
+        text: Any,
+        *,
+        font: str = reg_font,
+        size: float = 8.0,
+        color: Any = dark_text,
+        align: int = TA_LEFT,
+        leading: Optional[float] = None,
+        col_w: Optional[float] = None,
+    ) -> Paragraph:
+        formatted = _format_pdf_text(text, font_name=font, font_size=size, max_width=col_w)
+        safe = xml_escape(formatted).replace("\n", "<br/>")
+        st_obj = ParagraphStyle(
+            name="dc_pdf_cell",
+            fontName=font,
+            fontSize=size,
+            leading=leading if leading is not None else round(size * 1.32, 2),
+            textColor=color,
+            alignment=align,
+            wordWrap="CJK" if _contains_arabic(str(text or "")) else "LTR",
+        )
+        return Paragraph(safe, st_obj)
+
+    def _val_align(s: str) -> int:
+        return TA_RIGHT if _contains_arabic(s) else TA_LEFT
+
+    scope_clean = _sanitize_excel_text(scope_label) or "All Projects"
+    contractor_clean = _sanitize_excel_text(contractor_label) or "—"
+    location_clean = _sanitize_excel_text(location_label) or "—"
+    total_items_cnt = sum(len(g.get("items") or []) for g in (wo_groups or []))
+    afe_disp = f"{float(afe_value):,.2f} EGP" if afe_value is not None else "غير محدد"
+    total_disp = f"{round(float(grand_total or 0.0), 2):,.2f} EGP"
+
+    story: List[Any] = []
+
+    # 1. Title Banner
+    title_tbl = Table(
+        [
+            [
+                _p(
+                    "Petromaint Agreement — Detailed Estimated Cost for Projects",
+                    font=bold_font,
+                    size=13.0,
+                    color=colors.white,
+                    align=TA_CENTER,
+                    col_w=usable_w,
+                )
+            ]
+        ],
+        colWidths=[usable_w],
+    )
+    title_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), navy_bg),
+                ("TOPPADDING", (0, 0), (-1, -1), 8),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    story.append(title_tbl)
+    story.append(Spacer(1, 4 * mm))
+
+    # 2. Metadata Summary Table
+    meta_col_w = [usable_w * 0.22, usable_w * 0.34, usable_w * 0.22, usable_w * 0.22]
+    meta_full_val_w = meta_col_w[1] + meta_col_w[2] + meta_col_w[3]
+    meta_rows = [
+        [
+            _p("اسم المشروع (Project Name):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(scope_clean, font=bold_font, size=8.5, align=_val_align(scope_clean), col_w=meta_col_w[1]),
+            _p("عدد أوامر الشغل (Work Orders):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p(str(len(wo_groups or [])), font=bold_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p("المقاول (Contractor):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(contractor_clean, font=reg_font, size=8.5, align=_val_align(contractor_clean), col_w=meta_col_w[1]),
+            _p("عدد البنود (Items Count):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p(str(total_items_cnt), font=bold_font, size=8.5, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p(f"{_sanitize_excel_text(afe_title) or 'Project AFE'}:", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(afe_disp, font=bold_font, size=8.5, align=_val_align(afe_disp), col_w=meta_col_w[1]),
+            _p("التكلفة الإجمالية (Total Cost):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[2]),
+            _p(total_disp, font=bold_font, size=8.5, color=total_text, align=TA_CENTER, col_w=meta_col_w[3]),
+        ],
+        [
+            _p("الموقع (Location):", font=bold_font, size=8.5, align=TA_LEFT, col_w=meta_col_w[0]),
+            _p(location_clean, font=reg_font, size=8.5, align=_val_align(location_clean), col_w=meta_full_val_w),
+            "",
+            "",
+        ],
+    ]
+    meta_tbl = Table(meta_rows, colWidths=meta_col_w)
+    meta_tbl.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.6, border_clr),
+                ("BACKGROUND", (0, 0), (0, -1), meta_lbl_bg),
+                ("BACKGROUND", (2, 0), (2, 2), meta_lbl_bg),
+                ("BACKGROUND", (1, 0), (1, -1), meta_val_bg),
+                ("BACKGROUND", (3, 0), (3, 1), meta_val_bg),
+                ("BACKGROUND", (3, 2), (3, 2), total_bg),
+                ("SPAN", (1, 3), (3, 3)),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(meta_tbl)
+    story.append(Spacer(1, 4 * mm))
+
+    # 3. Detailed Estimated Cost Items Table (10 columns: Work Order Number | Issue Date | Location | ...)
+    col_widths = [
+        usable_w * 0.10,  # Work Order Number
+        usable_w * 0.08,  # Issue Date
+        usable_w * 0.11,  # Location
+        usable_w * 0.07,  # Item
+        usable_w * 0.21,  # Description
+        usable_w * 0.05,  # Unit
+        usable_w * 0.09,  # Rate Type
+        usable_w * 0.07,  # Qty
+        usable_w * 0.10,  # Unit Price (EGP)
+        usable_w * 0.12,  # Estimated Cost (EGP)
+    ]
+    headers = [
+        "Work Order\nNumber",
+        "Issue Date",
+        "Location",
+        "Item",
+        "Description",
+        "Unit",
+        "Rate Type",
+        "Qty",
+        "Unit Price\n(EGP)",
+        "Estimated Cost\n(EGP)",
+    ]
+    tbl_data: List[List[Any]] = [
+        [
+            _p(h, font=bold_font, size=7.8, color=colors.white, align=TA_CENTER, col_w=col_widths[i])
+            for i, h in enumerate(headers)
+        ]
+    ]
+    tbl_style_cmds: List[Any] = [
+        ("GRID", (0, 0), (-1, -1), 0.5, border_clr),
+        ("BACKGROUND", (0, 0), (-1, 0), sub_bg),
+        ("LINEBELOW", (0, 0), (-1, 0), 1.2, sub_bg),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, 0), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("TOPPADDING", (0, 1), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
+    ]
+
+    span_9_w = sum(col_widths[:9])
+    item_seq = 0
+    for grp in (wo_groups or []):
+        wo_no = _sanitize_excel_text(grp.get("wo_number", "")) or "—"
+        wo_proj = _sanitize_excel_text(grp.get("project_site", "")) or "—"
+        wo_dt_raw = _sanitize_excel_text(grp.get("issue_date", ""))
+        wo_dt = wo_dt_raw[:10] if len(wo_dt_raw) >= 10 and wo_dt_raw[4:5] == "-" else (wo_dt_raw or "—")
+        wo_loc = _sanitize_excel_text(grp.get("location", "")) or "—"
+        grp_items = grp.get("items") or []
+        if not grp_items:
+            continue
+
+        for it in grp_items:
+            item_seq += 1
+            r_idx = len(tbl_data)
+            item_txt = _sanitize_excel_text(it.get("Item", "")) or "—"
+            desc_txt = _sanitize_excel_text(it.get("Description", "")) or "—"
+            unit_txt = _sanitize_excel_text(it.get("Unit", "")) or "—"
+            rt_txt = _sanitize_excel_text(it.get("Rate Type", "")) or "—"
+            qty_v = round(clean_float(it.get("Qty", 0.0)), 2)
+            up_v = round(clean_float(it.get("Unit Price", 0.0)), 2)
+            tp_v = round(clean_float(it.get("Estimated Cost", round(qty_v * up_v, 2))), 2)
+
+            tbl_data.append(
+                [
+                    _p(wo_no, font=bold_font, size=7.4, align=TA_CENTER, col_w=col_widths[0]),
+                    _p(wo_dt, font=reg_font, size=7.4, align=TA_CENTER, col_w=col_widths[1]),
+                    _p(wo_loc, font=reg_font, size=7.4, align=_val_align(wo_loc), col_w=col_widths[2]),
+                    _p(item_txt, font=reg_font, size=7.4, align=TA_CENTER, col_w=col_widths[3]),
+                    _p(desc_txt, font=reg_font, size=7.4, align=_val_align(desc_txt), col_w=col_widths[4]),
+                    _p(unit_txt, font=reg_font, size=7.4, align=TA_CENTER, col_w=col_widths[5]),
+                    _p(rt_txt, font=reg_font, size=7.4, align=TA_CENTER, col_w=col_widths[6]),
+                    _p(f"{qty_v:,.2f}", font=reg_font, size=7.4, align=TA_RIGHT, col_w=col_widths[7]),
+                    _p(f"{up_v:,.2f}", font=reg_font, size=7.4, align=TA_RIGHT, col_w=col_widths[8]),
+                    _p(f"{tp_v:,.2f}", font=bold_font, size=7.4, align=TA_RIGHT, col_w=col_widths[9]),
+                ]
+            )
+            if item_seq % 2 == 0:
+                tbl_style_cmds.append(("BACKGROUND", (0, r_idx), (-1, r_idx), zebra_bg))
+
+        # Per-Work-Order Subtotal Row
+        sub_r_idx = len(tbl_data)
+        sub_lbl = (
+            f"Subtotal — {wo_no} ({wo_proj}) — Estimated Cost:"
+            if is_all_projects
+            else f"Subtotal — {wo_no} — Estimated Cost:"
+        )
+        sub_val = round(clean_float(grp.get("subtotal", 0.0)), 2)
+        tbl_data.append(
+            [
+                _p(sub_lbl, font=bold_font, size=8.0, color=wo_sub_text, align=TA_RIGHT, col_w=span_9_w),
+                "", "", "", "", "", "", "", "",
+                _p(f"{sub_val:,.2f} EGP", font=bold_font, size=8.0, color=wo_sub_text, align=TA_RIGHT, col_w=col_widths[9]),
+            ]
+        )
+        tbl_style_cmds.extend(
+            [
+                ("SPAN", (0, sub_r_idx), (8, sub_r_idx)),
+                ("BACKGROUND", (0, sub_r_idx), (-1, sub_r_idx), wo_sub_bg),
+                ("LINEABOVE", (0, sub_r_idx), (-1, sub_r_idx), 0.8, wo_sub_text),
+            ]
+        )
+
+    # Grand Total Row
+    gt_r_idx = len(tbl_data)
+    wo_cnt = len(wo_groups or [])
+    gt_lbl = f"Total Cost ({scope_clean} — {wo_cnt} Work Order{'s' if wo_cnt != 1 else ''}):"
+    tbl_data.append(
+        [
+            _p(gt_lbl, font=bold_font, size=8.5, color=total_text, align=TA_RIGHT, col_w=span_9_w),
+            "", "", "", "", "", "", "", "",
+            _p(total_disp, font=bold_font, size=8.5, color=total_text, align=TA_RIGHT, col_w=col_widths[9]),
+        ]
+    )
+    tbl_style_cmds.extend(
+        [
+            ("SPAN", (0, gt_r_idx), (8, gt_r_idx)),
+            ("BACKGROUND", (0, gt_r_idx), (-1, gt_r_idx), total_bg),
+            ("LINEABOVE", (0, gt_r_idx), (-1, gt_r_idx), 1.2, sub_bg),
+            ("LINEBELOW", (0, gt_r_idx), (-1, gt_r_idx), 1.5, total_text),
+            ("TOPPADDING", (0, gt_r_idx), (-1, gt_r_idx), 6),
+            ("BOTTOMPADDING", (0, gt_r_idx), (-1, gt_r_idx), 6),
+        ]
+    )
+
+    cost_tbl = Table(tbl_data, colWidths=col_widths, repeatRows=1)
+    cost_tbl.setStyle(TableStyle(tbl_style_cmds))
+    story.append(cost_tbl)
+    story.append(Spacer(1, 5 * mm))
+
+    # 4. AFE Variance Summary Bar
+    if afe_value is not None:
+        afe_diff = round(float(afe_value) - float(grand_total or 0.0), 2)
+        is_surplus = afe_diff >= 0.0
+        d_bg = surplus_bg if is_surplus else over_bg
+        d_clr = total_text if is_surplus else over_text
+        d_lbl = (
+            "Remaining Balance (المتبقي من الـ AFE)"
+            if is_surplus
+            else "Over Budget (تجاوز الـ AFE)"
+        )
+        d_sign = "+" if afe_diff > 0 else ("-" if afe_diff < 0 else "")
+        d_val_txt = f"{d_sign}{abs(afe_diff):,.2f} EGP"
+        d_mid_txt = f"AFE: {float(afe_value):,.2f}  −  Total Cost: {float(grand_total or 0.0):,.2f}"
+        diff_col_w = [usable_w * 0.34, usable_w * 0.42, usable_w * 0.24]
+        diff_tbl = Table(
+            [
+                [
+                    _p(d_lbl, font=bold_font, size=8.5, color=d_clr, align=TA_LEFT, col_w=diff_col_w[0]),
+                    _p(d_mid_txt, font=bold_font, size=8.5, color=dark_text, align=TA_CENTER, col_w=diff_col_w[1]),
+                    _p(d_val_txt, font=bold_font, size=9.0, color=d_clr, align=TA_RIGHT, col_w=diff_col_w[2]),
+                ]
+            ],
+            colWidths=diff_col_w,
+        )
+        diff_tbl.setStyle(
+            TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 0.8, d_clr),
+                    ("BACKGROUND", (0, 0), (-1, -1), d_bg),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ]
+            )
+        )
+        story.append(diff_tbl)
+
+    def _draw_footer(canvas_obj: Any, doc_obj: Any) -> None:
+        canvas_obj.saveState()
+        canvas_obj.setFont(reg_font, 7.5)
+        canvas_obj.setFillColor(colors.HexColor("#64748B"))
+        canvas_obj.drawString(margin_x, 7 * mm, f"Detailed Estimated Cost — {scope_clean}")
+        canvas_obj.drawRightString(page_w - margin_x, 7 * mm, f"Page {doc_obj.page}")
+        canvas_obj.restoreState()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=margin_x,
+        rightMargin=margin_x,
+        topMargin=margin_top,
+        bottomMargin=margin_bottom,
+        title=f"Detailed Estimated Cost - {scope_clean}",
+        author="Petromaint Agreement and Work Orders {CSA}",
+    )
+    doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
+    buf.seek(0)
     return buf.getvalue()

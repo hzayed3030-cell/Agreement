@@ -45,6 +45,8 @@ from utils.excel_sync import (
     clean_float,
     compute_file_md5,
     ensure_data_dir,
+    export_detailed_cost_to_excel,
+    export_detailed_cost_to_pdf,
     export_wo_to_excel,
     export_wo_to_pdf,
     format_wo_number_canonical,
@@ -301,6 +303,96 @@ def _bind_work_desc_auto_bidi(
             ta.addEventListener('keyup', handler, true);
             ta.addEventListener('paste', function() {{ setTimeout(handler, 0); }}, true);
             ta.addEventListener('change', handler, true);
+          }}
+          return true;
+        }}
+
+        if (!attach()) {{
+          var tries = 0;
+          var timer = setInterval(function() {{
+            tries++;
+            if (attach() || tries > 25) clearInterval(timer);
+          }}, 120);
+        }}
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(js_code, height=1, width=1, hidden=True)
+
+
+def _bind_text_input_auto_bidi(
+    current_value: str,
+    widget_key: str,
+) -> None:
+    """
+    Real-time bidirectional alignment for a single-line st.text_input:
+    - English text -> LTR (left-aligned)
+    - Arabic text  -> RTL (right-aligned)
+    Updates immediately on every keystroke, paste, and programmatic hydration.
+    """
+    w_key = str(widget_key or "").strip()
+    if not w_key:
+        return
+    init_dir = _detect_text_dir(current_value)
+    init_align = "right" if init_dir == "rtl" else "left"
+    sync_token = f"{w_key}_{init_dir}_{len(str(current_value or ''))}"
+
+    st.markdown(
+        f"""
+        <style>
+        .st-key-{w_key} input,
+        div[class*="st-key-{w_key}"] input {{
+            direction: {init_dir} !important;
+            text-align: {init_align} !important;
+            unicode-bidi: isolate !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    w_key_json = json.dumps(w_key, ensure_ascii=False)
+    js_code = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+    <body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <!-- sync:{sync_token} -->
+    <script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var W_KEY = {w_key_json};
+        var AR_RE = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/g;
+        var EN_RE = /[A-Za-z]/g;
+
+        function detectDir(val) {{
+          var s = String(val || '');
+          var arMatches = s.match(AR_RE);
+          var enMatches = s.match(EN_RE);
+          var arCnt = arMatches ? arMatches.length : 0;
+          var enCnt = enMatches ? enMatches.length : 0;
+          if (arCnt > 0 && arCnt >= enCnt) return 'rtl';
+          return 'ltr';
+        }}
+
+        function applyDir(inp) {{
+          if (!inp) return;
+          var d = detectDir(inp.value);
+          var align = (d === 'rtl') ? 'right' : 'left';
+          inp.setAttribute('dir', d);
+          inp.style.setProperty('direction', d, 'important');
+          inp.style.setProperty('text-align', align, 'important');
+          inp.style.setProperty('unicode-bidi', 'isolate', 'important');
+        }}
+
+        function attach() {{
+          var inp = pDoc.querySelector('.st-key-' + W_KEY + ' input');
+          if (!inp) return false;
+          applyDir(inp);
+          if (inp.dataset.agrInputAutoBidiBound !== W_KEY) {{
+            inp.dataset.agrInputAutoBidiBound = W_KEY;
+            var handler = function() {{ applyDir(inp); }};
+            inp.addEventListener('input', handler, true);
+            inp.addEventListener('keyup', handler, true);
+            inp.addEventListener('paste', function() {{ setTimeout(handler, 0); }}, true);
+            inp.addEventListener('change', handler, true);
           }}
           return true;
         }}
@@ -1391,21 +1483,27 @@ def _trigger_wo_workflow_lock_rule03() -> None:
     }
 
 
+def _exp_key(base: str) -> str:
+    """Return epoch-suffixed expander key so incrementing agr_expander_epoch forces a clean collapsed remount."""
+    ep = int(st.session_state.get("agr_expander_epoch", 0))
+    return base if ep == 0 else f"{base}_{ep}"
+
+
 def _collapse_locked_sections_for_mode(mode: str) -> None:
     """Collapse unrelated expanders cleanly when entering Create or Edit mode (preserving all drafts)."""
     if mode == "create":
         if _EXPANDER_SUPPORTS_ON_CHANGE:
-            st.session_state["agr_hist_exp"] = False
-            st.session_state["agr_detailed_cost_exp"] = False
-            st.session_state["agr_backup_restore_exp"] = False
-            st.session_state["agr_changes_exp"] = False
+            st.session_state[_exp_key("agr_hist_exp")] = False
+            st.session_state[_exp_key("agr_detailed_cost_exp")] = False
+            st.session_state[_exp_key("agr_backup_restore_exp")] = False
+            st.session_state[_exp_key("agr_changes_exp")] = False
         st.session_state["wo_manager_expanded"] = False
     elif mode == "edit":
         if _EXPANDER_SUPPORTS_ON_CHANGE:
-            st.session_state["agr_hist_exp"] = True
-            st.session_state["agr_detailed_cost_exp"] = False
-            st.session_state["agr_backup_restore_exp"] = False
-            st.session_state["agr_changes_exp"] = False
+            st.session_state[_exp_key("agr_hist_exp")] = True
+            st.session_state[_exp_key("agr_detailed_cost_exp")] = False
+            st.session_state[_exp_key("agr_backup_restore_exp")] = False
+            st.session_state[_exp_key("agr_changes_exp")] = False
         st.session_state["wo_manager_expanded"] = True
 
 
@@ -1482,6 +1580,49 @@ def _render_locked_section_bar(label: str, btn_key: str) -> None:
     ):
         _trigger_wo_workflow_lock_rule03()
         st.rerun()
+
+
+def _compute_default_copy_wo_segments(
+    src_wo_no: str,
+    history: List[Dict[str, Any]],
+) -> tuple[int, int, int, int]:
+    """
+    Compute the default (D, MM, YYYY, S) for copying a saved Work Order:
+    inspect all existing Work Orders in `history` and generate the next
+    sequential number after the latest existing Work Order.
+    """
+    return predict_next_wo_segments(history)
+
+
+def _check_copy_wo_uniqueness(
+    canonical_wo: str,
+    s_val: int,
+    history: List[Dict[str, Any]],
+) -> tuple[Optional[str], Optional[str]]:
+    """
+    Uniqueness check for Copy Work Order:
+    Allows keeping the same (D, MM, YYYY) prefix as the source Work Order when S is unique,
+    while blocking any duplicate full W.O. number (D-MM-YYYY-S) or duplicate serial S.
+    Returns (duplicate_full_wo, duplicate_s_holder_wo).
+    """
+    target_norm_low = normalize_wo_number_canonical(canonical_wo).lower()
+    dup_full: Optional[str] = None
+    dup_s_holder: Optional[str] = None
+    for rec in (history or []):
+        if not isinstance(rec, dict):
+            continue
+        raw_no = str(rec.get("wo_number", "")).strip()
+        if not raw_no:
+            continue
+        other_norm = normalize_wo_number_canonical(raw_no)
+        other_segs = parse_wo_number_segments(raw_no)
+        if dup_full is None and other_norm.lower() == target_norm_low:
+            dup_full = other_norm
+        if dup_s_holder is None and other_segs is not None and other_segs[3] == int(s_val):
+            dup_s_holder = other_norm
+        if dup_full and dup_s_holder:
+            break
+    return dup_full, dup_s_holder
 
 
 def _bind_wo_seg_numeric_guard(
@@ -5232,6 +5373,7 @@ def _enter_manager_qty_edit_mode(sel_rec: Dict[str, Any]) -> None:
     st.session_state["manager_edit_wo_id"] = wo_id
     st.session_state["is_editing_wo"] = True
     st.session_state["is_creating_wo"] = False
+    st.session_state["agr_wo_copy_panel_open"] = False
     st.session_state["wo_manager_expanded"] = True
     st.session_state["_agr_pending_collapse_mode"] = "edit"
     st.session_state["manager_edit_snapshot"] = copy.deepcopy(meta_snap)
@@ -6853,6 +6995,242 @@ def _show_delete_wo_dialog() -> None:
             st.rerun()
 
 
+def _dismiss_copy_wo_modal() -> None:
+    """Close the Copy Work Order popup dialog cleanly."""
+    st.session_state["agr_wo_copy_panel_open"] = False
+
+
+@st.dialog(
+    "📋 نسخ أمر شغل (Copy Work Order)",
+    width="medium",
+    dismissible=True,
+    on_dismiss=_dismiss_copy_wo_modal,
+)
+def _show_copy_wo_dialog() -> None:
+    """Centered popup dialog for copying a saved Work Order with default S + 1 and Rule_03/Rule_01."""
+    if not st.session_state.get("agr_wo_copy_panel_open", False):
+        return
+    history = get_wo_history()
+    if not history:
+        st.session_state["agr_wo_copy_panel_open"] = False
+        st.info("ℹ️ لا توجد أوامر شغل محفوظة للنسخ منها حالياً.")
+        return
+
+    rev_history = list(reversed(history))
+    copy_src_options: List[str] = []
+    wo_by_label: Dict[str, Dict[str, Any]] = {}
+    for _idx_r, _rec_r in enumerate(rev_history):
+        _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}")
+        _site = str(_rec_r.get("project_site") or "—").strip() or "—"
+        _dt = str(_rec_r.get("issue_date") or "—")
+        _gt = round(clean_float(_rec_r.get("grand_total", 0.0)), 2)
+        _wdesc_raw = re.sub(r"\s+", " ", str(_rec_r.get("work_description") or "").strip())
+        if _wdesc_raw:
+            _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP  -  {_wdesc_raw}"
+        else:
+            _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP"
+        if _lbl in wo_by_label:
+            _lbl = f"{_lbl}  [{_rec_r.get('id', _idx_r)[-4:]}]"
+        copy_src_options.append(_lbl)
+        wo_by_label[_lbl] = _rec_r
+
+    if st.session_state.get("agr_wo_copy_src_select") not in copy_src_options:
+        _cur_mgr_lbl = str(st.session_state.get("agr_wo_mgr_select") or "")
+        st.session_state["agr_wo_copy_src_select"] = (
+            _cur_mgr_lbl if _cur_mgr_lbl in copy_src_options else copy_src_options[0]
+        )
+
+    st.markdown(
+        '<div style="font-size:0.84rem;font-weight:600;color:#475569;margin-bottom:8px;" dir="auto">'
+        'يتم توليد رقم تسلسلي تلقائي يلي آخر أمر شغل موجود، ويمكنك تعديله مع التحقق وفق Rule 3.'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    _copy_src_lbl = st.selectbox(
+        "📄 اختر أمر الشغل المراد النسخ منه (Source Work Order):",
+        options=copy_src_options,
+        key="agr_wo_copy_src_select",
+    )
+    _copy_src_rec = wo_by_label.get(_copy_src_lbl) or {}
+    _copy_src_no = str(_copy_src_rec.get("wo_number") or "")
+
+    if _copy_src_lbl != str(st.session_state.get("_agr_wo_copy_last_src_lbl") or ""):
+        _d0, _m0, _y0, _s0 = _compute_default_copy_wo_segments(_copy_src_no, history)
+        _nv = int(st.session_state.get("agr_wo_copy_seg_ver", 0)) + 1
+        st.session_state["agr_wo_copy_seg_ver"] = _nv
+        st.session_state["_agr_wo_copy_last_src_lbl"] = _copy_src_lbl
+        st.session_state[f"copy_wo_seg_d_v{_nv}"] = str(_d0)
+        st.session_state[f"copy_wo_seg_mm_v{_nv}"] = f"{_m0:02d}"
+        st.session_state[f"copy_wo_seg_yyyy_v{_nv}"] = str(_y0)
+        st.session_state[f"copy_wo_seg_s_v{_nv}"] = str(_s0)
+        st.rerun()
+
+    _cp_ver = int(st.session_state.get("agr_wo_copy_seg_ver", 0))
+    _cp_k_d = f"copy_wo_seg_d_v{_cp_ver}"
+    _cp_k_mm = f"copy_wo_seg_mm_v{_cp_ver}"
+    _cp_k_yyyy = f"copy_wo_seg_yyyy_v{_cp_ver}"
+    _cp_k_s = f"copy_wo_seg_s_v{_cp_ver}"
+    if _cp_k_s not in st.session_state:
+        _d0, _m0, _y0, _s0 = _compute_default_copy_wo_segments(_copy_src_no, history)
+        st.session_state[_cp_k_d] = str(_d0)
+        st.session_state[_cp_k_mm] = f"{_m0:02d}"
+        st.session_state[_cp_k_yyyy] = str(_y0)
+        st.session_state[_cp_k_s] = str(_s0)
+
+    st.markdown(
+        '<div style="font-size:0.84rem;font-weight:700;color:#1e293b;margin:8px 0 4px 0;" dir="auto">'
+        '🔢 رقم أمر الشغل الجديد (New W.O. No. — D-MM-YYYY-S):'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.container(key="mgr_copy_wo_seg_input_row_frame"):
+        _sc_d, _sc_h1, _sc_m, _sc_h2, _sc_y, _sc_h3, _sc_s = st.columns(
+            [1.0, 0.25, 1.0, 0.25, 1.45, 0.25, 1.35],
+            gap="small",
+            vertical_alignment="center",
+        )
+        with _sc_d:
+            _cp_d_raw = st.text_input(
+                "D",
+                key=_cp_k_d,
+                max_chars=2,
+                placeholder="D",
+                label_visibility="collapsed",
+            )
+        with _sc_h1:
+            st.markdown('<div style="text-align:center;font-weight:800;color:#64748b;">-</div>', unsafe_allow_html=True)
+        with _sc_m:
+            _cp_mm_raw = st.text_input(
+                "MM",
+                key=_cp_k_mm,
+                max_chars=2,
+                placeholder="MM",
+                label_visibility="collapsed",
+            )
+        with _sc_h2:
+            st.markdown('<div style="text-align:center;font-weight:800;color:#64748b;">-</div>', unsafe_allow_html=True)
+        with _sc_y:
+            _cp_yyyy_raw = st.text_input(
+                "YYYY",
+                key=_cp_k_yyyy,
+                max_chars=4,
+                placeholder="YYYY",
+                label_visibility="collapsed",
+            )
+        with _sc_h3:
+            st.markdown('<div style="text-align:center;font-weight:800;color:#64748b;">-</div>', unsafe_allow_html=True)
+        with _sc_s:
+            _cp_s_raw = st.text_input(
+                "S",
+                key=_cp_k_s,
+                max_chars=6,
+                placeholder="S",
+                label_visibility="collapsed",
+            )
+
+    _cp_live_segs, _cp_live_errs = validate_wo_segment_inputs(
+        _cp_d_raw, _cp_mm_raw, _cp_yyyy_raw, _cp_s_raw
+    )
+    if _cp_live_segs is not None and not _cp_live_errs:
+        _cp_preview_no = format_wo_number_canonical(*_cp_live_segs)
+        _cp_live_dup_f, _cp_live_dup_s = check_wo_number_uniqueness(
+            _cp_preview_no, _cp_live_segs[3], history
+        )
+        if _cp_live_dup_f or _cp_live_dup_s:
+            _dup_holder_lbl = _cp_live_dup_f or _cp_live_dup_s
+            st.markdown(
+                f'<div style="display:inline-flex;align-items:center;gap:8px;padding:5px 12px;border-radius:8px;'
+                f'background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:0.82rem;font-weight:700;margin:8px 0;" dir="auto">'
+                f'<span>⚠️ مكرر:</span>'
+                f'<span dir="ltr" style="font-family:monospace;">{html.escape(_cp_preview_no)}</span>'
+                f'<span>(مستخدم في {html.escape(str(_dup_holder_lbl))})</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f'<div style="display:inline-flex;align-items:center;gap:8px;padding:5px 12px;border-radius:8px;'
+                f'background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;font-size:0.82rem;font-weight:700;margin:8px 0;" dir="auto">'
+                f'<span>✅ الرقم الجديد جاهز:</span>'
+                f'<span dir="ltr" style="font-family:monospace;">{html.escape(_cp_preview_no)}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+    st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
+    _cp_b1, _cp_b2 = st.columns([1.65, 1.0], vertical_alignment="center")
+    with _cp_b1:
+        if st.button(
+            "📋 تأكيد النسخ (Copy Work Order)",
+            key="agr_wo_copy_confirm_btn",
+            type="primary",
+            **_BTN_STRETCH_KWARGS,
+        ):
+            _sub_segs, _sub_errs = validate_wo_segment_inputs(
+                _cp_d_raw, _cp_mm_raw, _cp_yyyy_raw, _cp_s_raw
+            )
+            if _sub_errs or _sub_segs is None:
+                st.session_state["_agr_live_wo_rule03_modal"] = {
+                    "title": "⚠️ تنبيه — خطأ في رقم أمر الشغل الجديد (W.O No.)",
+                    "messages": list(_sub_errs or ["يرجى إدخال رقم أمر شغل صحيح بصيغة D-MM-YYYY-S."]),
+                    "focus_key": _cp_k_s,
+                }
+                st.rerun()
+            else:
+                _new_wo_no = format_wo_number_canonical(*_sub_segs)
+                _dup_full, _dup_s = check_wo_number_uniqueness(
+                    _new_wo_no, _sub_segs[3], history
+                )
+                if _dup_full:
+                    st.session_state["_agr_live_wo_rule03_modal"] = {
+                        "title": "⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
+                        "messages": [
+                            f"يوجد تكرار في رقم الـ W.O — الرقم '{_new_wo_no}' مستخدم بالفعل في أمر الشغل '{_dup_full}'، يرجى تعديله بصورة صحيحة."
+                        ],
+                        "focus_key": _cp_k_s,
+                    }
+                    st.rerun()
+                elif _dup_s:
+                    st.session_state["_agr_live_wo_rule03_modal"] = {
+                        "title": "⚠️ تنبيه — يوجد تكرار في رقم الـ W.O",
+                        "messages": [
+                            f"يوجد تكرار في رقم الـ W.O — التسلسل (S = {_sub_segs[3]}) مستخدم بالفعل في أمر الشغل '{_dup_s}'، يرجى تعديله بصورة صحيحة."
+                        ],
+                        "focus_key": _cp_k_s,
+                    }
+                    st.rerun()
+                else:
+                    _copied_raw = copy.deepcopy(_copy_src_rec)
+                    _copied_raw["id"] = ""
+                    _copied_raw["wo_number"] = _new_wo_no
+                    _copied_raw["actual_work_order_value"] = None
+                    _now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                    _copied_raw["created_at"] = _now_ts
+                    _copied_raw["updated_at"] = _now_ts
+                    _copied_rec = migrate_wo_record(_copied_raw) or _copied_raw
+                    history.append(_copied_rec)
+                    history = persist_wo_history(history)
+                    st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(history)
+                    st.session_state["agr_wo_copy_panel_open"] = False
+                    st.session_state["_agr_reselect_wo_id"] = str(_copied_rec.get("id") or "")
+                    st.session_state["_agr_scroll_target"] = "wo_mgr"
+                    show_success_banner(
+                        f"تم النسخ بنجاح — تم إنشاء أمر الشغل '{_new_wo_no}' من '{_copy_src_no}'",
+                        scope="screen",
+                    )
+                    st.rerun()
+    with _cp_b2:
+        if st.button(
+            "✖️ إلغاء",
+            key="agr_wo_copy_cancel_btn",
+            **_BTN_STRETCH_KWARGS,
+        ):
+            st.session_state["agr_wo_copy_panel_open"] = False
+            st.rerun()
+
+
 def _dismiss_wo_preview_modal() -> None:
     """Close the Saved Work Order preview modal."""
     st.session_state["agr_wo_mgr_preview_rec"] = None
@@ -7029,20 +7407,29 @@ def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
     ws_sum["A1"].alignment = wrap_left
     ws_sum.row_dimensions[1].height = 26
 
+    wo_tot_row = len(agr_items) + 2
+    cp_tot_row = len(cp_items) + 2
+
+    wo_cnt_formula: Any = f"=COUNTA('Work Order Items'!B2:B{wo_tot_row - 1})" if agr_items else 0
+    cp_cnt_formula: Any = f"=COUNTA('Cost Plus Items'!B2:B{cp_tot_row - 1})" if cp_items else 0
+    wo_sub_formula: Any = f"='Work Order Items'!G{wo_tot_row}" if agr_items else 0.0
+    cp_sub_formula: Any = f"='Cost Plus Items'!F{cp_tot_row}" if cp_items else 0.0
+
     meta_rows = [
-        ("Work Order Name / No.", str(wo_rec.get("wo_number") or "—").strip() or "—", False),
-        ("Project / Site", str(wo_rec.get("project_site") or "—").strip() or "—", False),
-        ("Contractor / Company", str(wo_rec.get("contractor") or "—").strip() or "—", False),
-        ("Issue Date", str(wo_rec.get("issue_date") or "—").strip() or "—", False),
-        ("Execution Duration", str(wo_rec.get("duration") or "—").strip() or "—", False),
+        ("W.O No.", str(wo_rec.get("wo_number") or "—").strip() or "—", False),
+        ("Issued Date", str(wo_rec.get("issue_date") or "—").strip() or "—", False),
+        ("Project Name", str(wo_rec.get("project_site") or "—").strip() or "—", False),
+        ("Contractor", str(wo_rec.get("contractor") or "—").strip() or "—", False),
+        ("Location", str(wo_rec.get("location") or "—").strip() or "—", False),
+        ("Duration", str(wo_rec.get("duration") or "—").strip() or "—", False),
         ("Status", "Saved", False),
         ("Updated At", str(wo_rec.get("updated_at") or wo_rec.get("created_at") or "—").strip() or "—", False),
-        ("Work Description / Scope", str(wo_rec.get("work_description") or "—").strip() or "—", False),
-        ("Work Order Items Count", len(agr_items), False),
-        ("Cost Plus Items Count", len(cp_items), False),
-        ("Work Order Items Subtotal (EGP)", agr_subtotal, True),
-        ("Cost Plus Items Subtotal (EGP)", cp_subtotal, True),
-        ("Grand Total (EGP)", grand_total, True),
+        ("Work Description / Scope of Work", str(wo_rec.get("work_description") or "—").strip() or "—", False),
+        ("Work Order Items Count", wo_cnt_formula, False),
+        ("Cost Plus Items Count", cp_cnt_formula, False),
+        ("Work Order Items Subtotal (EGP)", wo_sub_formula, True),
+        ("Cost Plus Items Subtotal (EGP)", cp_sub_formula, True),
+        ("Grand Total (EGP)", "=ROUND(B14+B15,2)", True),
     ]
     for r_idx, (lbl, val, is_money) in enumerate(meta_rows, start=3):
         c_lbl = ws_sum.cell(row=r_idx, column=1, value=lbl)
@@ -7077,7 +7464,6 @@ def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
     for row_i, it in enumerate(agr_items, start=2):
         q_v = round(clean_float(it.get("W.O Qty", 0.0)), 2)
         p_v = round(clean_float(it.get("Unit_Price", 0.0)), 2)
-        t_v = round(clean_float(it.get("Total_Price", q_v * p_v)), 2)
         vals = [
             clean_cell_str(it.get("Item_Code", "")),
             clean_cell_str(it.get("Description", "")),
@@ -7085,7 +7471,7 @@ def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
             clean_cell_str(it.get("Rate_Type", "")) or "—",
             q_v,
             p_v,
-            t_v,
+            f"=ROUND(E{row_i}*F{row_i},2)",
         ]
         for c_i, v in enumerate(vals, start=1):
             cell = ws_wo.cell(row=row_i, column=c_i, value=v)
@@ -7130,14 +7516,13 @@ def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
         for row_i, it in enumerate(cp_items, start=2):
             q_v = round(clean_float(it.get("W.O Qty", 0.0)), 2)
             p_v = round(clean_float(it.get("Unit_Price", 0.0)), 2)
-            t_v = round(clean_float(it.get("Total_Price", q_v * p_v)), 2)
             vals = [
                 clean_cell_str(it.get("Item_Code", "")) or f"CP-{row_i - 1}",
                 clean_cell_str(it.get("Description", "")),
                 clean_cell_str(it.get("Unit", "")) or "—",
                 q_v,
                 p_v,
-                t_v,
+                f"=ROUND(D{row_i}*E{row_i},2)",
             ]
             for c_i, v in enumerate(vals, start=1):
                 cell = ws_cp.cell(row=row_i, column=c_i, value=v)
@@ -10519,6 +10904,10 @@ def render_agreement_wo_section() -> None:
         st.session_state["is_creating_wo"] = False
     if "is_editing_wo" not in st.session_state:
         st.session_state["is_editing_wo"] = False
+    if "agr_wo_copy_panel_open" not in st.session_state:
+        st.session_state["agr_wo_copy_panel_open"] = False
+    if "agr_wo_copy_seg_ver" not in st.session_state:
+        st.session_state["agr_wo_copy_seg_ver"] = 0
     if "show_cancel_wo_creation_modal" not in st.session_state:
         st.session_state["show_cancel_wo_creation_modal"] = False
     if "play_cancel_wo_creation_beep" not in st.session_state:
@@ -10601,6 +10990,7 @@ def render_agreement_wo_section() -> None:
             _loaded_ps = str(_rec.get("project_site") or "").strip()
             st.session_state["agr_wo_project_site_input"] = _loaded_ps if _loaded_ps else _PROJECT_NONE_OPTION
             st.session_state["agr_wo_contractor_input"] = _rec.get("contractor", "")
+            st.session_state["agr_wo_location_input"] = _rec.get("location", "")
             st.session_state["agr_wo_duration_input"] = _rec.get("duration", "")
             st.session_state["agr_wo_work_desc"] = _rec.get("work_description", "")
             st.session_state["agr_wo_notes_input"] = str(_rec.get("notes") or "")
@@ -10715,13 +11105,14 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
+        st.session_state["agr_wo_location_input"] = ""
         st.session_state["agr_wo_duration_input"] = ""
         st.session_state["agr_wo_work_desc"] = ""
         st.session_state["agr_wo_notes_input"] = ""
         st.session_state["agr_wo_ai_applied_notice"] = ""
         _clear_wo_ai_proposals()
         if _EXPANDER_SUPPORTS_ON_CHANGE:
-            st.session_state["agr_hist_exp"] = True
+            st.session_state[_exp_key("agr_hist_exp")] = True
         st.session_state["_agr_scroll_target"] = "wo_mgr"
 
     if st.session_state.pop("_agr_pending_wo_reset_after_save", False):
@@ -10757,6 +11148,7 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_issue_date_input"] = datetime.date.today()
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
+        st.session_state["agr_wo_location_input"] = ""
         st.session_state["agr_wo_duration_input"] = ""
         st.session_state["agr_wo_work_desc"] = ""
         st.session_state["agr_wo_notes_input"] = ""
@@ -10854,7 +11246,8 @@ def render_agreement_wo_section() -> None:
             f"⚠️ **{len(chg_df_live)} change(s) detected in the Agreement Excel file compared to the previous cached version!** "
             "Review the details below."
         )
-        _enforce_locked_expander_state("agr_changes_exp", allow_in_edit=False)
+        _chg_ek = _exp_key("agr_changes_exp")
+        _enforce_locked_expander_state(_chg_ek, allow_in_edit=False)
         if _wo_any_focus_lock:
             _render_locked_section_bar(
                 f"🔎 View Detected Changes ({len(chg_df_live)} change(s))",
@@ -10863,12 +11256,12 @@ def render_agreement_wo_section() -> None:
         else:
             chg_exp_kwargs: Dict[str, Any] = {"expanded": False}
             if _EXPANDER_SUPPORTS_ON_CHANGE:
-                chg_exp_kwargs["key"] = "agr_changes_exp"
+                chg_exp_kwargs["key"] = _chg_ek
                 chg_exp_kwargs["on_change"] = _on_locked_expander_change
-                chg_exp_kwargs["args"] = ("agr_changes_exp",)
+                chg_exp_kwargs["args"] = (_chg_ek,)
                 chg_exp_kwargs["kwargs"] = {"allow_in_edit": False}
             with st.expander(f"🔎 View Detected Changes ({len(chg_df_live)} change(s))", **chg_exp_kwargs):
-                if (not _EXPANDER_SUPPORTS_ON_CHANGE) or st.session_state.get("agr_changes_exp", False):
+                if (not _EXPANDER_SUPPORTS_ON_CHANGE) or st.session_state.get(_chg_ek, False):
                     st.dataframe(chg_df_live, hide_index=True, **_DF_STRETCH_KWARGS)
                     if st.button(
                         "✔️ Dismiss Changes Banner",
@@ -11716,6 +12109,21 @@ def render_agreement_wo_section() -> None:
             if _wo_any_focus_lock:
                 _trigger_wo_workflow_lock_rule03()
                 st.rerun()
+            _saved_projects_precheck = [
+                str(p).strip() for p in (get_projects_list() or []) if str(p).strip()
+            ]
+            if not _saved_projects_precheck:
+                st.session_state["wo_package_panel_open"] = False
+                st.session_state["is_creating_wo"] = False
+                st.session_state["_agr_live_wo_rule03_modal"] = {
+                    "title": "⚠️ تنبيه — يتعذّر إنشاء أمر شغل جديد",
+                    "messages": [
+                        "يتعذّر المتابعة وإنشاء أمر شغل جديد (Work Order) لعدم وجود أسماء مشاريع محفوظة في النظام.",
+                        "يرجى تسجيل وحفظ مشروع واحد على الأقل أولاً، ثم إعادة المحاولة.",
+                    ],
+                    "focus_key": "",
+                }
+                st.rerun()
             st.session_state["wo_package_panel_open"] = True
             st.session_state["is_creating_wo"] = True
             st.session_state["is_editing_wo"] = False
@@ -11967,42 +12375,85 @@ def render_agreement_wo_section() -> None:
             opacity: 0 !important;
             pointer-events: none !important;
         }
+        /* Global Auto-Scroll on Expand: consistent top offset for all collapsible section anchors */
+        [data-testid="stExpander"],
+        [data-testid="stExpander"] details,
+        [data-testid="stExpander"] summary {
+            scroll-margin-top: 72px !important;
+        }
         /* Saved Work Orders Manager, Detailed Estimated Cost & Backup/Restore Expanders — Compact Crisp White Header */
-        .st-key-agr_hist_exp[data-testid="stExpander"],
-        .st-key-agr_hist_exp [data-testid="stExpander"],
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"],
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"],
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"],
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"],
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"],
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"],
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"],
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"],
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"],
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] {
             border: 2px solid #cbd5e1 !important;
             border-radius: 10px !important;
             overflow: hidden !important;
         }
-        .st-key-agr_hist_exp {
+        [class*="st-key-agr_hist_exp"] {
             margin-bottom: 4px !important;
             scroll-margin-top: 72px !important;
         }
-        /* Stylish Red 'Create new Work Order' Button on Opposite Side (Left) */
+        /* Hero 3D Animated 8-Color Spectrum 'Create new Work Order' Button */
+        @keyframes agrCreateWoPrism {
+            0%   { background-position: 0% 0%, 0% 50%; }
+            50%  { background-position: 0% 0%, 100% 50%; }
+            100% { background-position: 0% 0%, 0% 50%; }
+        }
         .st-key-agr_create_new_wo_btn button {
-            background: #DC2626 !important;
+            background:
+                linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.06) 45%, rgba(0, 0, 0, 0.22) 100%),
+                linear-gradient(110deg, #E11D48 0%, #F97316 14%, #FACC15 28%, #22C55E 42%, #06B6D4 56%, #4F46E5 72%, #C026D3 86%, #FB7185 100%) !important;
+            background-size: 100% 100%, 240% 240% !important;
+            animation: agrCreateWoPrism 7s ease-in-out infinite !important;
             color: #FFFFFF !important;
-            border: 1.5px solid #991B1B !important;
+            border-top: 2.5px solid rgba(255, 255, 255, 0.75) !important;
+            border-left: 2px solid rgba(251, 113, 133, 0.70) !important;
+            border-right: 2px solid rgba(192, 38, 211, 0.70) !important;
+            border-bottom: 6px solid #090D1A !important;
             font-weight: 900 !important;
-            font-size: 0.90rem !important;
-            letter-spacing: 0.015em !important;
-            border-radius: 10px !important;
-            min-height: 40px !important;
-            box-shadow: 0 6px 18px rgba(220, 38, 38, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
-            transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease !important;
+            font-size: 1.12rem !important;
+            letter-spacing: 0.025em !important;
+            border-radius: 14px !important;
+            min-height: 50px !important;
+            padding: 0.45rem 1.25rem !important;
+            box-shadow:
+                0 6px 0 #090D1A,
+                0 12px 28px rgba(225, 29, 72, 0.40),
+                0 6px 20px rgba(79, 70, 229, 0.40),
+                inset 0 2px 1px rgba(255, 255, 255, 0.50),
+                inset 0 -3px 7px rgba(0, 0, 0, 0.34) !important;
+            transition: transform 0.14s ease, filter 0.16s ease, box-shadow 0.14s ease !important;
+        }
+        .st-key-agr_create_new_wo_btn button p,
+        .st-key-agr_create_new_wo_btn button span {
+            color: #FFFFFF !important;
+            font-weight: 900 !important;
+            font-size: 1.12rem !important;
+            letter-spacing: 0.025em !important;
+            text-shadow: 0 2px 6px rgba(0, 0, 0, 0.80), 0 0 2px rgba(0, 0, 0, 0.90) !important;
         }
         .st-key-agr_create_new_wo_btn button:hover:not(:disabled),
         .st-key-agr_create_new_wo_btn button:focus-visible:not(:disabled) {
-            background: #B91C1C !important;
-            border-color: #FCA5A5 !important;
+            filter: brightness(1.10) saturate(1.16) !important;
             color: #FFFFFF !important;
-            transform: translateY(-1px) !important;
-            box-shadow: 0 8px 22px rgba(220, 38, 38, 0.52) !important;
+            transform: translateY(-2px) !important;
+            box-shadow:
+                0 8px 0 #090D1A,
+                0 16px 32px rgba(192, 38, 211, 0.52),
+                0 6px 22px rgba(249, 115, 22, 0.42),
+                inset 0 2px 1px rgba(255, 255, 255, 0.58),
+                inset 0 -3px 7px rgba(0, 0, 0, 0.28) !important;
+        }
+        .st-key-agr_create_new_wo_btn button:active:not(:disabled) {
+            transform: translateY(3px) !important;
+            box-shadow:
+                0 2px 0 #090D1A,
+                0 4px 10px rgba(0, 0, 0, 0.50),
+                inset 0 2px 5px rgba(0, 0, 0, 0.35) !important;
         }
         .st-key-agr_create_new_wo_btn button:disabled {
             background: rgba(30, 41, 59, 0.72) !important;
@@ -12012,22 +12463,37 @@ def render_agreement_wo_section() -> None:
             opacity: 0.62 !important;
             cursor: not-allowed !important;
         }
-        /* Compact 'Cancel Creation of Work Order' Button beside 'Create new Work Order' */
+        .st-key-agr_create_new_wo_btn button:disabled p,
+        .st-key-agr_create_new_wo_btn button:disabled span {
+            color: #94a3b8 !important;
+            text-shadow: none !important;
+        }
+        /* Standard Clean 'Cancel Creation of Work Order' Button beside 'Create new Work Order' */
         .st-key-agr_cancel_create_wo_btn button {
-            background: linear-gradient(135deg, #991b1b 0%, #7f1d1d 100%) !important;
-            color: #ffffff !important;
-            border: 1.5px solid #fca5a5 !important;
-            font-weight: 900 !important;
-            font-size: 0.84rem !important;
-            border-radius: 10px !important;
-            min-height: 40px !important;
-            box-shadow: 0 5px 16px rgba(153, 27, 27, 0.36) !important;
-            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
+            background: #991B1B !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #FCA5A5 !important;
+            font-weight: 800 !important;
+            font-size: 1.00rem !important;
+            letter-spacing: 0.015em !important;
+            border-radius: 12px !important;
+            min-height: 48px !important;
+            padding: 0.45rem 1.05rem !important;
+            box-shadow: 0 4px 12px rgba(153, 27, 27, 0.32) !important;
+            transition: transform 0.12s ease, background 0.14s ease, box-shadow 0.14s ease !important;
+        }
+        .st-key-agr_cancel_create_wo_btn button p,
+        .st-key-agr_cancel_create_wo_btn button span {
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+            font-size: 1.00rem !important;
+            letter-spacing: 0.015em !important;
         }
         .st-key-agr_cancel_create_wo_btn button:hover:not(:disabled) {
-            filter: brightness(1.12) !important;
+            background: #B91C1C !important;
+            border-color: #FECACA !important;
             transform: translateY(-1px) !important;
-            box-shadow: 0 7px 20px rgba(220, 38, 38, 0.50) !important;
+            box-shadow: 0 6px 16px rgba(185, 28, 28, 0.44) !important;
         }
         .st-key-agr_cancel_create_wo_btn button:disabled {
             background: rgba(30, 41, 59, 0.72) !important;
@@ -12036,6 +12502,10 @@ def render_agreement_wo_section() -> None:
             box-shadow: none !important;
             opacity: 0.52 !important;
             cursor: not-allowed !important;
+        }
+        .st-key-agr_cancel_create_wo_btn button:disabled p,
+        .st-key-agr_cancel_create_wo_btn button:disabled span {
+            color: #94a3b8 !important;
         }
         /* Distinct 3D Emerald-Teal Button for 'ادارة اسماء المشاريع' in Top Action Row */
         .st-key-agr_open_projects_mgr_btn button {
@@ -12279,29 +12749,29 @@ def render_agreement_wo_section() -> None:
             color: #FBBF24 !important;
             font-weight: 800 !important;
         }
-        .st-key-agr_detailed_cost_exp {
+        [class*="st-key-agr_detailed_cost_exp"] {
             margin-top: 4px !important;
             margin-bottom: 4px !important;
         }
-        .st-key-agr_backup_restore_exp {
+        [class*="st-key-agr_backup_restore_exp"] {
             margin-top: 4px !important;
         }
-        .st-key-agr_hist_exp[data-testid="stExpander"] details:not([open]),
-        .st-key-agr_hist_exp [data-testid="stExpander"] details:not([open]),
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] details:not([open]),
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] details:not([open]),
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] details:not([open]),
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] details:not([open]),
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details:not([open]) {
             background: #ffffff !important;
             background-color: #ffffff !important;
         }
-        .st-key-agr_hist_exp[data-testid="stExpander"] summary,
-        .st-key-agr_hist_exp [data-testid="stExpander"] summary,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary {
             background: #ffffff !important;
             background-color: #ffffff !important;
@@ -12314,45 +12784,45 @@ def render_agreement_wo_section() -> None:
             padding: 0.28rem 0.85rem !important;
             border-radius: 8px !important;
         }
-        .st-key-agr_hist_exp[data-testid="stExpander"] details[open] > summary,
-        .st-key-agr_hist_exp [data-testid="stExpander"] details[open] > summary,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] details[open] > summary,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] details[open] > summary,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] details[open] > summary,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] details[open] > summary,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] details[open] > summary,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] details[open] > summary {
             border-bottom: 1.5px solid #cbd5e1 !important;
             border-radius: 8px 8px 0 0 !important;
         }
-        .st-key-agr_hist_exp[data-testid="stExpander"] summary:hover,
-        .st-key-agr_hist_exp [data-testid="stExpander"] summary:hover,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary:hover,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary:hover,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary:hover,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary:hover,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary:hover {
             background: #f1f5f9 !important;
             background-color: #f1f5f9 !important;
             color: #000000 !important;
         }
-        .st-key-agr_hist_exp[data-testid="stExpander"] summary p,
-        .st-key-agr_hist_exp[data-testid="stExpander"] summary span,
-        .st-key-agr_hist_exp[data-testid="stExpander"] summary div,
-        .st-key-agr_hist_exp [data-testid="stExpander"] summary p,
-        .st-key-agr_hist_exp [data-testid="stExpander"] summary span,
-        .st-key-agr_hist_exp [data-testid="stExpander"] summary div,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary p,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary span,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary div,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary p,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary span,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary div,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary p,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary span,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary div,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary p,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary span,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary div,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary p,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary span,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary p,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary span,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary div,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary p,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary span,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary div,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary p,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary span,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary div,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary p,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary span,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary div,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary p,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary span,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary div,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary p,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary span,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary div {
@@ -12363,12 +12833,12 @@ def render_agreement_wo_section() -> None:
             margin: 0 !important;
             padding: 0 !important;
         }
-        .st-key-agr_hist_exp[data-testid="stExpander"] summary svg,
-        .st-key-agr_hist_exp [data-testid="stExpander"] summary svg,
-        .st-key-agr_detailed_cost_exp[data-testid="stExpander"] summary svg,
-        .st-key-agr_detailed_cost_exp [data-testid="stExpander"] summary svg,
-        .st-key-agr_backup_restore_exp[data-testid="stExpander"] summary svg,
-        .st-key-agr_backup_restore_exp [data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_detailed_cost_exp"][data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_detailed_cost_exp"] [data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_backup_restore_exp"][data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_backup_restore_exp"] [data-testid="stExpander"] summary svg,
         .st-key-agr_saved_wo_expander_wrap [data-testid="stExpander"] summary svg {
             color: #000000 !important;
             fill: #000000 !important;
@@ -12708,7 +13178,9 @@ def render_agreement_wo_section() -> None:
             font-weight: 700 !important;
         }
         div[class*="st-key-agr_wo_mgr_dl_"] button,
-        .st-key-agr_wo_mgr_export_selected_xlsx_btn button {
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button,
+        .st-key-agr_dc_dl_excel_btn button,
+        .st-key-agr_dc_dl_pdf_btn button {
             background: #DC2626 !important;
             background-color: #DC2626 !important;
             color: #FFFFFF !important;
@@ -12719,7 +13191,9 @@ def render_agreement_wo_section() -> None:
             transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
         }
         div[class*="st-key-agr_wo_mgr_dl_"] button:hover:not(:disabled),
-        .st-key-agr_wo_mgr_export_selected_xlsx_btn button:hover:not(:disabled) {
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button:hover:not(:disabled),
+        .st-key-agr_dc_dl_excel_btn button:hover:not(:disabled),
+        .st-key-agr_dc_dl_pdf_btn button:hover:not(:disabled) {
             background: #B91C1C !important;
             background-color: #B91C1C !important;
             border-color: #450A0A !important;
@@ -12729,7 +13203,55 @@ def render_agreement_wo_section() -> None:
         div[class*="st-key-agr_wo_mgr_dl_"] button p,
         div[class*="st-key-agr_wo_mgr_dl_"] button span,
         .st-key-agr_wo_mgr_export_selected_xlsx_btn button p,
-        .st-key-agr_wo_mgr_export_selected_xlsx_btn button span {
+        .st-key-agr_wo_mgr_export_selected_xlsx_btn button span,
+        .st-key-agr_dc_dl_excel_btn button p,
+        .st-key-agr_dc_dl_excel_btn button span,
+        .st-key-agr_dc_dl_pdf_btn button p,
+        .st-key-agr_dc_dl_pdf_btn button span {
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+        }
+        .st-key-agr_dc_open_new_proj_btn button {
+            background: #1D4ED8 !important;
+            background-color: #1D4ED8 !important;
+            color: #FFFFFF !important;
+            border: 2px solid #1E3A8A !important;
+            border-radius: 9px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 3px 10px rgba(29, 78, 216, 0.28) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_dc_open_new_proj_btn button:hover:not(:disabled) {
+            background: #1E40AF !important;
+            background-color: #1E40AF !important;
+            border-color: #172554 !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_dc_open_new_proj_btn button p,
+        .st-key-agr_dc_open_new_proj_btn button span {
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+        }
+        .st-key-agr_dc_close_btn button {
+            background: #334155 !important;
+            background-color: #334155 !important;
+            color: #FFFFFF !important;
+            border: 2px solid #1E293B !important;
+            border-radius: 9px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.28) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_dc_close_btn button:hover:not(:disabled) {
+            background: #1E293B !important;
+            background-color: #1E293B !important;
+            border-color: #0F172A !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_dc_close_btn button p,
+        .st-key-agr_dc_close_btn button span {
             color: #FFFFFF !important;
             font-weight: 700 !important;
         }
@@ -12754,8 +13276,38 @@ def render_agreement_wo_section() -> None:
             color: inherit !important;
             font-weight: 700 !important;
         }
-        /* Unified Disabled Gray State for Work Orders Manager Action Buttons (Edit, Download Excel, Download PDF, Close, Delete) */
+        div[class*="st-key-agr_wo_mgr_copy_"] button {
+            background: rgba(2, 132, 199, 0.22) !important;
+            color: #BAE6FD !important;
+            border: 2px solid #0284C7 !important;
+            border-radius: 9px !important;
+            font-weight: 800 !important;
+            box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.20) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
+        }
+        div[class*="st-key-agr_wo_mgr_copy_"] button:hover:not(:disabled) {
+            background: #0284C7 !important;
+            border-color: #38BDF8 !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.36) !important;
+            transform: translateY(-1px) !important;
+        }
+        div[class*="st-key-agr_wo_mgr_copy_"] button p,
+        div[class*="st-key-agr_wo_mgr_copy_"] button span {
+            color: inherit !important;
+            font-weight: 800 !important;
+        }
+        .st-key-mgr_copy_wo_panel {
+            background: rgba(15, 23, 42, 0.86) !important;
+            border: 2px solid #38BDF8 !important;
+            border-radius: 12px !important;
+            padding: 12px 14px !important;
+            margin-top: 10px !important;
+            box-shadow: 0 6px 20px rgba(2, 132, 199, 0.28) !important;
+        }
+        /* Unified Disabled Gray State for Work Orders Manager Action Buttons (Edit, Copy, Download Excel, Download PDF, Close, Delete) */
         div[class*="st-key-agr_wo_mgr_edit_"] button:disabled,
+        div[class*="st-key-agr_wo_mgr_copy_"] button:disabled,
         div[class*="st-key-agr_wo_mgr_dl_"] button:disabled,
         div[class*="st-key-agr_wo_mgr_close_"] button:disabled,
         div[class*="st-key-agr_wo_mgr_del_"] button:disabled {
@@ -12770,6 +13322,8 @@ def render_agreement_wo_section() -> None:
         }
         div[class*="st-key-agr_wo_mgr_edit_"] button:disabled p,
         div[class*="st-key-agr_wo_mgr_edit_"] button:disabled span,
+        div[class*="st-key-agr_wo_mgr_copy_"] button:disabled p,
+        div[class*="st-key-agr_wo_mgr_copy_"] button:disabled span,
         div[class*="st-key-agr_wo_mgr_dl_"] button:disabled p,
         div[class*="st-key-agr_wo_mgr_dl_"] button:disabled span,
         div[class*="st-key-agr_wo_mgr_close_"] button:disabled p,
@@ -12872,21 +13426,49 @@ def render_agreement_wo_section() -> None:
             padding: 0.75rem 0.95rem 0.85rem 0.95rem !important;
             margin-top: 0.25rem !important;
         }
+        .st-key-agr_dc_top_bar [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-end !important;
+            gap: 8px !important;
+        }
+        .st-key-agr_dc_top_bar [data-testid="stColumn"] {
+            min-width: 0 !important;
+        }
+        .st-key-agr_dc_top_bar [data-testid="stColumn"] [data-testid="stVerticalBlock"],
+        .st-key-agr_dc_top_bar [data-testid="stColumn"] [data-testid="stElementContainer"],
+        .st-key-agr_dc_top_bar [data-testid="stColumn"] [data-testid="stMarkdownContainer"] {
+            min-width: 0 !important;
+            max-width: 100% !important;
+            margin-bottom: 0 !important;
+        }
         .st-key-agr_detailed_cost_section .dc-summary-pill {
             display: flex;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
+            gap: 6px;
+            width: 100%;
+            max-width: 100%;
+            height: 40px;
             min-height: 40px;
-            padding: 6px 14px;
-            border-radius: 8px;
+            padding: 0 10px;
+            margin: 0;
+            border-radius: 9px;
             background: rgba(30, 58, 138, 0.32);
             border: 1px solid rgba(96, 165, 250, 0.50);
             color: #e0f2fe;
-            font-size: 0.85rem;
+            font-size: 0.78rem;
             font-weight: 800;
+            white-space: nowrap;
+            overflow: hidden;
             box-sizing: border-box;
+        }
+        .st-key-agr_detailed_cost_section .dc-summary-pill > span {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
         }
         .dc-cost-table-wrap {
             width: 100%;
@@ -12935,11 +13517,18 @@ def render_agreement_wo_section() -> None:
             text-align: center;
             white-space: nowrap;
         }
+        table.dc-cost-table td.dc-loc {
+            text-align: start;
+            white-space: normal;
+            word-break: break-word;
+            min-width: 110px;
+            max-width: 175px;
+        }
         table.dc-cost-table td.dc-desc {
             text-align: start;
             white-space: normal;
             word-break: break-word;
-            min-width: 180px;
+            min-width: 145px;
         }
         table.dc-cost-table tbody tr.dc-subtotal-row td {
             background: rgba(217, 119, 6, 0.20);
@@ -13289,7 +13878,8 @@ def render_agreement_wo_section() -> None:
             padding: 0;
         }
         .st-key-wo_seg_input_row_frame,
-        .st-key-mgr_wo_seg_input_row_frame {
+        .st-key-mgr_wo_seg_input_row_frame,
+        .st-key-mgr_copy_wo_seg_input_row_frame {
             max-width: 295px !important;
             background: rgba(15, 23, 42, 0.82) !important;
             border: 1.5px solid rgba(251, 191, 36, 0.75) !important;
@@ -13299,24 +13889,28 @@ def render_agreement_wo_section() -> None:
             box-sizing: border-box !important;
         }
         .st-key-wo_seg_input_row_frame [data-testid="stHorizontalBlock"],
-        .st-key-mgr_wo_seg_input_row_frame [data-testid="stHorizontalBlock"] {
+        .st-key-mgr_wo_seg_input_row_frame [data-testid="stHorizontalBlock"],
+        .st-key-mgr_copy_wo_seg_input_row_frame [data-testid="stHorizontalBlock"] {
             direction: ltr !important;
             gap: 2px !important;
             align-items: center !important;
             flex-wrap: nowrap !important;
         }
         .st-key-wo_seg_input_row_frame [data-testid="stColumn"],
-        .st-key-mgr_wo_seg_input_row_frame [data-testid="stColumn"] {
+        .st-key-mgr_wo_seg_input_row_frame [data-testid="stColumn"],
+        .st-key-mgr_copy_wo_seg_input_row_frame [data-testid="stColumn"] {
             min-width: 0 !important;
             padding: 0 !important;
         }
         .st-key-wo_seg_input_row_frame [data-baseweb="input"],
-        .st-key-mgr_wo_seg_input_row_frame [data-baseweb="input"] {
+        .st-key-mgr_wo_seg_input_row_frame [data-baseweb="input"],
+        .st-key-mgr_copy_wo_seg_input_row_frame [data-baseweb="input"] {
             height: 34px !important;
             min-height: 34px !important;
         }
         .st-key-wo_seg_input_row_frame input,
-        .st-key-mgr_wo_seg_input_row_frame input {
+        .st-key-mgr_wo_seg_input_row_frame input,
+        .st-key-mgr_copy_wo_seg_input_row_frame input {
             direction: ltr !important;
             text-align: center !important;
             font-weight: 900 !important;
@@ -13557,8 +14151,19 @@ def render_agreement_wo_section() -> None:
             cursor: default;
             box-sizing: border-box;
         }
+        .st-key-wo_meta_compact_card .st-key-wo_seg_input_row_frame {
+            width: 100% !important;
+            max-width: 100% !important;
+        }
+        .st-key-agr_wo_issue_date_input input {
+            direction: ltr !important;
+            text-align: center !important;
+            font-size: 0.88rem !important;
+            font-variant-numeric: tabular-nums !important;
+            padding: 4px 6px !important;
+        }
         .st-key-agr_wo_duration_input {
-            max-width: 125px !important;
+            max-width: 115px !important;
         }
         .st-key-agr_wo_duration_input input {
             direction: ltr !important;
@@ -13754,8 +14359,8 @@ def render_agreement_wo_section() -> None:
 
                 with st.container(key="wo_meta_compact_card"):
                     # ── Prompt #53: Ultra-Compact Metadata & Description Cluster ──
-                    m_wo_col, m_dt_col, m_proj_col, m_afe_col, m_cont_col, m_dur_col = st.columns(
-                        [1.56, 0.76, 1.16, 0.60, 0.90, 0.50],
+                    m_wo_col, m_dt_col, m_proj_col, m_afe_col, m_cont_col, m_loc_col, m_dur_col = st.columns(
+                        [1.22, 0.56, 1.02, 0.54, 0.80, 0.86, 0.48],
                         gap="small",
                         vertical_alignment="bottom",
                     )
@@ -13950,6 +14555,13 @@ def render_agreement_wo_section() -> None:
                             key="agr_wo_contractor_input",
                             disabled=True,
                         )
+                    with m_loc_col:
+                        work_location = st.text_input(
+                            "📍 الموقع / Location:",
+                            placeholder="Location / الموقع...",
+                            key="agr_wo_location_input",
+                            help="الموقع / Location — عند الكتابة بالإنجليزية تتم المحاذاة يساراً وبالعربية يميناً",
+                        )
                     with m_dur_col:
                         exec_duration = st.text_input(
                             "⏱️ Duration:",
@@ -13959,6 +14571,8 @@ def render_agreement_wo_section() -> None:
                             help="Execution Duration (Optional) — مدة التنفيذ بالأيام (أرقام فقط حتى 5 خانات)",
                         )
                         _bind_wo_seg_numeric_guard(["agr_wo_duration_input"])
+
+                    _bind_text_input_auto_bidi(work_location, widget_key="agr_wo_location_input")
 
                     with st.container(key="wo_desc_row_wrap"):
                         wd_text_col, wd_btns_col = st.columns(
@@ -14270,6 +14884,7 @@ def render_agreement_wo_section() -> None:
                 "issue_date": str(issue_date),
                 "project_site": str(project_site or "").strip(),
                 "contractor": str(contractor_name or "").strip(),
+                "location": str(work_location or "").strip(),
                 "duration": str(exec_duration or "").strip(),
                 "work_description": str(work_description or "").strip(),
                 "notes": str(st.session_state.get("agr_wo_notes_input") or "").strip(),
@@ -14315,7 +14930,8 @@ def render_agreement_wo_section() -> None:
             st.rerun()
 
     # ── 6. Saved/Backup Work Orders Manager (Local Device Storage & JSON Backup/Import) ──
-    _enforce_locked_expander_state("agr_hist_exp", allow_in_edit=True)
+    _hist_ek = _exp_key("agr_hist_exp")
+    _enforce_locked_expander_state(_hist_ek, allow_in_edit=True)
     if is_creating_wo:
         st.session_state["wo_manager_expanded"] = False
         _render_locked_section_bar(
@@ -14325,15 +14941,15 @@ def render_agreement_wo_section() -> None:
     else:
         hist_exp_kwargs: Dict[str, Any] = {"expanded": bool(is_editing_wo)}
         if _EXPANDER_SUPPORTS_ON_CHANGE:
-            hist_exp_kwargs["key"] = "agr_hist_exp"
+            hist_exp_kwargs["key"] = _hist_ek
             hist_exp_kwargs["on_change"] = _on_locked_expander_change
-            hist_exp_kwargs["args"] = ("agr_hist_exp",)
+            hist_exp_kwargs["args"] = (_hist_ek,)
             hist_exp_kwargs["kwargs"] = {"allow_in_edit": True}
         with st.expander(
             f"📚 Work Orders Manager ({len(history)})",
             **hist_exp_kwargs,
         ):
-            wo_manager_expanded = bool(st.session_state.get("agr_hist_exp", False)) if _EXPANDER_SUPPORTS_ON_CHANGE else True
+            wo_manager_expanded = bool(st.session_state.get(_hist_ek, False)) if _EXPANDER_SUPPORTS_ON_CHANGE else True
             prev_wo_manager_expanded = bool(st.session_state.get("prev_wo_manager_expanded", False))
             st.session_state["wo_manager_expanded"] = wo_manager_expanded
             if wo_manager_expanded and not prev_wo_manager_expanded:
@@ -15029,13 +15645,13 @@ def render_agreement_wo_section() -> None:
                         sel_safe_fn = re.sub(r"[^A-Za-z0-9_\-]+", "_", sel_no)
 
                         if _is_mgr_edit_this_wo:
-                            act_c1, act_c_exit, act_c2, act_c2b, act_c3, act_c4 = st.columns(
-                                [0.80, 1.05, 1.25, 1.15, 1.35, 0.85],
+                            act_c1, act_c_exit, act_c_copy, act_c2, act_c2b, act_c3, act_c4 = st.columns(
+                                [0.72, 0.96, 1.18, 1.15, 1.08, 1.26, 0.78],
                                 vertical_alignment="center",
                             )
                         else:
-                            act_c1, act_c2, act_c2b, act_c3, act_c4 = st.columns(
-                                [0.85, 1.25, 1.20, 1.35, 0.90],
+                            act_c1, act_c_copy, act_c2, act_c2b, act_c3, act_c4 = st.columns(
+                                [0.78, 1.22, 1.18, 1.12, 1.28, 0.82],
                                 vertical_alignment="center",
                             )
                             act_c_exit = None
@@ -15072,6 +15688,35 @@ def render_agreement_wo_section() -> None:
                                     _exit_manager_qty_edit_mode()
                                     st.session_state["_agr_scroll_target"] = "wo_mgr"
                                     st.rerun()
+                        with act_c_copy:
+                            if st.button(
+                                "📋 Copy Work Order",
+                                key=f"agr_wo_mgr_copy_{sel_id}",
+                                disabled=_mgr_actions_locked,
+                                help=(
+                                    _WO_LOCK_RULE03_MSG
+                                    if _mgr_actions_locked
+                                    else "نسخ أمر شغل محفوظ إلى رقم أمر شغل جديد (D-MM-YYYY-S)"
+                                ),
+                                **_BTN_STRETCH_KWARGS,
+                            ):
+                                if _mgr_actions_locked:
+                                    _trigger_wo_workflow_lock_rule03()
+                                    st.rerun()
+                                _d0, _m0, _y0, _s0 = _compute_default_copy_wo_segments(sel_no, history)
+                                _nv = int(st.session_state.get("agr_wo_copy_seg_ver", 0)) + 1
+                                st.session_state["agr_wo_copy_seg_ver"] = _nv
+                                st.session_state["agr_wo_copy_src_select"] = selected_lbl
+                                st.session_state["_agr_wo_copy_last_src_lbl"] = selected_lbl
+                                st.session_state[f"copy_wo_seg_d_v{_nv}"] = str(_d0)
+                                st.session_state[f"copy_wo_seg_mm_v{_nv}"] = f"{_m0:02d}"
+                                st.session_state[f"copy_wo_seg_yyyy_v{_nv}"] = str(_y0)
+                                st.session_state[f"copy_wo_seg_s_v{_nv}"] = str(_s0)
+                                st.session_state["agr_wo_copy_panel_open"] = True
+                                st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                                st.session_state["agr_wo_mgr_preview_rec"] = None
+                                st.session_state["_agr_scroll_target"] = "wo_mgr"
+                                st.rerun()
                         with act_c2:
                             if st.download_button(
                                 label="📥 Download Excel",
@@ -15111,6 +15756,7 @@ def render_agreement_wo_section() -> None:
                                     st.rerun()
                                 st.session_state["agr_wo_mgr_preview_rec"] = None
                                 st.session_state["agr_wo_mgr_pending_del_rec"] = None
+                                st.session_state["agr_wo_copy_panel_open"] = False
                                 st.session_state["opened_wo_key"] = None
                                 _exit_manager_qty_edit_mode()
                                 st.session_state["_agr_reset_wo_mgr_select"] = True
@@ -15133,24 +15779,64 @@ def render_agreement_wo_section() -> None:
 
     # ── 7. Standalone Collapsible Section: Detailed Estimated Cost for Projects ──
     _dc_saved_projects_count = len(get_projects_list())
-    _enforce_locked_expander_state("agr_detailed_cost_exp", allow_in_edit=False)
+    _dc_ek = _exp_key("agr_detailed_cost_exp")
+    _enforce_locked_expander_state(_dc_ek, allow_in_edit=False)
     if _wo_any_focus_lock:
         _render_locked_section_bar(
             f"📊 Detailed Estimated Cost for Projects ({format_int(_dc_saved_projects_count)})",
             "locked_bar_agr_detailed_cost_exp",
         )
     else:
+        def _on_dc_select_new_project_click() -> None:
+            st.session_state[_exp_key("agr_detailed_cost_exp")] = True
+            st.session_state["_agr_dc_post_action"] = "open_new_project"
+
+        def _on_dc_close_section_click() -> None:
+            # 1. Clear any pending sub-section scroll targets or auto-open flags
+            for _sk in (
+                "_agr_scroll_target",
+                "_agr_scroll_to_wo_gen_form",
+                "_agr_pin_wo_mgr_scroll",
+                "_agr_dc_post_action",
+            ):
+                st.session_state.pop(_sk, None)
+            st.session_state["_agr_collapse_all_active"] = True
+            # 2. Rotate expander_epoch so Streamlit cleanly remounts ALL expanders in Collapsed state
+            st.session_state["agr_expander_epoch"] = int(st.session_state.get("agr_expander_epoch", 0)) + 1
+            st.session_state[_exp_key("agr_detailed_cost_exp")] = False
+            st.session_state[_exp_key("agr_hist_exp")] = False
+            st.session_state[_exp_key("agr_backup_restore_exp")] = False
+            st.session_state[_exp_key("agr_changes_exp")] = False
+            # 3. State Synchronization — close all open panels/modals/previews
+            st.session_state["wo_manager_expanded"] = False
+            st.session_state["prev_wo_manager_expanded"] = False
+            st.session_state["wo_package_panel_open"] = False
+            st.session_state["agr_projects_mgr_open"] = False
+            st.session_state["agr_wo_copy_panel_open"] = False
+            st.session_state["agr_wo_mgr_preview_rec"] = None
+            st.session_state["show_agr_excel_preview"] = False
+            st.session_state["show_cost_plus_modal"] = False
+            st.session_state["agr_popup_select_mode"] = False
+            st.session_state["_agr_global_prev_exp_states"] = {
+                "agr_changes_exp": False,
+                "agr_hist_exp": False,
+                "agr_detailed_cost_exp": False,
+                "agr_backup_restore_exp": False,
+            }
+            # 4. Trigger one-shot force-scroll-to-top after rerender completes
+            st.session_state["_agr_scroll_top_nonce"] = int(st.session_state.get("_agr_scroll_top_nonce", 0)) + 1
+
         dc_exp_kwargs: Dict[str, Any] = {"expanded": False}
         if _EXPANDER_SUPPORTS_ON_CHANGE:
-            dc_exp_kwargs["key"] = "agr_detailed_cost_exp"
+            dc_exp_kwargs["key"] = _dc_ek
             dc_exp_kwargs["on_change"] = _on_locked_expander_change
-            dc_exp_kwargs["args"] = ("agr_detailed_cost_exp",)
+            dc_exp_kwargs["args"] = (_dc_ek,)
             dc_exp_kwargs["kwargs"] = {"allow_in_edit": False}
         with st.expander(
             f"📊 Detailed Estimated Cost for Projects ({format_int(_dc_saved_projects_count)})",
             **dc_exp_kwargs,
         ):
-            if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_detailed_cost_exp", False):
+            if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get(_dc_ek, False):
                 st.caption("💡 Click to view detailed estimated costs grouped by Work Order with subtotals and grand total per project.")
             else:
                 with st.container(key="agr_detailed_cost_section"):
@@ -15168,24 +15854,62 @@ def render_agreement_wo_section() -> None:
                         ):
                             st.session_state["agr_detailed_cost_proj_filter"] = _PROJECT_FILTER_ALL
 
-                        dc_flt_col, dc_sum_col = st.columns([1.2, 2.8], gap="small", vertical_alignment="bottom")
-                        with dc_flt_col:
-                            dc_selected_proj = st.selectbox(
-                                "🔍 Filter by Project:",
-                                options=dc_proj_options,
-                                index=0,
-                                key="agr_detailed_cost_proj_filter",
-                                disabled=_wo_any_focus_lock,
+                        _dc_sort_options = [
+                            "Newest → Oldest",
+                            "Oldest → Newest",
+                        ]
+                        if (
+                            "agr_detailed_cost_sort_order" in st.session_state
+                            and st.session_state["agr_detailed_cost_sort_order"] not in _dc_sort_options
+                        ):
+                            st.session_state["agr_detailed_cost_sort_order"] = _dc_sort_options[0]
+
+                        with st.container(key="agr_dc_top_bar"):
+                            dc_flt_col, dc_sort_col, dc_sum_col = st.columns(
+                                [0.82, 0.68, 3.20],
+                                gap="small",
+                                vertical_alignment="bottom",
                             )
+                            with dc_flt_col:
+                                dc_selected_proj = st.selectbox(
+                                    "🔍 Filter by Project:",
+                                    options=dc_proj_options,
+                                    index=0,
+                                    key="agr_detailed_cost_proj_filter",
+                                    disabled=_wo_any_focus_lock,
+                                )
+                            with dc_sort_col:
+                                dc_sort_order = st.selectbox(
+                                    "📅 Sort by Date:",
+                                    options=_dc_sort_options,
+                                    index=0,
+                                    key="agr_detailed_cost_sort_order",
+                                    disabled=_wo_any_focus_lock,
+                                )
 
                         if dc_selected_proj == _PROJECT_FILTER_ALL:
-                            dc_filtered_history = dc_rev_history
+                            dc_filtered_history = list(dc_rev_history)
                         else:
                             _dc_pf_low = dc_selected_proj.strip().lower()
                             dc_filtered_history = [
                                 _r for _r in dc_rev_history
                                 if str(_r.get("project_site") or "").strip().lower() == _dc_pf_low
                             ]
+
+                        def _dc_wo_sort_key(rec: Dict[str, Any]) -> tuple:
+                            if not isinstance(rec, dict):
+                                return ("", 0, "")
+                            _dt_k = str(rec.get("issue_date") or "").strip()[:10]
+                            _segs_k = parse_wo_number_segments(str(rec.get("wo_number") or ""))
+                            _ser_k = int(_segs_k[3]) if _segs_k is not None else 0
+                            _ts_k = str(rec.get("created_at") or "").strip()
+                            return (_dt_k, _ser_k, _ts_k)
+
+                        dc_filtered_history = sorted(
+                            dc_filtered_history,
+                            key=_dc_wo_sort_key,
+                            reverse=(dc_sort_order == _dc_sort_options[0]),
+                        )
 
                         wo_groups: List[Dict[str, Any]] = []
                         _dc_total_items = 0
@@ -15196,6 +15920,7 @@ def render_agreement_wo_section() -> None:
                             _wo_no = str(h_rec.get("wo_number") or f"WO-{_g_idx}").strip()
                             _wo_proj = str(h_rec.get("project_site") or "—").strip() or "—"
                             _wo_dt = str(h_rec.get("issue_date") or "—").strip() or "—"
+                            _wo_loc = str(h_rec.get("location") or "").strip()
                             _wo_items_clean: List[Dict[str, Any]] = []
                             _wo_subtotal = 0.0
                             for it in (h_rec.get("items") or []):
@@ -15224,6 +15949,7 @@ def render_agreement_wo_section() -> None:
                                         "wo_number": _wo_no,
                                         "project_site": _wo_proj,
                                         "issue_date": _wo_dt,
+                                        "location": _wo_loc,
                                         "items": _wo_items_clean,
                                         "subtotal": _wo_subtotal,
                                     }
@@ -15313,12 +16039,15 @@ def render_agreement_wo_section() -> None:
                             for _grp_i, grp in enumerate(wo_groups):
                                 _g_wo_esc = html.escape(grp["wo_number"])
                                 _g_proj_esc = html.escape(grp["project_site"])
-                                _g_dt_esc = html.escape(grp["issue_date"])
+                                _g_dt_raw = str(grp.get("issue_date") or "").strip()
+                                _g_dt_esc = html.escape(_g_dt_raw[:10] if len(_g_dt_raw) >= 10 and _g_dt_raw[4:5] == "-" else (_g_dt_raw or "—"))
+                                _g_loc_esc = html.escape(str(grp.get("location") or "").strip() or "—")
                                 for it_row in grp["items"]:
                                     tbody_parts.append(
                                         '<tr class="dc-item-row">'
-                                        f'<td class="dc-center" dir="auto"><strong>{_g_wo_esc}</strong><br/>'
-                                        f'<span style="font-size:0.74rem; color:#94a3b8;">{_g_dt_esc}</span></td>'
+                                        f'<td class="dc-center" dir="ltr"><strong>{_g_wo_esc}</strong></td>'
+                                        f'<td class="dc-center" dir="ltr">{_g_dt_esc}</td>'
+                                        f'<td class="dc-loc" dir="auto">{_g_loc_esc}</td>'
                                         f'<td class="dc-center" dir="auto">{html.escape(it_row["Item"])}</td>'
                                         f'<td class="dc-desc" dir="auto">{html.escape(it_row["Description"])}</td>'
                                         f'<td class="dc-center" dir="auto">{html.escape(it_row["Unit"])}</td>'
@@ -15336,14 +16065,14 @@ def render_agreement_wo_section() -> None:
                                 )
                                 tbody_parts.append(
                                     '<tr class="dc-subtotal-row">'
-                                    f'<td colspan="7" dir="auto" style="text-align:right;">📌 {_sub_label} — Estimated Cost:</td>'
+                                    f'<td colspan="9" dir="auto" style="text-align:right;">📌 {_sub_label} — Estimated Cost:</td>'
                                     f'<td class="dc-num">{format_num(grp["subtotal"])} EGP</td>'
                                     '</tr>'
                                 )
                                 # Visual Separator Row between Work Order groups
                                 if _grp_i < len(wo_groups) - 1:
                                     tbody_parts.append(
-                                        '<tr class="dc-sep-row"><td colspan="8"></td></tr>'
+                                        '<tr class="dc-sep-row"><td colspan="10"></td></tr>'
                                     )
 
                             _grand_lbl = (
@@ -15353,7 +16082,9 @@ def render_agreement_wo_section() -> None:
                                 '<div class="dc-cost-table-wrap">'
                                 '<table class="dc-cost-table">'
                                 '<thead><tr>'
-                                '<th>Work Order</th>'
+                                '<th>Work Order Number</th>'
+                                '<th>Issue Date</th>'
+                                '<th>Location</th>'
                                 '<th>Item</th>'
                                 '<th>Description</th>'
                                 '<th>Unit</th>'
@@ -15364,7 +16095,7 @@ def render_agreement_wo_section() -> None:
                                 '</tr></thead>'
                                 f'<tbody>{"".join(tbody_parts)}</tbody>'
                                 '<tfoot><tr class="dc-grand-total-row">'
-                                f'<td colspan="7" dir="auto" style="text-align:right;">💰 {_grand_lbl}:</td>'
+                                f'<td colspan="9" dir="auto" style="text-align:right;">💰 {_grand_lbl}:</td>'
                                 f'<td class="dc-num">{format_num(_dc_grand_total)} EGP</td>'
                                 '</tr></tfoot>'
                                 '</table></div>'
@@ -15429,11 +16160,334 @@ def render_agreement_wo_section() -> None:
                                     f'</div>',
                                     unsafe_allow_html=True,
                                 )
+
+                            # Bottom Export Action Buttons (Download Excel & Download PDF)
+                            _dc_scope_raw = (
+                                dc_selected_proj
+                                if dc_selected_proj != _PROJECT_FILTER_ALL
+                                else "All Projects"
+                            )
+                            _dc_contractor_plain = (
+                                _dc_contractor_raw
+                                if (dc_selected_proj != _PROJECT_FILTER_ALL and _dc_contractor_raw)
+                                else (
+                                    _dc_all_contractors[0]
+                                    if (dc_selected_proj == _PROJECT_FILTER_ALL and len(_dc_all_contractors) == 1)
+                                    else (
+                                        f"All Contractors ({len(_dc_all_contractors)})"
+                                        if (dc_selected_proj == _PROJECT_FILTER_ALL and len(_dc_all_contractors) > 1)
+                                        else "—"
+                                    )
+                                )
+                            )
+                            _dc_unique_locs: List[str] = []
+                            _dc_seen_locs: set[str] = set()
+                            for _g_loc in wo_groups:
+                                _loc_v = str(_g_loc.get("location") or "").strip()
+                                if _loc_v and _loc_v.lower() not in _dc_seen_locs:
+                                    _dc_seen_locs.add(_loc_v.lower())
+                                    _dc_unique_locs.append(_loc_v)
+                            _dc_location_label = " | ".join(_dc_unique_locs) if _dc_unique_locs else "—"
+
+                            _dc_safe_scope = re.sub(r"[^A-Za-z0-9_\-]+", "_", _dc_scope_raw).strip("_") or "All_Projects"
+                            _dc_xlsx_fn = f"Detailed_Estimated_Cost_{_dc_safe_scope}.xlsx"
+                            _dc_pdf_fn = f"Detailed_Estimated_Cost_{_dc_safe_scope}.pdf"
+                            _dc_xlsx_bytes = export_detailed_cost_to_excel(
+                                scope_label=_dc_scope_raw,
+                                contractor_label=_dc_contractor_plain,
+                                wo_groups=wo_groups,
+                                grand_total=_dc_grand_total,
+                                afe_value=_dc_eff_afe,
+                                afe_title=_dc_afe_title,
+                                is_all_projects=(dc_selected_proj == _PROJECT_FILTER_ALL),
+                                location_label=_dc_location_label,
+                            )
+                            _dc_pdf_bytes = export_detailed_cost_to_pdf(
+                                scope_label=_dc_scope_raw,
+                                contractor_label=_dc_contractor_plain,
+                                wo_groups=wo_groups,
+                                grand_total=_dc_grand_total,
+                                afe_value=_dc_eff_afe,
+                                afe_title=_dc_afe_title,
+                                is_all_projects=(dc_selected_proj == _PROJECT_FILTER_ALL),
+                                location_label=_dc_location_label,
+                            )
+                            st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
+                            _dc_dl_c1, _dc_dl_c2, _dc_dl_c3, _dc_dl_c4, _dc_dl_sp = st.columns(
+                                [1.05, 1.05, 1.25, 0.85, 0.80],
+                                gap="small",
+                                vertical_alignment="center",
+                            )
+                            with _dc_dl_c1:
+                                if st.download_button(
+                                    label="📥 Download Excel",
+                                    data=_dc_xlsx_bytes,
+                                    file_name=_dc_xlsx_fn,
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key="agr_dc_dl_excel_btn",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    show_success_banner(f"تم تصدير ملف الإكسل ({_dc_xlsx_fn}) بنجاح", scope="screen")
+                            with _dc_dl_c2:
+                                if st.download_button(
+                                    label="📄 Download PDF",
+                                    data=_dc_pdf_bytes,
+                                    file_name=_dc_pdf_fn,
+                                    mime="application/pdf",
+                                    key="agr_dc_dl_pdf_btn",
+                                    **_BTN_STRETCH_KWARGS,
+                                ):
+                                    show_success_banner(f"تم تصدير ملف الـ PDF ({_dc_pdf_fn}) بنجاح", scope="screen")
+                            with _dc_dl_c3:
+                                st.button(
+                                    "📂 Select New Project",
+                                    key="agr_dc_open_new_proj_btn",
+                                    on_click=_on_dc_select_new_project_click,
+                                    **_BTN_STRETCH_KWARGS,
+                                )
+                            with _dc_dl_c4:
+                                st.button(
+                                    "✖ Close",
+                                    key="agr_dc_close_btn",
+                                    on_click=_on_dc_close_section_click,
+                                    **_BTN_STRETCH_KWARGS,
+                                )
                         else:
                             st.info("ℹ️ No line items found for the selected Project.")
+                            st.markdown('<div style="height:6px;"></div>', unsafe_allow_html=True)
+                            _dc_em_c1, _dc_em_c2, _dc_em_sp = st.columns(
+                                [1.25, 0.85, 2.90],
+                                gap="small",
+                                vertical_alignment="center",
+                            )
+                            with _dc_em_c1:
+                                st.button(
+                                    "📂 Select New Project",
+                                    key="agr_dc_open_new_proj_btn",
+                                    on_click=_on_dc_select_new_project_click,
+                                    **_BTN_STRETCH_KWARGS,
+                                )
+                            with _dc_em_c2:
+                                st.button(
+                                    "✖ Close",
+                                    key="agr_dc_close_btn",
+                                    on_click=_on_dc_close_section_click,
+                                    **_BTN_STRETCH_KWARGS,
+                                )
+
+        _dc_post_action = st.session_state.pop("_agr_dc_post_action", None)
+        if _dc_post_action in ("open_new_project", "close"):
+            _dc_scroll_nonce = time.time_ns()
+            _dc_should_open_dd = "true" if _dc_post_action == "open_new_project" else "false"
+            _dc_should_collapse = "true" if _dc_post_action == "close" else "false"
+            render_html_iframe(
+                f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- dc-action:{_dc_post_action}:{_dc_scroll_nonce} --><script>
+                (function() {{
+                  try {{
+                    var pWin = window.parent || window;
+                    var pDoc = (pWin && pWin.document) ? pWin.document : document;
+                    if (pWin && typeof pWin.__agrCancelExpAutoScroll === 'function') {{
+                      pWin.__agrCancelExpAutoScroll();
+                    }}
+                    var shouldOpenDropdown = {_dc_should_open_dd};
+                    var shouldCollapse = {_dc_should_collapse};
+                    var dropdownOpened = false;
+
+                    function findDcExpander() {{
+                      var el = pDoc.querySelector('[class*="st-key-agr_detailed_cost_exp"]');
+                      if (el) return el;
+                      var allExp = pDoc.querySelectorAll('[data-testid="stExpander"]');
+                      for (var i = 0; i < allExp.length; i++) {{
+                        if ((allExp[i].textContent || '').indexOf('Detailed Estimated Cost for Projects') !== -1) {{
+                          return allExp[i];
+                        }}
+                      }}
+                      return null;
+                    }}
+
+                    function findActiveScroller() {{
+                      var candidates = [
+                        pDoc.querySelector('section[data-testid="stMain"]'),
+                        pDoc.querySelector('[data-testid="stAppViewContainer"]'),
+                        pDoc.scrollingElement,
+                        pDoc.documentElement
+                      ];
+                      for (var i = 0; i < candidates.length; i++) {{
+                        if (candidates[i] && candidates[i].scrollTop > 0) return candidates[i];
+                      }}
+                      for (var j = 0; j < candidates.length; j++) {{
+                        if (candidates[j] && candidates[j].scrollHeight > candidates[j].clientHeight + 5) return candidates[j];
+                      }}
+                      return pDoc.scrollingElement || pDoc.documentElement;
+                    }}
+
+                    function scrollElToTop(targetEl, smooth) {{
+                      var headerEl = pDoc.querySelector('header[data-testid="stHeader"]');
+                      var headerH = (headerEl && headerEl.getBoundingClientRect) ? headerEl.getBoundingClientRect().height : 0;
+                      var scroller = findActiveScroller();
+                      if (!targetEl) {{
+                        if (scroller) {{
+                          scroller.scrollTo({{ top: 0, behavior: smooth ? 'smooth' : 'auto' }});
+                        }} else {{
+                          pWin.scrollTo({{ top: 0, behavior: smooth ? 'smooth' : 'auto' }});
+                        }}
+                        return;
+                      }}
+                      if (scroller && scroller.scrollHeight > scroller.clientHeight + 5) {{
+                        var sRect = scroller.getBoundingClientRect();
+                        var eRect = targetEl.getBoundingClientRect();
+                        var topOffset = (headerH > 0 && sRect.top < headerH) ? (headerH + 6) : 6;
+                        var targetTop = scroller.scrollTop + (eRect.top - sRect.top) - topOffset;
+                        scroller.scrollTo({{ top: Math.max(0, targetTop), behavior: smooth ? 'smooth' : 'auto' }});
+                      }} else {{
+                        targetEl.scrollIntoView({{ behavior: smooth ? 'smooth' : 'auto', block: 'start' }});
+                      }}
+                    }}
+
+                    function scrollDcHeaderToTop(smooth) {{
+                      var expWrap = findDcExpander();
+                      if (!expWrap) return;
+                      var headerTarget = expWrap.querySelector('summary') || expWrap;
+                      scrollElToTop(headerTarget, smooth);
+                    }}
+
+                    function scrollRootHeaderToTop() {{
+                      // Clear any stale URL hash pointing to a sub-section
+                      try {{
+                        if (pWin.location && pWin.location.hash && pWin.history && pWin.history.replaceState) {{
+                          pWin.history.replaceState(null, '', pWin.location.pathname + pWin.location.search);
+                        }}
+                      }} catch (e) {{}}
+
+                      // Blur focused button/summary so browser scroll-anchoring cannot pull back down
+                      try {{
+                        if (pDoc.activeElement && pDoc.activeElement !== pDoc.body && pDoc.activeElement.blur) {{
+                          pDoc.activeElement.blur();
+                        }}
+                      }} catch (e) {{}}
+
+                      // Instant scroll to top across all candidate scroll containers (no smooth-scroll bounce)
+                      var containers = [
+                        pDoc.querySelector('section[data-testid="stMain"]'),
+                        pDoc.querySelector('[data-testid="stAppViewContainer"]'),
+                        pDoc.scrollingElement,
+                        pDoc.documentElement,
+                        pDoc.body
+                      ];
+                      for (var c = 0; c < containers.length; c++) {{
+                        var sc = containers[c];
+                        if (!sc) continue;
+                        try {{
+                          if (sc.scrollTo) sc.scrollTo({{ top: 0, behavior: 'instant' }});
+                          sc.scrollTop = 0;
+                        }} catch (e) {{}}
+                      }}
+                      try {{ pWin.scrollTo({{ top: 0, behavior: 'instant' }}); }} catch (e) {{
+                        try {{ pWin.scrollTo(0, 0); }} catch (e2) {{}}
+                      }}
+
+                      // Verify root header anchor alignment if offset below top
+                      var rootHdr = pDoc.getElementById('agr-root-header')
+                        || pDoc.querySelector('.agr-app-header');
+                      if (rootHdr) {{
+                        var rRect = rootHdr.getBoundingClientRect();
+                        if (rRect.top < 0 || rRect.top > 140) {{
+                          scrollElToTop(rootHdr, false);
+                        }}
+                      }}
+                    }}
+
+                    function ensureAllCollapsed() {{
+                      if (!shouldCollapse) return;
+                      var allExp = pDoc.querySelectorAll('[data-testid="stExpander"]');
+                      for (var i = 0; i < allExp.length; i++) {{
+                        var details = allExp[i].querySelector('details');
+                        var summary = allExp[i].querySelector('summary');
+                        if (details && details.hasAttribute('open') && summary) {{
+                          summary.click();
+                        }}
+                      }}
+                    }}
+
+                    function openProjectFilterDropdown() {{
+                      if (!shouldOpenDropdown || dropdownOpened) return;
+                      var projWrap = pDoc.querySelector('.st-key-agr_detailed_cost_proj_filter');
+                      if (!projWrap) return;
+                      var selectRoot = projWrap.querySelector('[data-baseweb="select"]');
+                      var combobox = projWrap.querySelector('input[role="combobox"]')
+                        || projWrap.querySelector('[role="combobox"]');
+                      var clickable = (selectRoot && selectRoot.firstElementChild) || combobox || selectRoot;
+                      if (!clickable) return;
+
+                      var alreadyOpen = (combobox && combobox.getAttribute('aria-expanded') === 'true')
+                        || !!pDoc.querySelector('[data-baseweb="popover"] [role="listbox"]');
+                      if (alreadyOpen) {{
+                        dropdownOpened = true;
+                        return;
+                      }}
+
+                      try {{
+                        if (combobox && combobox.focus) {{
+                          combobox.focus({{ preventScroll: true }});
+                        }}
+                      }} catch (e) {{}}
+
+                      try {{
+                        clickable.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, cancelable: true, view: pWin }}));
+                        clickable.click();
+                      }} catch (e) {{}}
+
+                      setTimeout(function() {{
+                        var isOpenNow = (combobox && combobox.getAttribute('aria-expanded') === 'true')
+                          || !!pDoc.querySelector('[data-baseweb="popover"] [role="listbox"]');
+                        if (isOpenNow) {{
+                          dropdownOpened = true;
+                        }} else if (combobox) {{
+                          try {{
+                            combobox.focus({{ preventScroll: true }});
+                            combobox.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40, bubbles: true }}));
+                            dropdownOpened = true;
+                          }} catch (e) {{}}
+                        }}
+                      }}, 80);
+                    }}
+
+                    if (shouldCollapse) {{
+                      // Activate global collapse guard so onExpand auto-scroll cannot override or bounce
+                      pWin.__agrCollapseAllGuardUntil = Date.now() + 1800;
+                      if (typeof pWin.__agrCancelExpAutoScroll === 'function') {{
+                        pWin.__agrCancelExpAutoScroll();
+                      }}
+                      var runCollapseThenScroll = function() {{
+                        ensureAllCollapsed();
+                        if (pWin && pWin.requestAnimationFrame) {{
+                          pWin.requestAnimationFrame(function() {{
+                            pWin.requestAnimationFrame(function() {{
+                              scrollRootHeaderToTop();
+                            }});
+                          }});
+                        }} else {{
+                          scrollRootHeaderToTop();
+                        }}
+                      }};
+                      runCollapseThenScroll();
+                      setTimeout(runCollapseThenScroll, 180);
+                      setTimeout(runCollapseThenScroll, 420);
+                    }} else if (shouldOpenDropdown) {{
+                      setTimeout(function() {{ scrollDcHeaderToTop(true); }}, 60);
+                      setTimeout(function() {{ scrollDcHeaderToTop(false); openProjectFilterDropdown(); }}, 380);
+                      setTimeout(function() {{ openProjectFilterDropdown(); }}, 650);
+                    }}
+                  }} catch (e) {{}}
+                }})();
+                </script></body></html>""",
+                height=1,
+                hidden=True,
+            )
 
     # ── 8. Standalone Collapsible Section (Last Section): Backup and Restore Work Orders (JSON) ──
-    _enforce_locked_expander_state("agr_backup_restore_exp", allow_in_edit=False)
+    _bk_ek = _exp_key("agr_backup_restore_exp")
+    _enforce_locked_expander_state(_bk_ek, allow_in_edit=False)
     if _wo_any_focus_lock:
         _render_locked_section_bar(
             "💼 Backup and restore work orders packages (JSON)",
@@ -15442,15 +16496,15 @@ def render_agreement_wo_section() -> None:
     else:
         bk_exp_kwargs: Dict[str, Any] = {"expanded": False}
         if _EXPANDER_SUPPORTS_ON_CHANGE:
-            bk_exp_kwargs["key"] = "agr_backup_restore_exp"
+            bk_exp_kwargs["key"] = _bk_ek
             bk_exp_kwargs["on_change"] = _on_locked_expander_change
-            bk_exp_kwargs["args"] = ("agr_backup_restore_exp",)
+            bk_exp_kwargs["args"] = (_bk_ek,)
             bk_exp_kwargs["kwargs"] = {"allow_in_edit": False}
         with st.expander(
             "💼 Backup and restore work orders packages (JSON)",
             **bk_exp_kwargs,
         ):
-            if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get("agr_backup_restore_exp", False):
+            if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get(_bk_ek, False):
                 st.caption("💡 Click to export a JSON backup of your Work Orders & Projects or import/restore an existing backup file.")
             else:
                 with st.container(key="agr_wo_backup_restore_card"):
@@ -15551,6 +16605,9 @@ def render_agreement_wo_section() -> None:
 
     # Prompt #46 Rule_03 programmatic guards: block unrelated modal triggers while Create/Edit mode is active
     if _wo_any_focus_lock:
+        if st.session_state.get("agr_wo_copy_panel_open", False):
+            st.session_state["agr_wo_copy_panel_open"] = False
+            _trigger_wo_workflow_lock_rule03()
         if st.session_state.get("agr_projects_mgr_open", False):
             st.session_state["agr_projects_mgr_open"] = False
             _trigger_wo_workflow_lock_rule03()
@@ -15587,6 +16644,9 @@ def render_agreement_wo_section() -> None:
                 st.session_state["play_delete_wo_beep"] = False
                 play_warning_sound(force=True)
             _show_delete_wo_dialog()
+            _dialog_opened_this_run = True
+        elif st.session_state.get("agr_wo_copy_panel_open", False) and not _wo_any_focus_lock:
+            _show_copy_wo_dialog()
             _dialog_opened_this_run = True
         elif isinstance(st.session_state.get("agr_wo_mgr_preview_rec"), dict):
             _show_wo_preview_dialog()
@@ -15636,9 +16696,16 @@ def render_agreement_wo_section() -> None:
             _show_cost_plus_items_dialog()
             _dialog_opened_this_run = True
 
-    if st.session_state.get("wo_manager_expanded", False):
+    _any_exp_open_for_scroll = bool(
+        st.session_state.get("wo_manager_expanded", False)
+        or st.session_state.get(_exp_key("agr_hist_exp"), False)
+        or st.session_state.get(_exp_key("agr_detailed_cost_exp"), False)
+        or st.session_state.get(_exp_key("agr_backup_restore_exp"), False)
+        or st.session_state.get(_exp_key("agr_changes_exp"), False)
+    )
+    if _any_exp_open_for_scroll:
         st.markdown(
-            '<div aria-hidden="true" style="height:60vh; pointer-events:none;"></div>',
+            '<div aria-hidden="true" style="height:82vh; pointer-events:none;"></div>',
             unsafe_allow_html=True,
         )
 
@@ -15666,7 +16733,7 @@ def render_agreement_wo_section() -> None:
         _scroll_selector = (
             ".st-key-wo_gen_form_hdr_row, .st-key-wo_combined_outer_frame"
             if _scroll_target == "wo_gen_form"
-            else ".st-key-agr_hist_exp"
+            else '[class*="st-key-agr_hist_exp"]'
         )
         _scroll_behavior = "instant" if _scroll_target == "wo_mgr_pin" else "smooth"
         _scroll_nonce = time.time_ns()
@@ -15716,6 +16783,249 @@ def render_agreement_wo_section() -> None:
             }})();
             </script></body></html>""",
             height=1,
+            hidden=True,
+        )
+
+    # ── Global Auto-Scroll on Expand Policy (All Collapsible Sections) ──
+    _collapse_all_active = bool(st.session_state.pop("_agr_collapse_all_active", False))
+    _scroll_top_nonce = st.session_state.pop("_agr_scroll_top_nonce", None)
+    _GLOBAL_EXPANDER_KEYS = (
+        "agr_changes_exp",
+        "agr_hist_exp",
+        "agr_detailed_cost_exp",
+        "agr_backup_restore_exp",
+    )
+    _prev_exp_map = st.session_state.get("_agr_global_prev_exp_states")
+    if not isinstance(_prev_exp_map, dict):
+        _prev_exp_map = {}
+    _newly_expanded_key = ""
+    _cur_exp_map: Dict[str, bool] = {}
+    for _ek in _GLOBAL_EXPANDER_KEYS:
+        _actual_ek = _exp_key(_ek)
+        _is_open = bool(st.session_state.get(_actual_ek, False))
+        _cur_exp_map[_ek] = _is_open
+        if _is_open and not bool(_prev_exp_map.get(_ek, False)):
+            _newly_expanded_key = _actual_ek
+    st.session_state["_agr_global_prev_exp_states"] = _cur_exp_map
+    if _collapse_all_active or _scroll_top_nonce is not None or _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_pin") or _wo_any_focus_lock:
+        _newly_expanded_key = ""
+
+    _global_exp_nonce = time.time_ns() if (_newly_expanded_key or _collapse_all_active or _scroll_top_nonce is not None) else 0
+    render_html_iframe(
+        f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- global-exp-autoscroll:{_newly_expanded_key}:{_collapse_all_active}:{_global_exp_nonce} --><script>
+        (function() {{
+          try {{
+            var pWin = window.parent || window;
+            var pDoc = (pWin && pWin.document) ? pWin.document : document;
+            if (!pWin || !pDoc) return;
+
+            var collapseAllActive = {json.dumps(_collapse_all_active)};
+            if (typeof pWin.__agrExpScrollSeq !== 'number') {{
+              pWin.__agrExpScrollSeq = 0;
+            }}
+            if (!Array.isArray(pWin.__agrExpScrollTimers)) {{
+              pWin.__agrExpScrollTimers = [];
+            }}
+
+            function clearPendingExpScrolls() {{
+              for (var i = 0; i < pWin.__agrExpScrollTimers.length; i++) {{
+                clearTimeout(pWin.__agrExpScrollTimers[i]);
+              }}
+              pWin.__agrExpScrollTimers = [];
+            }}
+
+            function isCollapseGuardActive() {{
+              return !!(pWin.__agrCollapseAllGuardUntil && Date.now() < pWin.__agrCollapseAllGuardUntil);
+            }}
+
+            if (collapseAllActive) {{
+              pWin.__agrCollapseAllGuardUntil = Date.now() + 1800;
+              pWin.__agrExpScrollSeq += 1;
+              clearPendingExpScrolls();
+            }}
+
+            function resolveExpanderEl(target) {{
+              if (!target) return null;
+              if (typeof target === 'string') {{
+                return pDoc.querySelector('.st-key-' + target)
+                  || pDoc.querySelector('[class*="st-key-' + target + '"]')
+                  || pDoc.getElementById('agr-exp-anchor-' + target);
+              }}
+              return target;
+            }}
+
+            function findExpScroller() {{
+              var candidates = [
+                pDoc.querySelector('section[data-testid="stMain"]'),
+                pDoc.querySelector('[data-testid="stAppViewContainer"]'),
+                pDoc.querySelector('.main'),
+                pDoc.querySelector('section.main'),
+                pDoc.scrollingElement,
+                pDoc.documentElement
+              ];
+              for (var i = 0; i < candidates.length; i++) {{
+                if (candidates[i] && candidates[i].scrollHeight > candidates[i].clientHeight + 5) {{
+                  return candidates[i];
+                }}
+              }}
+              return pDoc.scrollingElement || pDoc.documentElement;
+            }}
+
+            function scrollExpanderHeaderToTop(target, smooth) {{
+              var expWrap = resolveExpanderEl(target);
+              if (!expWrap) return;
+              var headerTarget = expWrap.matches && expWrap.matches('summary')
+                ? expWrap
+                : (expWrap.querySelector('summary') || expWrap);
+              var headerEl = pDoc.querySelector('header[data-testid="stHeader"]');
+              var headerH = (headerEl && headerEl.getBoundingClientRect) ? headerEl.getBoundingClientRect().height : 0;
+              var scroller = findExpScroller();
+              if (scroller && scroller.scrollHeight > scroller.clientHeight + 5) {{
+                var sRect = scroller.getBoundingClientRect();
+                var eRect = headerTarget.getBoundingClientRect();
+                var topOffset = (headerH > 0 && sRect.top < headerH) ? (headerH + 8) : 8;
+                var targetTop = scroller.scrollTop + (eRect.top - sRect.top) - topOffset;
+                scroller.scrollTo({{ top: Math.max(0, targetTop), behavior: smooth ? 'smooth' : 'auto' }});
+              }} else {{
+                headerTarget.scrollIntoView({{ behavior: smooth ? 'smooth' : 'auto', block: 'start' }});
+              }}
+            }}
+
+            pWin.__agrCancelExpAutoScroll = function() {{
+              pWin.__agrExpScrollSeq += 1;
+              clearPendingExpScrolls();
+            }};
+
+            pWin.__agrScrollExpanderToTop = function(target, smooth) {{
+              if (isCollapseGuardActive()) return;
+              clearPendingExpScrolls();
+              var mySeq = ++pWin.__agrExpScrollSeq;
+              var delays = [50, 220, 440];
+              for (var i = 0; i < delays.length; i++) {{
+                (function(idx, delayMs) {{
+                  var tid = setTimeout(function() {{
+                    if (mySeq !== pWin.__agrExpScrollSeq || isCollapseGuardActive()) return;
+                    scrollExpanderHeaderToTop(target, idx < 2 ? !!smooth : false);
+                  }}, delayMs);
+                  pWin.__agrExpScrollTimers.push(tid);
+                }})(i, delays[i]);
+              }}
+            }};
+
+            function bindAllExpanders() {{
+              var allExp = pDoc.querySelectorAll('[data-testid="stExpander"]');
+              for (var i = 0; i < allExp.length; i++) {{
+                var expEl = allExp[i];
+                var summary = expEl.querySelector('summary');
+                var details = expEl.querySelector('details');
+
+                // 1. Anchor Target Binding (unique Anchor ID on every section header)
+                var keyHost = expEl.closest('[class*="st-key-"]') || expEl;
+                var keyMatch = (keyHost.className || '').match(/st-key-([A-Za-z0-9_-]+)/);
+                var anchorId = keyMatch ? ('agr-exp-anchor-' + keyMatch[1]) : ('agr-exp-anchor-idx-' + i);
+                if (summary) {{
+                  if (!summary.id) summary.id = anchorId;
+                  summary.setAttribute('data-agr-exp-anchor', anchorId);
+                }}
+                expEl.setAttribute('data-agr-exp-anchor', anchorId);
+
+                // 2. Bind onExpand listener (Collapsed -> Expanded transition only)
+                if (details && !details.dataset.agrAutoScrollBound) {{
+                  details.dataset.agrAutoScrollBound = '1';
+                  details.__agrWasOpen = details.hasAttribute('open');
+                  (function(boundExp, boundDetails) {{
+                    boundDetails.addEventListener('toggle', function() {{
+                      var isOpenNow = boundDetails.hasAttribute('open');
+                      var wasOpen = !!boundDetails.__agrWasOpen;
+                      boundDetails.__agrWasOpen = isOpenNow;
+                      if (isOpenNow && !wasOpen && !isCollapseGuardActive()) {{
+                        pWin.__agrScrollExpanderToTop(boundExp, true);
+                      }}
+                    }});
+                  }})(expEl, details);
+                }}
+              }}
+            }}
+
+            bindAllExpanders();
+
+            if (!pWin.__agrGlobalExpObserver && pDoc.body) {{
+              var obs = new MutationObserver(function() {{
+                bindAllExpanders();
+              }});
+              obs.observe(pDoc.body, {{ childList: true, subtree: true }});
+              pWin.__agrGlobalExpObserver = obs;
+            }}
+
+            var newlyExpandedKey = {json.dumps(_newly_expanded_key)};
+            if (newlyExpandedKey && !collapseAllActive && !isCollapseGuardActive()) {{
+              pWin.__agrScrollExpanderToTop(newlyExpandedKey, true);
+            }}
+          }} catch (e) {{}}
+        }})();
+        </script></body></html>""",
+        height=1,
+        hidden=True,
+    )
+
+    if _scroll_top_nonce is not None:
+        render_html_iframe(
+            f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- scroll-top-nonce:{_scroll_top_nonce} --><script>
+            (function() {{
+              try {{
+                const n = {int(_scroll_top_nonce)};
+                const pWin = window.parent || window;
+                const pDoc = (pWin && pWin.document) ? pWin.document : document;
+
+                // Block any competing auto-scroll-on-expand during close/reset
+                pWin.__agrCollapseAllGuardUntil = Date.now() + 2000;
+                if (typeof pWin.__agrCancelExpAutoScroll === 'function') {{
+                  pWin.__agrCancelExpAutoScroll();
+                }}
+
+                // Clear any stale URL hash and blur focused button to prevent browser scroll-anchoring
+                try {{
+                  if (pWin.location && pWin.location.hash && pWin.history && pWin.history.replaceState) {{
+                    pWin.history.replaceState(null, '', pWin.location.pathname + pWin.location.search);
+                  }}
+                }} catch (e) {{}}
+                try {{
+                  if (pDoc.activeElement && pDoc.activeElement !== pDoc.body && pDoc.activeElement.blur) {{
+                    pDoc.activeElement.blur();
+                  }}
+                }} catch (e) {{}}
+
+                function forceTop() {{
+                  const topTargets = [
+                    window,
+                    pWin,
+                    pDoc.documentElement,
+                    pDoc.body,
+                    pDoc.querySelector('section[data-testid="stMain"]'),
+                    pDoc.querySelector('[data-testid="stAppViewContainer"]'),
+                    pDoc.querySelector('.main'),
+                    pDoc.querySelector('section.main')
+                  ].filter(Boolean);
+
+                  try {{ pWin.scrollTo({{ top: 0, left: 0, behavior: 'instant' }}); }} catch (e) {{
+                    try {{ pWin.scrollTo(0, 0); }} catch (e2) {{}}
+                  }}
+                  for (const el of topTargets) {{
+                    try {{
+                      if (typeof el.scrollTo === 'function') el.scrollTo({{ top: 0, left: 0, behavior: 'instant' }});
+                      if ('scrollTop' in el) el.scrollTop = 0;
+                    }} catch (e) {{}}
+                  }}
+                }}
+
+                forceTop();
+                if (pWin.requestAnimationFrame) pWin.requestAnimationFrame(forceTop);
+                setTimeout(forceTop, 60);
+                setTimeout(forceTop, 220);
+              }} catch (e) {{}}
+            }})();
+            </script></body></html>""",
+            height=0,
             hidden=True,
         )
 

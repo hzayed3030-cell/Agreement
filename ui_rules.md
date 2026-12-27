@@ -168,3 +168,18 @@ Never ask the user which file contains the rule or ask them to rewrite the ID in
 
 - **Trigger:** Any items or works table (such as Cost Plus or quantity survey / BOQ tables).
 - **UI:** The Unit field must be a unified dropdown (`st.selectbox`) with standardized options (`متر مربع`, `متر مكعب`, `م.ط`, `عدد`, `مقطوعية`, `كجم` / `m2`, `m3`, `L.M`, `Num`, `Lot`, `KG`) instead of free-text manual entry, to prevent spelling errors in calculations.
+
+---
+
+## RULE_11: Universal Arabic & Cross-Environment Export Standard (PDF / Excel / CSV — Local & Deploy)
+
+- **Trigger:** Automatically applies to ALL Python export routines (`**/*.py`, `requirements.txt`, `packages.txt`, `.gitignore`) across all projects to guarantee identical rendering and data integrity between Local (Windows) and Deployed (Linux / Cloud) environments.
+- **Fonts & Relative Paths:** Never rely on OS system fonts or hardcoded Windows paths. Always bundle an Arabic-capable `.ttf` font inside the repository (e.g., `assets/fonts/DejaVuSans.ttf` & `DejaVuSans-Bold.ttf`) loaded via relative path from the script (`Path(__file__).resolve()`), verified as tracked on GitHub and not excluded in `.gitignore`.
+- **Arabic Text vs. English Numbers & Engineering Units:**
+  - **Keep English digits and engineering symbols/units (`m²`, `m³`, `kg/cm²`, `L.M`, `Num`, `NO`, `Lot`, `KG`) strictly as-is — do NOT convert them to Arabic.**
+  - **Render Arabic text fields only (e.g., project name, work description, contractor, notes) cleanly as displayed in the application:**
+    - **PDF (`ReportLab` / `FPDF2`):** Apply `arabic-reshaper` + `python-bidi` (`get_display`) on Arabic strings using the bundled `.ttf` font.
+    - **PDF (`WeasyPrint` / `HTML→PDF`):** Do **NOT** use `arabic-reshaper` or `python-bidi`; use `dir="auto"` / `dir="rtl"` and `@font-face` with the bundled font.
+    - **Excel (`openpyxl` / `xlsxwriter`):** Write natural UTF-8 Arabic strings (no `reshaper`/`bidi`), preserve dynamic Excel formulas (`RULE_08`), `#,##0.00` number formatting, and `wrap_text=True`.
+    - **CSV:** Always encode as `UTF-8-SIG` (UTF-8 with BOM) for direct Arabic compatibility in Microsoft Excel.
+- **Isolation & Verification:** Keep changes scoped to export paths without altering existing UI layouts, validation rules, or `IS_LOCAL_DEV` isolation (`RULE_09`); update `requirements.txt` / `packages.txt` when needed and verify the generated file directly after restart (openability, Arabic text copy/display, preserved English numbers/units, and live formulas).

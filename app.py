@@ -188,6 +188,7 @@ def _inject_global_styles() -> None:
         @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@1,600;1,700&display=swap');
         .agr-app-header {
             position: relative;
+            scroll-margin-top: 72px;
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(234, 88, 12, 0.22) 100%);
             border: 1.5px solid rgba(251, 146, 60, 0.55);
             border-radius: 12px;
@@ -1079,7 +1080,7 @@ def main() -> None:
     with hdr_main_col:
         st.markdown(
             """
-            <div class="agr-app-header">
+            <div id="agr-root-header" class="agr-app-header">
                 <span class="agr-designer-sig">Designer / Eng. Hesham Zayed.</span>
                 <h1>📋 Petromaint Agreement and Work Orders {CSA}</h1>
                 <p>Upload Agreement Excel (.xlsx) • Live Search &amp; Interactive Selection • AI Work Description Assistant • Professional RTL Excel Export &amp; Local W.O Manager</p>

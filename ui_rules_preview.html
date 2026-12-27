@@ -571,6 +571,24 @@
         </select>
       </div>
     </div>
+
+    <!-- RULE_11 -->
+    <div class="rule-card">
+      <div class="rule-row">
+        <div class="rule-info">
+          <h2>RULE_11: القاعدة الثابتة للتصدير العربي الموحّد (PDF / Excel / CSV — Local &amp; Deploy)</h2>
+          <p>
+            تُطبّق تلقائياً على جميع مسارات التصدير لضمان تطابق العرض بين التشغيل المحلي (Windows) والسحابي (Linux / Deploy):
+            خط عربي <code>.ttf</code> مضمّن داخل المستودع بمسار نسبي (<code>Path(__file__).resolve()</code>)،
+            عرض النصوص العربية فقط (اسم المشروع، الوصف، المقاول) بشكل سليم دون تحويل الأرقام الإنجليزية أو الرموز الهندسية (<code>m²</code>, <code>m³</code>, <code>kg/cm²</code>, <code>L.M</code>, <code>Num</code>, <code>Lot</code>, <code>KG</code>)،
+            وحفظ معادلات Excel الديناميكية وترميـز <code>UTF-8-SIG</code> لملفات CSV.
+          </p>
+        </div>
+        <div class="rule-action">
+          <button class="btn" onclick="showSuccess('تم تطبيق RULE_11: تصدير PDF وExcel بالعربية السليمة مع بقاء الأرقام والوحدات كما هي')">تجربة RULE_11 (التصدير الموحّد)</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- RULE_01 Success Overlay -->
