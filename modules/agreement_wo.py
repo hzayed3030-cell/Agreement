@@ -1006,142 +1006,172 @@ def _render_toast_banner(target_scope: str = "screen") -> None:
       try {{
         var pWin = (window.parent && window.parent.document) ? window.parent : window;
         var pDoc = pWin.document;
-        var BANNER_ID = 'agr-auto-success-toast-banner';
 
-        if (pWin.__agrToastBannerTimer) {{
-          clearTimeout(pWin.__agrToastBannerTimer);
-          pWin.__agrToastBannerTimer = null;
-        }}
-        if (pWin.__agrToastBannerRemoveTimer) {{
-          clearTimeout(pWin.__agrToastBannerRemoveTimer);
-          pWin.__agrToastBannerRemoveTimer = null;
-        }}
-        var old = pDoc.getElementById(BANNER_ID);
-        if (old) old.remove();
-
-        var msgText = {text_json};
-        var scopeMode = {scope_json};
-        var durationMs = {duration_ms};
-
-        function mountBanner() {{
-          try {{
-            var prev = pDoc.getElementById(BANNER_ID);
-            if (prev) prev.remove();
-
-            var topPos = '50%';
-            var leftPos = '50%';
-            if (scopeMode === 'panel') {{
-              var dlg = pDoc.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || pDoc.querySelector('[role="dialog"]');
-              if (dlg) {{
-                var rect = dlg.getBoundingClientRect();
-                if (rect && rect.width > 40 && rect.height > 40) {{
-                  topPos = Math.round(rect.top + rect.height / 2) + 'px';
-                  leftPos = Math.round(rect.left + rect.width / 2) + 'px';
-                }}
-              }}
-            }}
-
-            var box = pDoc.createElement('div');
-            box.id = BANNER_ID;
-            box.setAttribute('dir', 'rtl');
-            box.style.cssText = [
-              'position:fixed',
-              'top:' + topPos,
-              'left:' + leftPos,
-              'transform:translate(-50%,-50%)',
-              'z-index:2147483647',
-              'pointer-events:auto',
-              'background:#2E7D32',
-              'border:2.5px solid #86efac',
-              'border-radius:12px',
-              'padding:16px 24px',
-              'min-width:300px',
-              'max-width:min(560px,90vw)',
-              'display:flex',
-              'align-items:center',
-              'justify-content:center',
-              'gap:12px',
-              'color:#ffffff',
-              'font-family:Segoe UI,Tahoma,Arial,sans-serif',
-              'font-size:15.5px',
-              'font-weight:800',
-              'line-height:1.45',
-              'box-shadow:0 20px 50px rgba(0,0,0,0.55),0 0 0 1px rgba(220,252,231,0.35)',
-              'opacity:0',
-              'transition:opacity 0.20s ease'
-            ].join(';');
-
-            var chk = pDoc.createElement('span');
-            chk.textContent = '✓';
-            chk.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,0.22);font-size:16px;font-weight:900;flex-shrink:0;';
-
-            var txt = pDoc.createElement('span');
-            txt.style.cssText = 'flex:1;text-align:center;';
-            txt.textContent = msgText.replace(/^✅\\s*/, '');
-
-            var clsBtn = pDoc.createElement('button');
-            clsBtn.type = 'button';
-            clsBtn.textContent = '×';
-            clsBtn.setAttribute('aria-label', 'إغلاق');
-            clsBtn.style.cssText = 'background:transparent;border:none;color:#ffffff;font-size:20px;font-weight:900;cursor:pointer;line-height:1;padding:0 4px;flex-shrink:0;';
-            clsBtn.onclick = function() {{
-              try {{ if (box && box.parentNode) box.parentNode.removeChild(box); }} catch (e) {{}}
-            }};
-
-            box.appendChild(chk);
-            box.appendChild(txt);
-            box.appendChild(clsBtn);
-            // Always mount on pDoc.body with max z-index so React dialog reconciliation never removes or clips it
-            (pDoc.body || pDoc.documentElement).appendChild(box);
-
-            // RULE_01: Calm 3-note ascending Web Audio success chime (C5 -> E5 -> G5)
-            try {{
-              var ACtx = pWin.AudioContext || pWin.webkitAudioContext;
-              if (ACtx) {{
-                pWin.__agrSuccessAudioCtx = pWin.__agrSuccessAudioCtx || new ACtx();
-                var sCtx = pWin.__agrSuccessAudioCtx;
-                var playChime = function() {{
-                  var t0 = sCtx.currentTime + 0.02;
-                  [[523.25, 0, 0.14, 0.16], [659.25, 0.10, 0.16, 0.18], [783.99, 0.20, 0.26, 0.16]].forEach(function(n) {{
-                    var o = sCtx.createOscillator();
-                    var g = sCtx.createGain();
-                    o.type = 'sine';
-                    o.frequency.setValueAtTime(n[0], t0 + n[1]);
-                    g.gain.setValueAtTime(0.0001, t0 + n[1]);
-                    g.gain.linearRampToValueAtTime(n[3], t0 + n[1] + 0.015);
-                    g.gain.exponentialRampToValueAtTime(0.0001, t0 + n[1] + n[2]);
-                    o.connect(g);
-                    g.connect(sCtx.destination);
-                    o.start(t0 + n[1]);
-                    o.stop(t0 + n[1] + n[2] + 0.02);
-                  }});
-                }};
-                if (sCtx.state === 'suspended') {{
-                  sCtx.resume().then(playChime).catch(function() {{}});
-                }} else {{
-                  playChime();
-                }}
-              }}
-            }} catch (e) {{}}
-
-            pWin.requestAnimationFrame(function() {{
-              try {{ box.style.opacity = '1'; }} catch (e) {{}}
-            }});
-
-            pWin.__agrToastBannerTimer = pWin.setTimeout(function() {{
+        // Install toast runner ONCE in the parent document realm so timers & close handlers
+        // NEVER die when Streamlit unmounts or replaces this child iframe.
+        if (!pDoc.getElementById('agr-toast-banner-host-v2')) {{
+          var hostSc = pDoc.createElement('script');
+          hostSc.id = 'agr-toast-banner-host-v2';
+          hostSc.textContent = `
+          (function() {{
+            if (window.__agrShowToastBannerV2) return;
+            window.__agrShowToastBannerV2 = function(msgText, scopeMode, durationMs) {{
               try {{
-                box.style.opacity = '0';
-                pWin.__agrToastBannerRemoveTimer = pWin.setTimeout(function() {{
+                var BANNER_ID = 'agr-auto-success-toast-banner';
+                if (window.__agrToastBannerMountTimer) {{
+                  clearTimeout(window.__agrToastBannerMountTimer);
+                  window.__agrToastBannerMountTimer = null;
+                }}
+                if (window.__agrToastBannerTimer) {{
+                  clearTimeout(window.__agrToastBannerTimer);
+                  window.__agrToastBannerTimer = null;
+                }}
+                if (window.__agrToastBannerRemoveTimer) {{
+                  clearTimeout(window.__agrToastBannerRemoveTimer);
+                  window.__agrToastBannerRemoveTimer = null;
+                }}
+                var old = document.getElementById(BANNER_ID);
+                if (old) old.remove();
+
+                var safeMs = Math.max(1500, Math.min(6000, Number(durationMs) || 2500));
+
+                window.__agrToastBannerMountTimer = setTimeout(function() {{
                   try {{
-                    if (box && box.parentNode) box.parentNode.removeChild(box);
+                    var prev = document.getElementById(BANNER_ID);
+                    if (prev) prev.remove();
+
+                    var topPos = '50%';
+                    var leftPos = '50%';
+                    if (scopeMode === 'panel') {{
+                      var dlg = document.querySelector('[role="dialog"]:has(.proj-mgr-dialog-marker)') || document.querySelector('[role="dialog"]');
+                      if (dlg) {{
+                        var rect = dlg.getBoundingClientRect();
+                        if (rect && rect.width > 40 && rect.height > 40) {{
+                          topPos = Math.round(rect.top + rect.height / 2) + 'px';
+                          leftPos = Math.round(rect.left + rect.width / 2) + 'px';
+                        }}
+                      }}
+                    }}
+
+                    var box = document.createElement('div');
+                    box.id = BANNER_ID;
+                    box.setAttribute('dir', 'rtl');
+                    box.style.cssText = [
+                      'position:fixed',
+                      'top:' + topPos,
+                      'left:' + leftPos,
+                      'transform:translate(-50%,-50%)',
+                      'z-index:2147483647',
+                      'pointer-events:auto',
+                      'background:#2E7D32',
+                      'border:2.5px solid #86efac',
+                      'border-radius:12px',
+                      'padding:16px 24px',
+                      'min-width:300px',
+                      'max-width:min(560px,90vw)',
+                      'display:flex',
+                      'align-items:center',
+                      'justify-content:center',
+                      'gap:12px',
+                      'color:#ffffff',
+                      'font-family:Segoe UI,Tahoma,Arial,sans-serif',
+                      'font-size:15.5px',
+                      'font-weight:800',
+                      'line-height:1.45',
+                      'box-shadow:0 20px 50px rgba(0,0,0,0.55),0 0 0 1px rgba(220,252,231,0.35)',
+                      'opacity:0',
+                      'transition:opacity 0.20s ease'
+                    ].join(';');
+
+                    var chk = document.createElement('span');
+                    chk.textContent = '✓';
+                    chk.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,0.22);font-size:16px;font-weight:900;flex-shrink:0;';
+
+                    var txt = document.createElement('span');
+                    txt.style.cssText = 'flex:1;text-align:center;';
+                    txt.textContent = String(msgText || '').replace(/^✅\\\\s*/, '');
+
+                    function dismissNow() {{
+                      try {{
+                        if (window.__agrToastBannerTimer) {{
+                          clearTimeout(window.__agrToastBannerTimer);
+                          window.__agrToastBannerTimer = null;
+                        }}
+                        if (window.__agrToastBannerRemoveTimer) {{
+                          clearTimeout(window.__agrToastBannerRemoveTimer);
+                          window.__agrToastBannerRemoveTimer = null;
+                        }}
+                        var el = document.getElementById(BANNER_ID);
+                        if (el && el.parentNode) el.parentNode.removeChild(el);
+                      }} catch (e) {{}}
+                    }}
+
+                    var clsBtn = document.createElement('button');
+                    clsBtn.type = 'button';
+                    clsBtn.textContent = '×';
+                    clsBtn.setAttribute('aria-label', 'إغلاق');
+                    clsBtn.style.cssText = 'background:transparent;border:none;color:#ffffff;font-size:20px;font-weight:900;cursor:pointer;line-height:1;padding:0 4px;flex-shrink:0;';
+                    clsBtn.addEventListener('click', dismissNow);
+
+                    box.appendChild(chk);
+                    box.appendChild(txt);
+                    box.appendChild(clsBtn);
+                    (document.body || document.documentElement).appendChild(box);
+
+                    try {{
+                      var ACtx = window.AudioContext || window.webkitAudioContext;
+                      if (ACtx) {{
+                        window.__agrSuccessAudioCtx = window.__agrSuccessAudioCtx || new ACtx();
+                        var sCtx = window.__agrSuccessAudioCtx;
+                        var playChime = function() {{
+                          var t0 = sCtx.currentTime + 0.02;
+                          [[523.25, 0, 0.14, 0.16], [659.25, 0.10, 0.16, 0.18], [783.99, 0.20, 0.26, 0.16]].forEach(function(n) {{
+                            var o = sCtx.createOscillator();
+                            var g = sCtx.createGain();
+                            o.type = 'sine';
+                            o.frequency.setValueAtTime(n[0], t0 + n[1]);
+                            g.gain.setValueAtTime(0.0001, t0 + n[1]);
+                            g.gain.linearRampToValueAtTime(n[3], t0 + n[1] + 0.015);
+                            g.gain.exponentialRampToValueAtTime(0.0001, t0 + n[1] + n[2]);
+                            o.connect(g);
+                            g.connect(sCtx.destination);
+                            o.start(t0 + n[1]);
+                            o.stop(t0 + n[1] + n[2] + 0.02);
+                          }});
+                        }};
+                        if (sCtx.state === 'suspended') {{
+                          sCtx.resume().then(playChime).catch(function() {{}});
+                        }} else {{
+                          playChime();
+                        }}
+                      }}
+                    }} catch (e) {{}}
+
+                    requestAnimationFrame(function() {{
+                      try {{ box.style.opacity = '1'; }} catch (e) {{}}
+                    }});
+
+                    window.__agrToastBannerTimer = setTimeout(function() {{
+                      try {{
+                        var cur = document.getElementById(BANNER_ID);
+                        if (cur) cur.style.opacity = '0';
+                        window.__agrToastBannerRemoveTimer = setTimeout(dismissNow, 260);
+                      }} catch (e) {{
+                        dismissNow();
+                      }}
+                    }}, safeMs);
                   }} catch (e) {{}}
-                }}, 260);
+                }}, 25);
               }} catch (e) {{}}
-            }}, durationMs);
-          }} catch (e) {{}}
+            }};
+          }})();
+          `;
+          (pDoc.head || pDoc.documentElement).appendChild(hostSc);
         }}
 
-        pWin.setTimeout(mountBanner, 30);
+        if (typeof pWin.__agrShowToastBannerV2 === 'function') {{
+          pWin.__agrShowToastBannerV2({text_json}, {scope_json}, {duration_ms});
+        }}
       }} catch (e) {{}}
     }})();
     </script></body></html>"""
