@@ -13683,6 +13683,36 @@ def render_agreement_wo_section() -> None:
             color: #FFFFFF !important;
             font-weight: 800 !important;
         }
+        /* Muted Gray Disabled State for Delete Work Orders & Delete All (visible, non-interactive when empty) */
+        .st-key-agr_wo_reset_wos_only_btn button:disabled,
+        .st-key-agr_wo_reset_wos_only_btn button[disabled],
+        .st-key-agr_wo_reset_full_btn button:disabled,
+        .st-key-agr_wo_reset_full_btn button[disabled] {
+            min-height: 44px !important;
+            border-radius: 8px !important;
+            background: #E2E8F0 !important;
+            background-color: #E2E8F0 !important;
+            background-image: none !important;
+            border: 1.5px solid #94A3B8 !important;
+            color: #64748B !important;
+            font-weight: 700 !important;
+            box-shadow: none !important;
+            opacity: 0.80 !important;
+            cursor: not-allowed !important;
+            transform: none !important;
+        }
+        .st-key-agr_wo_reset_wos_only_btn button:disabled p,
+        .st-key-agr_wo_reset_wos_only_btn button:disabled span,
+        .st-key-agr_wo_reset_wos_only_btn button[disabled] p,
+        .st-key-agr_wo_reset_wos_only_btn button[disabled] span,
+        .st-key-agr_wo_reset_full_btn button:disabled p,
+        .st-key-agr_wo_reset_full_btn button:disabled span,
+        .st-key-agr_wo_reset_full_btn button[disabled] p,
+        .st-key-agr_wo_reset_full_btn button[disabled] span {
+            color: #64748B !important;
+            -webkit-text-fill-color: #64748B !important;
+            font-weight: 700 !important;
+        }
         /* Distinct Borders & Bold Typography — Open, Edit, Preview, Download Excel & Delete in Work Orders Manager */
         div[class*="st-key-agr_wo_mgr_open_"] button {
             border: 2px solid #F59E0B !important;
@@ -18146,6 +18176,13 @@ table.sf-results-table tfoot tr.sf-grand-row td {
                 )
 
                 # ── Panel 2: Independent Delete Options Panel (LTR) ──
+                _cur_afes_bk = get_projects_afe_map()
+                _has_any_wo_to_del = len(history) > 0
+                _has_any_all_to_del = (
+                    (len(history) > 0)
+                    or (len(cur_projs_bk) > 0)
+                    or (len(_cur_afes_bk) > 0)
+                )
                 with st.container(key="agr_wo_data_purge_card"):
                     st.markdown(
                         '<div class="purge-card-title" dir="ltr">'
@@ -18158,8 +18195,12 @@ table.sf-results-table tfoot tr.sf-grand-row td {
                         if st.button(
                             "🗑️ Delete Work Orders",
                             key="agr_wo_reset_wos_only_btn",
-                            disabled=(_wo_any_focus_lock or len(history) == 0),
-                            help="Delete all saved Work Orders on this device while preserving Projects Name, AFE, and Contractors",
+                            disabled=(_wo_any_focus_lock or (not _has_any_wo_to_del)),
+                            help=(
+                                "No saved Work Orders to delete"
+                                if not _has_any_wo_to_del
+                                else "Delete all saved Work Orders on this device while preserving Projects Name, AFE, and Contractors"
+                            ),
                             **_BTN_STRETCH_KWARGS,
                         ):
                             if _wo_any_focus_lock:
@@ -18173,8 +18214,12 @@ table.sf-results-table tfoot tr.sf-grand-row td {
                         if st.button(
                             "💣 Delete All (Work Orders, Project Name, and AFE)",
                             key="agr_wo_reset_full_btn",
-                            disabled=(_wo_any_focus_lock or (len(history) == 0 and len(cur_projs_bk) == 0)),
-                            help="Delete all saved Work Orders, Projects Name, AFE, and Contractors on this device to start fresh",
+                            disabled=(_wo_any_focus_lock or (not _has_any_all_to_del)),
+                            help=(
+                                "No saved Work Orders, Project Names, or AFE data to delete"
+                                if not _has_any_all_to_del
+                                else "Delete all saved Work Orders, Projects Name, AFE, and Contractors on this device to start fresh"
+                            ),
                             **_BTN_STRETCH_KWARGS,
                         ):
                             if _wo_any_focus_lock:
