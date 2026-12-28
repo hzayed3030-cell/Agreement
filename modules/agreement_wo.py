@@ -90,6 +90,7 @@ from utils.wo_storage import (
     parse_wo_backup_json_with_projects,
     parse_wo_backup_json_with_projects_and_afes,
     persist_project_afes,
+    persist_project_contractors,
     persist_projects_list,
     persist_wo_history,
     rename_project_name,
@@ -1730,7 +1731,7 @@ def _bind_wo_seg_numeric_guard(
               if (!st || !st.active) return true;
               if (el.closest('#agr-wo-rule03-alert-modal')) return true;
               if (el.closest('.st-key-' + st.frameKey)) return true;
-              if (el.closest('.st-key-agr_cancel_create_wo_btn, .st-key-agr_wo_cancel_edit_btn, .st-key-agr_wo_cancel_edit_bottom_btn')) return true;
+              if (el.closest('.st-key-agr_cancel_create_wo_btn, .st-key-agr_wo_cancel_edit_btn, .st-key-agr_wo_cancel_edit_bottom_btn, [class*="st-key-mgr_exit_edit_hdr_btn_"]')) return true;
               return false;
             }}
 
@@ -5361,12 +5362,17 @@ def _enter_manager_qty_edit_mode(sel_rec: Dict[str, Any]) -> None:
         it_copy["Total_Price"] = round(q_v * up_v, 2)
         staged_items.append(it_copy)
 
+    _init_type_val = str(sel_rec.get("type") or sel_rec.get("classification") or "").strip()
+    if _init_type_val == _WO_TYPE_NONE_OPTION:
+        _init_type_val = ""
     meta_snap: Dict[str, Any] = {
         "wo_number": str(sel_rec.get("wo_number") or "").strip(),
         "issue_date": str(sel_rec.get("issue_date") or "").strip(),
-        "site": str(sel_rec.get("site") or "").strip(),
+        "duration": str(sel_rec.get("duration") or "").strip(),
         "project_site": str(sel_rec.get("project_site") or "").strip(),
         "contractor": str(sel_rec.get("contractor") or "").strip(),
+        "location": str(sel_rec.get("location") or "").strip(),
+        "type": _init_type_val,
         "work_description": str(sel_rec.get("work_description") or "").strip(),
         "actual_work_order_value": parse_actual_wo_value(sel_rec.get("actual_work_order_value")),
         "items": copy.deepcopy(staged_items),
@@ -5393,11 +5399,14 @@ def _enter_manager_qty_edit_mode(sel_rec: Dict[str, Any]) -> None:
 
 
 def _exit_manager_qty_edit_mode() -> None:
-    """Exit Stage 2 ('manage_edit') and return to Stage 1 ('create') cleanly."""
+    """Exit Stage 2 ('manage_edit') and deterministically clear all Edit-Mode flags, locks, and temporary draft keys."""
     next_ver = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
     st.session_state["wo_lifecycle_mode"] = "create"
     st.session_state["manager_edit_wo_id"] = ""
     st.session_state["is_editing_wo"] = False
+    st.session_state["wo_edit_mode"] = False
+    st.session_state["agr_wo_editing_id"] = ""
+    st.session_state["agr_wo_editing_number"] = ""
     st.session_state["manager_edit_snapshot"] = {}
     st.session_state["manager_edit_draft"] = {}
     st.session_state["manager_qty_snapshot"] = []
@@ -5405,12 +5414,51 @@ def _exit_manager_qty_edit_mode() -> None:
     st.session_state["show_mgr_qty_confirm_popup"] = False
     st.session_state["play_mgr_qty_confirm_beep"] = False
     st.session_state["pending_delete_mgr_item_idx"] = None
+    st.session_state["wo_backdated_pending"] = False
+    st.session_state["wo_backdated_payload"] = None
+    st.session_state["play_wo_backdated_beep"] = False
+    st.session_state["show_agr_excel_preview"] = False
+    st.session_state["agr_popup_select_mode"] = False
+    st.session_state["show_cost_plus_modal"] = False
+    st.session_state["cp_popup_confirm_close"] = False
+    st.session_state["agr_wo_mgr_pending_del_rec"] = None
+    st.session_state["agr_wo_mgr_preview_rec"] = None
+    st.session_state["agr_wo_copy_panel_open"] = False
+    st.session_state["_agr_live_dup_wo_modal"] = ""
+    st.session_state["_agr_live_wo_rule03_modal"] = None
+    st.session_state["_agr_pending_collapse_mode"] = ""
     st.session_state["agr_popup_target_mode"] = "create"
     st.session_state["cp_popup_target_mode"] = "create"
     st.session_state["mgr_agr_draft"] = {}
     st.session_state["mgr_cp_popup_items"] = []
     st.session_state["manager_edit_version"] = next_ver
     st.session_state["manager_qty_editor_ver"] = next_ver
+    st.session_state["_agr_clear_wo_dup_lock_js"] = True
+    for _stale_k in [str(k) for k in list(st.session_state.keys()) if str(k).startswith("mgr_ed_")]:
+        st.session_state.pop(_stale_k, None)
+
+
+def _on_mgr_end_edit_click(cur_wo_id: str = "") -> None:
+    """
+    Button on_click callback for 'End Edit' in Work Orders Manager.
+    Executes before any widgets or confirm dialogs render on the rerun so Edit Mode
+    tears down immediately (whether edits were made or not), resets the selector
+    dropdown to the unselected default option (hiding Selected Work Order Detail),
+    and scrolls Work Orders Manager cleanly to the top of the viewport.
+    """
+    _exit_manager_qty_edit_mode()
+    st.session_state["opened_wo_key"] = None
+    st.session_state.pop("_agr_reselect_wo_id", None)
+    st.session_state["agr_wo_mgr_select"] = _WO_NONE_OPTION
+    st.session_state["_agr_reset_wo_mgr_select"] = True
+    st.session_state["agr_wo_mgr_error"] = ""
+    st.session_state["agr_wo_mgr_notice"] = ""
+    st.session_state.pop("_agr_pin_wo_mgr_scroll", None)
+    st.session_state["wo_manager_expanded"] = True
+    st.session_state["prev_wo_manager_expanded"] = True
+    if _EXPANDER_SUPPORTS_ON_CHANGE:
+        st.session_state[_exp_key("agr_hist_exp")] = True
+    st.session_state["_agr_scroll_target"] = "wo_mgr_top"
 
 
 def _detect_manager_qty_edits(
@@ -5430,11 +5478,13 @@ def _detect_manager_qty_edits(
 
 
 _MGR_META_FIELDS: List[tuple[str, str]] = [
-    ("wo_number", "Work Order Number"),
-    ("issue_date", "Issue Date"),
-    ("site", "Site"),
-    ("project_site", "Project Site"),
+    ("wo_number", "W.O No."),
+    ("issue_date", "Issued Date"),
+    ("duration", "Duration"),
+    ("project_site", "Project Name"),
     ("contractor", "Contractor"),
+    ("location", "Location"),
+    ("type", "Type"),
     ("work_description", "Work Description"),
 ]
 
@@ -5533,18 +5583,58 @@ def _commit_manager_qty_edits(
             if other_no and other_no.lower() == new_wo_no.lower():
                 return (False, "", f"رقم أمر العمل '{new_wo_no}' مستخدم بالفعل في أمر عمل آخر — يرجى اختيار رقم مختلف.")
 
-    if "wo_number" in meta:
-        rec["wo_number"] = new_wo_no
-    if "issue_date" in meta:
-        rec["issue_date"] = str(meta.get("issue_date") or "").strip()
-    if "site" in meta:
-        rec["site"] = str(meta.get("site") or "").strip()
-    if "project_site" in meta:
-        rec["project_site"] = str(meta.get("project_site") or "").strip()
-    if "contractor" in meta:
-        rec["contractor"] = str(meta.get("contractor") or "").strip()
-    if "work_description" in meta:
-        rec["work_description"] = str(meta.get("work_description") or "").strip()
+    new_issue_date = str(meta.get("issue_date") if "issue_date" in meta else rec.get("issue_date") or "").strip()
+    new_duration = str(meta.get("duration") if "duration" in meta else rec.get("duration") or "").strip()
+    new_project_site = str(meta.get("project_site") if "project_site" in meta else rec.get("project_site") or "").strip()
+    if new_project_site == _PROJECT_NONE_OPTION:
+        new_project_site = ""
+    new_contractor = str(meta.get("contractor") if "contractor" in meta else rec.get("contractor") or "").strip()
+    new_location = str(meta.get("location") if "location" in meta else rec.get("location") or "").strip()
+    new_type_raw = str(
+        meta.get("type") if "type" in meta else (rec.get("type") or rec.get("classification") or "")
+    ).strip()
+    new_type = "" if new_type_raw == _WO_TYPE_NONE_OPTION else new_type_raw
+    new_work_desc = str(
+        meta.get("work_description") if "work_description" in meta else rec.get("work_description") or ""
+    ).strip()
+
+    is_dur_valid = bool(
+        new_duration
+        and new_duration.isascii()
+        and new_duration.isdigit()
+        and int(new_duration) > 0
+    )
+
+    mgr_missing_errs: List[str] = []
+    if not new_issue_date:
+        mgr_missing_errs.append("Issued Date (تاريخ الإصدار) مطلوب.")
+    if not new_duration:
+        mgr_missing_errs.append("Duration (مدة التنفيذ بالأيام) مطلوب.")
+    elif not is_dur_valid:
+        mgr_missing_errs.append("Duration (مدة التنفيذ بالأيام) — يجب إدخال رقم صحيح أكبر من الصفر.")
+    if not new_project_site:
+        mgr_missing_errs.append("Project Name (اسم المشروع) مطلوب.")
+    if not new_contractor:
+        mgr_missing_errs.append("Contractor (اسم المقاول) مطلوب.")
+    if not new_location:
+        mgr_missing_errs.append("Location (الموقع) مطلوب.")
+    if not new_type:
+        mgr_missing_errs.append("Type (نوع أمر الشغل) مطلوب.")
+    if not new_work_desc:
+        mgr_missing_errs.append("Work Description / Scope of Work (وصف الأعمال / نطاق العمل) مطلوب.")
+    if not [it for it in (draft_items or []) if isinstance(it, dict)]:
+        mgr_missing_errs.append("Work Order Items (بنود أمر العمل — يجب وجود بند واحد على الأقل).")
+    if mgr_missing_errs:
+        return (False, "", "\n".join(mgr_missing_errs))
+
+    rec["wo_number"] = new_wo_no
+    rec["issue_date"] = new_issue_date
+    rec["duration"] = new_duration
+    rec["project_site"] = new_project_site
+    rec["contractor"] = new_contractor
+    rec["location"] = new_location
+    rec["type"] = new_type
+    rec["work_description"] = new_work_desc
     if "actual_work_order_value" in meta:
         rec["actual_work_order_value"] = parse_actual_wo_value(meta.get("actual_work_order_value"))
 
@@ -5584,12 +5674,17 @@ def _commit_manager_qty_edits(
     st.session_state["_agr_reselect_wo_id"] = str(rec.get("id") or wo_id)
 
     # Refresh snapshot & draft from the newly saved record while staying in Edit Mode
+    _ref_type_val = str(rec.get("type") or rec.get("classification") or "").strip()
+    if _ref_type_val == _WO_TYPE_NONE_OPTION:
+        _ref_type_val = ""
     refreshed_snap: Dict[str, Any] = {
         "wo_number": str(rec.get("wo_number") or "").strip(),
         "issue_date": str(rec.get("issue_date") or "").strip(),
-        "site": str(rec.get("site") or "").strip(),
+        "duration": str(rec.get("duration") or "").strip(),
         "project_site": str(rec.get("project_site") or "").strip(),
         "contractor": str(rec.get("contractor") or "").strip(),
+        "location": str(rec.get("location") or "").strip(),
+        "type": _ref_type_val,
         "work_description": str(rec.get("work_description") or "").strip(),
         "actual_work_order_value": parse_actual_wo_value(rec.get("actual_work_order_value")),
         "items": copy.deepcopy(updated_items),
@@ -5954,7 +6049,18 @@ def _show_manager_qty_confirm_dialog() -> None:
         unsafe_allow_html=True,
     )
 
-    mc_ok, mc_cancel = st.columns(2, gap="medium")
+    mc_cancel, mc_ok = st.columns(2, gap="medium")
+    with mc_cancel:
+        if st.button("✖️ Cancel (إلغاء)", key="mgr_qty_popup_cancel_btn", width="stretch"):
+            next_v = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
+            st.session_state["manager_edit_draft"] = copy.deepcopy(edit_snap)
+            st.session_state["manager_qty_draft"] = copy.deepcopy(snap_items)
+            st.session_state["show_mgr_qty_confirm_popup"] = False
+            st.session_state["play_mgr_qty_confirm_beep"] = False
+            st.session_state["manager_edit_version"] = next_v
+            st.session_state["manager_qty_editor_ver"] = next_v
+            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+            st.rerun()
     with mc_ok:
         if st.button(
             "✅ Confirm Update (تأكيد التحديث)",
@@ -5993,18 +6099,13 @@ def _show_manager_qty_confirm_dialog() -> None:
             if ok_saved:
                 show_success_banner(f"تم حفظ تحديثات أمر العمل '{saved_wo_no}' بنجاح", scope="screen")
             elif err_msg:
-                st.session_state["agr_wo_mgr_error"] = err_msg
-            st.rerun()
-    with mc_cancel:
-        if st.button("✖️ Cancel (إلغاء)", key="mgr_qty_popup_cancel_btn", width="stretch"):
-            next_v = int(st.session_state.get("manager_edit_version", st.session_state.get("manager_qty_editor_ver", 0))) + 1
-            st.session_state["manager_edit_draft"] = copy.deepcopy(edit_snap)
-            st.session_state["manager_qty_draft"] = copy.deepcopy(snap_items)
-            st.session_state["show_mgr_qty_confirm_popup"] = False
-            st.session_state["play_mgr_qty_confirm_beep"] = False
-            st.session_state["manager_edit_version"] = next_v
-            st.session_state["manager_qty_editor_ver"] = next_v
-            st.session_state["_agr_pin_wo_mgr_scroll"] = True
+                st.session_state["show_mgr_qty_confirm_popup"] = False
+                st.session_state["play_mgr_qty_confirm_beep"] = False
+                st.session_state["agr_wo_mgr_error"] = err_msg.replace("\n", " • ")
+                st.session_state["_agr_live_wo_rule03_modal"] = {
+                    "title": "⚠️ تنبيه — تحقق إلزامي في تعديل أمر الشغل (Rule_03)",
+                    "messages": [m.strip() for m in str(err_msg).splitlines() if m.strip()],
+                }
             st.rerun()
 
 
@@ -7024,15 +7125,18 @@ def _show_copy_wo_dialog() -> None:
     copy_src_options: List[str] = []
     wo_by_label: Dict[str, Dict[str, Any]] = {}
     for _idx_r, _rec_r in enumerate(rev_history):
-        _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}")
+        _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}").strip()
         _site = str(_rec_r.get("project_site") or "—").strip() or "—"
-        _dt = str(_rec_r.get("issue_date") or "—")
+        _dt = str(_rec_r.get("issue_date") or "—").strip() or "—"
+        _loc = str(_rec_r.get("location") or "—").strip() or "—"
+        _wtype_raw = str(_rec_r.get("type") or _rec_r.get("classification") or "").strip()
+        _wtype = "—" if (not _wtype_raw or _wtype_raw == _WO_TYPE_NONE_OPTION) else _wtype_raw
         _gt = round(clean_float(_rec_r.get("grand_total", 0.0)), 2)
         _wdesc_raw = re.sub(r"\s+", " ", str(_rec_r.get("work_description") or "").strip())
         if _wdesc_raw:
-            _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP  -  {_wdesc_raw}"
+            _lbl = f"Work Order {_wno}  |  {_site}  |  {_dt}  |  {_loc}  |  {_wtype}  |  {_gt:,.2f} EGP  -  {_wdesc_raw}"
         else:
-            _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP"
+            _lbl = f"Work Order {_wno}  |  {_site}  |  {_dt}  |  {_loc}  |  {_wtype}  |  {_gt:,.2f} EGP"
         if _lbl in wo_by_label:
             _lbl = f"{_lbl}  [{_rec_r.get('id', _idx_r)[-4:]}]"
         copy_src_options.append(_lbl)
@@ -7256,6 +7360,10 @@ def _show_wo_preview_dialog() -> None:
     issue_dt = str(prev_rec.get("issue_date") or "—")
     site_val = str(prev_rec.get("project_site") or "—").strip() or "—"
     contractor_val = str(prev_rec.get("contractor") or "—").strip() or "—"
+    location_val = str(prev_rec.get("location") or "—").strip() or "—"
+    _prev_type_raw = str(prev_rec.get("type") or prev_rec.get("classification") or "").strip()
+    type_val = "—" if (not _prev_type_raw or _prev_type_raw == _WO_TYPE_NONE_OPTION) else _prev_type_raw
+    duration_val = str(prev_rec.get("duration") or "—").strip() or "—"
     grand_total = round(clean_float(prev_rec.get("grand_total", 0.0)), 2)
 
     out_df = pd.DataFrame(prev_rec.get("items", []))
@@ -7265,7 +7373,7 @@ def _show_wo_preview_dialog() -> None:
     with m_c1:
         st.metric("🔢 Work Order No.", wo_no)
     with m_c2:
-        st.metric("📅 Issue Date", issue_dt)
+        st.metric("📅 Issued Date", issue_dt)
     with m_c3:
         st.metric("📦 Selected Items", f"{len(out_df)} item(s)")
     with m_c4:
@@ -7275,8 +7383,11 @@ def _show_wo_preview_dialog() -> None:
         f"""<div dir="auto" style="padding:8px 12px; margin:4px 0 8px 0; border-radius:8px;
             background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.32);
             color:#e2e8f0; font-size:0.88rem; display:flex; flex-wrap:wrap; gap:18px;">
-            <span><strong>🏗️ Project / Site:</strong> {html.escape(site_val)}</span>
+            <span><strong>🏗️ Project:</strong> {html.escape(site_val)}</span>
             <span><strong>👷 Contractor:</strong> {html.escape(contractor_val)}</span>
+            <span><strong>📍 Location:</strong> {html.escape(location_val)}</span>
+            <span><strong>🏷️ Type:</strong> {html.escape(type_val)}</span>
+            <span><strong>⏱️ Duration:</strong> {html.escape(duration_val)}</span>
         </div>""",
         unsafe_allow_html=True,
     )
@@ -7425,6 +7536,7 @@ def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
         ("Project Name", str(wo_rec.get("project_site") or "—").strip() or "—", False),
         ("Contractor", str(wo_rec.get("contractor") or "—").strip() or "—", False),
         ("Location", str(wo_rec.get("location") or "—").strip() or "—", False),
+        ("Type", str(wo_rec.get("type") or wo_rec.get("classification") or "—").strip() or "—", False),
         ("Duration", str(wo_rec.get("duration") or "—").strip() or "—", False),
         ("Status", "Saved", False),
         ("Updated At", str(wo_rec.get("updated_at") or wo_rec.get("created_at") or "—").strip() or "—", False),
@@ -7433,7 +7545,7 @@ def _build_selected_wo_excel_bytes(wo_rec: Dict[str, Any]) -> bytes:
         ("Cost Plus Items Count", cp_cnt_formula, False),
         ("Work Order Items Subtotal (EGP)", wo_sub_formula, True),
         ("Cost Plus Items Subtotal (EGP)", cp_sub_formula, True),
-        ("Grand Total (EGP)", "=ROUND(B14+B15,2)", True),
+        ("Grand Total (EGP)", "=ROUND(B15+B16,2)", True),
     ]
     for r_idx, (lbl, val, is_money) in enumerate(meta_rows, start=3):
         c_lbl = ws_sum.cell(row=r_idx, column=1, value=lbl)
@@ -7619,6 +7731,10 @@ def _show_wo_names_preview_dialog() -> None:
                 continue
             wno = html.escape(str(rec_p.get("wo_number") or f"WO-{idx_p}").strip())
             site = html.escape(str(rec_p.get("project_site") or "—").strip() or "—")
+            loc_p = html.escape(str(rec_p.get("location") or "—").strip() or "—")
+            _tp_raw = str(rec_p.get("type") or rec_p.get("classification") or "").strip()
+            type_p = html.escape("—" if (not _tp_raw or _tp_raw == _WO_TYPE_NONE_OPTION) else _tp_raw)
+            dur_p = html.escape(str(rec_p.get("duration") or "—").strip() or "—")
             dt = html.escape(str(rec_p.get("issue_date") or "—").strip() or "—")
             gt = round(clean_float(rec_p.get("grand_total", 0.0)), 2)
             rec_id = str(rec_p.get("id") or "").strip()
@@ -7628,7 +7744,10 @@ def _show_wo_names_preview_dialog() -> None:
                 f'<tr style="background:{row_bg};">'
                 f'<td style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#94a3b8;font-weight:800;">{idx_p}</td>'
                 f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#fbbf24;font-weight:900;white-space:nowrap;">{wno}</td>'
-                f'<td dir="auto" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;color:#f8fafc;font-weight:700;">{site}</td>'
+                f'<td dir="auto" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;color:#f8fafc;font-weight:700;word-break:break-word;">{site}</td>'
+                f'<td dir="auto" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;color:#e2e8f0;word-break:break-word;">{loc_p}</td>'
+                f'<td dir="auto" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#fde68a;font-weight:700;white-space:nowrap;">{type_p}</td>'
+                f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#cbd5e1;white-space:nowrap;">{dur_p}</td>'
                 f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:center;color:#cbd5e1;white-space:nowrap;">{dt}</td>'
                 f'<td dir="ltr" style="padding:7px 8px;border-bottom:1px solid #334155;border-right:1px solid #334155;text-align:right;color:#4ade80;font-weight:800;white-space:nowrap;">{gt:,.2f}</td>'
                 f'<td style="padding:7px 8px;border-bottom:1px solid #334155;text-align:center;color:#e2e8f0;font-weight:700;white-space:nowrap;">{status_lbl}</td>'
@@ -7640,9 +7759,12 @@ def _show_wo_names_preview_dialog() -> None:
             '<thead style="position:sticky;top:0;background:#1e293b;z-index:2;">'
             '<tr>'
             '<th style="padding:8px 6px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">#</th>'
-            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Work Order Name / No.</th>'
-            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Project / Site</th>'
-            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Issue Date</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Work Order No.</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Project Name</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Location</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Type</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Duration</th>'
+            '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Issued Date</th>'
             '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;border-right:1px solid #334155;color:#fde68a;font-weight:900;text-align:center;">Total (EGP)</th>'
             '<th style="padding:8px 8px;border-bottom:2px solid #f59e0b;color:#fde68a;font-weight:900;text-align:center;">Status</th>'
             '</tr></thead>'
@@ -8881,11 +9003,209 @@ def _show_import_json_confirm_dialog() -> None:
             st.rerun()
 
 
+_RESET_CONFIRM_PHRASE_DISPLAY = "yes i am sure please delete"
+_RESET_CONFIRM_PHRASE_COMPACT = "yesiamsurepleasedelete"
+
+
+def _matches_reset_confirm_phrase(raw_text: Any) -> bool:
+    """Case-insensitive, whitespace-tolerant matcher for the delete confirmation phrase."""
+    compact = re.sub(r"\s+", "", str(raw_text or "")).lower()
+    return compact == _RESET_CONFIRM_PHRASE_COMPACT
+
+
+def _dismiss_reset_device_data_modal() -> None:
+    """Close the Delete/Reset Device Data confirmation modal cleanly."""
+    st.session_state["agr_wo_mgr_pending_reset_mode"] = ""
+    st.session_state["play_reset_confirm_beep"] = False
+    st.session_state.pop("wo_reset_confirm_phrase_input", None)
+
+
+@st.dialog(
+    "⚠️ تأكيد الحذف النهائي — Confirm Permanent Delete",
+    width="small",
+    dismissible=True,
+    on_dismiss=_dismiss_reset_device_data_modal,
+)
+def _show_reset_device_data_dialog() -> None:
+    """
+    Centered red confirmation modal requiring the user to type
+    'yes i am sure please delete' (case-insensitive, ignoring any spaces)
+    before clearing Work Orders only or performing a Full Device Reset.
+    """
+    reset_mode = str(st.session_state.get("agr_wo_mgr_pending_reset_mode") or "").strip()
+    if reset_mode not in ("wos_only", "full_reset"):
+        st.rerun()
+        return
+
+    is_full = (reset_mode == "full_reset")
+    cur_hist = get_wo_history()
+    cur_projs = get_projects_list()
+
+    st.markdown(
+        """<style>
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) {
+            background: linear-gradient(145deg, #b91c1c 0%, #7f1d1d 100%) !important;
+            border: 2.5px solid #fca5a5 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58) !important;
+            color: #ffffff !important;
+            direction: rtl !important;
+            text-align: right !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) [data-testid="stDialogHeader"],
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) h1,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) h2,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) h3,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) p,
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) label {
+            color: #ffffff !important;
+            font-weight: 800 !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) button[aria-label="Close"] {
+            color: #ffffff !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) [data-testid="stElementContainer"]:has(.wo-reset-confirm-marker) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        div[data-testid="stDialog"] div[role="dialog"]:has(.wo-reset-confirm-marker) input {
+            background: #ffffff !important;
+            color: #0f172a !important;
+            font-weight: 800 !important;
+            direction: ltr !important;
+            text-align: left !important;
+        }
+        .st-key-wo_reset_confirm_ok_btn button:not(:disabled) {
+            background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid #ffffff !important;
+            border-radius: 10px !important;
+            font-weight: 900 !important;
+            min-height: 44px !important;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35) !important;
+        }
+        .st-key-wo_reset_confirm_ok_btn button:disabled {
+            background: rgba(15, 23, 42, 0.45) !important;
+            color: rgba(255, 255, 255, 0.55) !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.35) !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            cursor: not-allowed !important;
+        }
+        .st-key-wo_reset_confirm_cancel_btn button {
+            background: #0f172a !important;
+            color: #ffffff !important;
+            border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+            border-radius: 10px !important;
+            font-weight: 800 !important;
+            min-height: 44px !important;
+        }
+        </style><div class="wo-reset-confirm-marker" style="display:none;"></div>""",
+        unsafe_allow_html=True,
+    )
+
+    if is_full:
+        main_msg = "💣 تحذير: إعادة ضبط كاملة — سيتم مسح جميع أوامر الشغل + المشاريع + الـ AFE + المقاولين نهائياً!"
+        sub_msg = "سيتم تفريغ جميع البيانات المحفوظة على هذا الجهاز للبدء من الصفر (دون المساس بجدول الاتفاقية). يُنصح بأخذ نسخة احتياطية JSON قبل المتابعة."
+        confirm_lbl = "💣 تأكيد إعادة الضبط الكاملة"
+        scope_stats = f"📦 {format_int(len(cur_hist))} أمر شغل &nbsp;|&nbsp; 🏗️ {format_int(len(cur_projs))} مشروع"
+    else:
+        main_msg = "🗑️ تحذير: سيتم مسح جميع أوامر الشغل المحفوظة على هذا الجهاز نهائياً!"
+        sub_msg = "سيتم الإبقاء على أسماء المشاريع والـ AFE والمقاولين كما هي دون حذف. يُنصح بأخذ نسخة احتياطية JSON قبل المتابعة."
+        confirm_lbl = "🗑️ تأكيد مسح أوامر الشغل فقط"
+        scope_stats = f"📦 {format_int(len(cur_hist))} أمر شغل سيتم حذفها &nbsp;|&nbsp; 🏗️ {format_int(len(cur_projs))} مشروع (سيتم الإبقاء عليها)"
+
+    st.markdown(
+        f"""<div dir="rtl" style="padding:12px 14px; border-radius:10px;
+            background:rgba(0,0,0,0.26); border:1.5px solid rgba(255,255,255,0.35);
+            margin-bottom:10px; text-align:right; line-height:1.65;">
+            <div style="font-size:1.02rem; font-weight:900; color:#ffffff; margin-bottom:6px;">{main_msg}</div>
+            <div style="font-size:0.86rem; font-weight:700; color:#fef3c7; margin-bottom:8px;">{sub_msg}</div>
+            <div style="font-size:0.82rem; font-weight:700; color:#e2e8f0;">{scope_stats}</div>
+        </div>
+        <div dir="rtl" style="margin-bottom:6px; font-size:0.86rem; font-weight:800; color:#fef08a;">
+            لتأكيد الحذف النهائي، اكتب العبارة التالية (حروف كبيرة أو صغيرة وبأي مسافات):
+        </div>
+        <div dir="ltr" style="padding:7px 12px; margin-bottom:8px; border-radius:8px;
+            background:rgba(15,23,42,0.72); border:1.5px dashed #fde047;
+            text-align:center; font-family:Consolas,monospace; font-size:0.95rem;
+            font-weight:900; color:#fde047; letter-spacing:0.02em; user-select:all;">
+            {_RESET_CONFIRM_PHRASE_DISPLAY}
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    typed_phrase = st.text_input(
+        "عبارة التأكيد:",
+        key="wo_reset_confirm_phrase_input",
+        placeholder=_RESET_CONFIRM_PHRASE_DISPLAY,
+        label_visibility="collapsed",
+    )
+    is_phrase_ok = _matches_reset_confirm_phrase(typed_phrase)
+
+    if typed_phrase and not is_phrase_ok:
+        st.markdown(
+            '<div dir="rtl" style="font-size:0.80rem; font-weight:800; color:#fde68a; margin:-4px 0 8px 0;">'
+            '⚠️ العبارة غير مطابقة بعد — يرجى كتابة: <span dir="ltr">yes i am sure please delete</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+    elif is_phrase_ok:
+        st.markdown(
+            '<div dir="rtl" style="font-size:0.82rem; font-weight:900; color:#86efac; margin:-4px 0 8px 0;">'
+            '✅ تم التحقق من عبارة التأكيد — يمكنك الآن الضغط على زر التأكيد.'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+    rc_cancel, rc_ok = st.columns(2, gap="small")
+    with rc_cancel:
+        if st.button("✖️ إلغاء", key="wo_reset_confirm_cancel_btn", **_BTN_STRETCH_KWARGS):
+            _dismiss_reset_device_data_modal()
+            st.rerun()
+    with rc_ok:
+        if st.button(
+            confirm_lbl,
+            key="wo_reset_confirm_ok_btn",
+            disabled=not is_phrase_ok,
+            **_BTN_STRETCH_KWARGS,
+        ):
+            if not is_phrase_ok:
+                st.rerun()
+            _exit_manager_qty_edit_mode()
+            persist_wo_history([])
+            st.session_state["agr_last_wo"] = None
+            st.session_state["opened_wo_key"] = None
+            st.session_state["_agr_reset_wo_mgr_select"] = True
+            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number([])
+            st.session_state["agr_wo_mgr_preview_rec"] = None
+            st.session_state["agr_wo_mgr_pending_del_rec"] = None
+            st.session_state["agr_wo_copy_panel_open"] = False
+            if is_full:
+                persist_projects_list([])
+                persist_project_afes({})
+                persist_project_contractors({})
+                st.session_state["_agr_pending_project_site_val"] = ""
+                _done_msg = "تمت إعادة الضبط الكاملة بنجاح — تم مسح جميع أوامر الشغل والمشاريع والـ AFE والمقاولين"
+            else:
+                _done_msg = "تم مسح جميع أوامر الشغل بنجاح مع الإبقاء على أسماء المشاريع والـ AFE والمقاولين"
+
+            _dismiss_reset_device_data_modal()
+            st.session_state["agr_wo_mgr_notice"] = f"✅ {_done_msg}"
+            show_success_banner(_done_msg, scope="screen")
+            st.rerun()
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # Projects / Sites Master List Manager Modal (Add / Rename / Delete)
 # ═════════════════════════════════════════════════════════════════════════════
 
 _PROJECT_NONE_OPTION = "لم يتم اختيار مشروع"
+_WO_TYPE_NONE_OPTION = "لم يتم اختيار نوع"
+_WO_TYPE_OPTIONS: List[str] = [_WO_TYPE_NONE_OPTION, "Civil", "Mechanical", "Electrical"]
 _PROJ_MGR_NONE_OPTION = "لم يتم اختيار اسم مشروع"
 _PROJECT_FILTER_ALL = "الكل (All Projects)"
 
@@ -10995,6 +11315,8 @@ def render_agreement_wo_section() -> None:
             st.session_state["agr_wo_project_site_input"] = _loaded_ps if _loaded_ps else _PROJECT_NONE_OPTION
             st.session_state["agr_wo_contractor_input"] = _rec.get("contractor", "")
             st.session_state["agr_wo_location_input"] = _rec.get("location", "")
+            _loaded_wt = str(_rec.get("type") or _rec.get("classification") or "").strip()
+            st.session_state["agr_wo_type_input"] = _loaded_wt if (_loaded_wt and _loaded_wt != _WO_TYPE_NONE_OPTION) else _WO_TYPE_NONE_OPTION
             st.session_state["agr_wo_duration_input"] = _rec.get("duration", "")
             st.session_state["agr_wo_work_desc"] = _rec.get("work_description", "")
             st.session_state["agr_wo_notes_input"] = str(_rec.get("notes") or "")
@@ -11110,6 +11432,7 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
         st.session_state["agr_wo_location_input"] = ""
+        st.session_state["agr_wo_type_input"] = _WO_TYPE_NONE_OPTION
         st.session_state["agr_wo_duration_input"] = ""
         st.session_state["agr_wo_work_desc"] = ""
         st.session_state["agr_wo_notes_input"] = ""
@@ -11153,6 +11476,7 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
         st.session_state["agr_wo_contractor_input"] = ""
         st.session_state["agr_wo_location_input"] = ""
+        st.session_state["agr_wo_type_input"] = _WO_TYPE_NONE_OPTION
         st.session_state["agr_wo_duration_input"] = ""
         st.session_state["agr_wo_work_desc"] = ""
         st.session_state["agr_wo_notes_input"] = ""
@@ -12645,8 +12969,13 @@ def render_agreement_wo_section() -> None:
             margin: 4px 0 10px 0 !important;
             box-shadow: 0 6px 18px rgba(180, 83, 9, 0.22), inset 0 1px 0 rgba(254, 243, 199, 0.18) !important;
         }
-        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] p {
-            color: #fef3c7 !important;
+        .st-key-mgr_edit_fields_frame label,
+        .st-key-mgr_edit_fields_frame label p,
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"],
+        .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] p,
+        .st-key-mgr_edit_fields_frame .wo-seg-field-lbl,
+        .st-key-mgr_edit_fields_frame .wo-seg-field-lbl > span:first-child {
+            color: #FACC15 !important;
             font-weight: 800 !important;
         }
         .st-key-mgr_edit_fields_frame [data-baseweb="input"],
@@ -13098,26 +13427,26 @@ def render_agreement_wo_section() -> None:
         .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button {
             min-height: 40px !important;
             border-radius: 8px !important;
-            background: #DC2626 !important;
-            background-color: #DC2626 !important;
-            border: 1.5px solid #991B1B !important;
+            background: #78350F !important;
+            background-color: #78350F !important;
+            border: 1.5px solid #B45309 !important;
             color: #FFFFFF !important;
             font-weight: 700 !important;
-            box-shadow: 0 3px 10px rgba(220, 38, 38, 0.30) !important;
+            box-shadow: 0 3px 10px rgba(120, 53, 15, 0.34) !important;
             transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
         }
         .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button:hover:not(:disabled),
         .st-key-agr_wo_backup_restore_card [data-testid="stFileUploaderDropzone"] button:hover:not(:disabled) {
-            background: #B91C1C !important;
-            background-color: #B91C1C !important;
-            border-color: #7F1D1D !important;
+            background: #5C280B !important;
+            background-color: #5C280B !important;
+            border-color: #D97706 !important;
             color: #FFFFFF !important;
             transform: translateY(-1px) !important;
         }
         .st-key-agr_wo_backup_restore_card [data-testid="stDownloadButton"] button:disabled {
-            background: #DC2626 !important;
-            background-color: #DC2626 !important;
-            border-color: #991B1B !important;
+            background: #78350F !important;
+            background-color: #78350F !important;
+            border-color: #92400E !important;
             color: #FFFFFF !important;
             opacity: 0.55 !important;
         }
@@ -13163,6 +13492,51 @@ def render_agreement_wo_section() -> None:
             color: #FFFFFF !important;
             font-size: calc(1.08rem * 1.2) !important;
             font-weight: 900 !important;
+        }
+        /* Danger Zone Data Purge Panel & Reset Buttons — Independent Panel + Unified Red Buttons */
+        .st-key-agr_wo_data_purge_card {
+            background: #FEF2F2 !important;
+            background-color: #FEF2F2 !important;
+            border: 2px solid #DC2626 !important;
+            border-radius: 10px !important;
+            padding: 12px 14px !important;
+            margin-top: 6px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.16) !important;
+        }
+        .st-key-agr_wo_data_purge_card .purge-card-title {
+            direction: ltr !important;
+            text-align: left !important;
+            font-size: 0.98rem !important;
+            font-weight: 900 !important;
+            color: #000000 !important;
+            margin: 0 0 10px 0 !important;
+            line-height: 1.35 !important;
+        }
+        .st-key-agr_wo_reset_wos_only_btn button:not(:disabled),
+        .st-key-agr_wo_reset_full_btn button:not(:disabled) {
+            min-height: 44px !important;
+            border-radius: 8px !important;
+            background: linear-gradient(135deg, #DC2626 0%, #991B1B 100%) !important;
+            background-color: #DC2626 !important;
+            border: 1.5px solid #F87171 !important;
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+            box-shadow: 0 3px 10px rgba(220, 38, 38, 0.34) !important;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease !important;
+        }
+        .st-key-agr_wo_reset_wos_only_btn button:not(:disabled):hover,
+        .st-key-agr_wo_reset_full_btn button:not(:disabled):hover {
+            background: linear-gradient(135deg, #B91C1C 0%, #7F1D1D 100%) !important;
+            background-color: #B91C1C !important;
+            border-color: #FCA5A5 !important;
+            transform: translateY(-1px) !important;
+        }
+        .st-key-agr_wo_reset_wos_only_btn button:not(:disabled) p,
+        .st-key-agr_wo_reset_wos_only_btn button:not(:disabled) span,
+        .st-key-agr_wo_reset_full_btn button:not(:disabled) p,
+        .st-key-agr_wo_reset_full_btn button:not(:disabled) span {
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
         }
         /* Distinct Borders & Bold Typography — Open, Edit, Preview, Download Excel & Delete in Work Orders Manager */
         div[class*="st-key-agr_wo_mgr_open_"] button {
@@ -13571,6 +13945,23 @@ def render_agreement_wo_section() -> None:
             white-space: nowrap;
             vertical-align: top;
             font-weight: 700;
+        }
+        /* Selected Work Order Detail Table: Auto Text Wrapping inside cells (single row per record) */
+        table.wo-sel-items-table.wo-sel-details-table {
+            width: 100%;
+            table-layout: auto;
+        }
+        table.wo-sel-items-table.wo-sel-details-table thead th,
+        table.wo-sel-items-table.wo-sel-details-table tbody td {
+            white-space: normal !important;
+            word-break: break-word !important;
+            overflow-wrap: anywhere !important;
+            text-align: center;
+            vertical-align: middle;
+        }
+        table.wo-sel-items-table.wo-sel-details-table tbody td.sel-num {
+            white-space: nowrap !important;
+            text-align: right;
         }
         /* Standalone Section: Detailed Estimated Cost for Work Orders/Projects */
         .detailed-cost-divider {
@@ -13992,6 +14383,12 @@ def render_agreement_wo_section() -> None:
         st.session_state["agr_wo_editing_number"] = ""
     if "agr_wo_project_site_input" not in st.session_state:
         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
+    if "agr_wo_duration_input" not in st.session_state:
+        st.session_state["agr_wo_duration_input"] = ""
+    if "agr_wo_location_input" not in st.session_state:
+        st.session_state["agr_wo_location_input"] = ""
+    if "agr_wo_type_input" not in st.session_state:
+        st.session_state["agr_wo_type_input"] = _WO_TYPE_NONE_OPTION
     if "agr_wo_work_desc" not in st.session_state:
         st.session_state["agr_wo_work_desc"] = ""
     if "agr_wo_ai_proposals" not in st.session_state:
@@ -14327,8 +14724,95 @@ def render_agreement_wo_section() -> None:
             font-variant-numeric: tabular-nums !important;
             padding: 4px 6px !important;
         }
+        .st-key-wo_meta_row1_wrap,
+        .st-key-wo_meta_row2_wrap {
+            width: 100% !important;
+            max-width: 100% !important;
+        }
+        /* Identical 4-Track Left-Edge-Aligned Grid for Row 1 (W.O No. | Issued Date | AFE | Duration)
+           and Row 2 (Project Name | Contractor | Location | Type) — Generation Form & Manager Edit Mode */
+        .st-key-wo_meta_row1_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+        .st-key-wo_meta_row2_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+        .st-key-mgr_edit_row1_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+        .st-key-mgr_edit_row2_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {
+            display: grid !important;
+            grid-template-columns: 1.25fr 1.05fr 0.95fr 0.75fr !important;
+            column-gap: 28px !important;
+            row-gap: 6px !important;
+            align-items: end !important;
+            width: 100% !important;
+        }
+        .st-key-wo_meta_row1_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+        .st-key-wo_meta_row2_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+        .st-key-mgr_edit_row1_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+        .st-key-mgr_edit_row2_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            width: auto !important;
+            flex: none !important;
+            min-width: 0 !important;
+        }
+        .st-key-mgr_edit_row1_wrap .st-key-mgr_wo_seg_input_row_frame [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            column-gap: 4px !important;
+            gap: 4px !important;
+        }
+        /* Decoupled Compact Input Widths (anchored to each track's left edge with breathing room) */
+        .st-key-wo_meta_row1_wrap .st-key-wo_seg_input_row_frame {
+            width: 100% !important;
+            max-width: 310px !important;
+        }
+        .st-key-wo_meta_row1_wrap .st-key-agr_wo_issue_date_input {
+            max-width: 195px !important;
+        }
+        .st-key-wo_meta_row1_wrap .wo-proj-afe-readonly-note.wo-meta-inline-box {
+            max-width: 190px !important;
+        }
         .st-key-agr_wo_duration_input {
-            max-width: 115px !important;
+            max-width: 130px !important;
+        }
+        .st-key-wo_meta_row2_wrap .st-key-agr_wo_project_site_input {
+            max-width: 92% !important;
+        }
+        .st-key-wo_meta_row2_wrap .st-key-agr_wo_contractor_input {
+            max-width: 92% !important;
+        }
+        .st-key-wo_meta_row2_wrap .st-key-agr_wo_location_input {
+            max-width: 92% !important;
+        }
+        .st-key-wo_meta_row2_wrap .st-key-agr_wo_type_input {
+            max-width: 195px !important;
+        }
+        .st-key-wo_meta_row1_wrap .st-key-wo_seg_input_row_frame [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            column-gap: 4px !important;
+            gap: 4px !important;
+        }
+        /* Unified Amber/Orange Label Color across Row 1 & Row 2 (matching Project Name label) */
+        .st-key-wo_meta_row1_wrap label,
+        .st-key-wo_meta_row1_wrap label p,
+        .st-key-wo_meta_row1_wrap [data-testid="stWidgetLabel"],
+        .st-key-wo_meta_row1_wrap [data-testid="stWidgetLabel"] p,
+        .st-key-wo_meta_row1_wrap .wo-seg-field-lbl,
+        .st-key-wo_meta_row1_wrap .wo-seg-field-lbl > span:first-child,
+        .st-key-wo_meta_row2_wrap label,
+        .st-key-wo_meta_row2_wrap label p,
+        .st-key-wo_meta_row2_wrap [data-testid="stWidgetLabel"],
+        .st-key-wo_meta_row2_wrap [data-testid="stWidgetLabel"] p {
+            color: #FBBF24 !important;
+            font-weight: 800 !important;
+        }
+        @media (max-width: 960px) {
+            .st-key-wo_meta_row1_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+            .st-key-wo_meta_row2_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+            .st-key-mgr_edit_row1_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"],
+            .st-key-mgr_edit_row2_wrap > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {
+                grid-template-columns: 1fr 1fr !important;
+                column-gap: 16px !important;
+            }
+        }
+        .st-key-agr_wo_type_input [data-baseweb="select"][aria-disabled="true"] > div,
+        .st-key-agr_wo_type_input [data-baseweb="select"]:has(input:disabled) > div {
+            opacity: 0.65 !important;
+            cursor: not-allowed !important;
         }
         .st-key-agr_wo_duration_input input {
             direction: ltr !important;
@@ -14523,149 +15007,17 @@ def render_agreement_wo_section() -> None:
                         }
 
                 with st.container(key="wo_meta_compact_card"):
-                    # ── Prompt #53: Ultra-Compact Metadata & Description Cluster ──
-                    m_wo_col, m_dt_col, m_proj_col, m_afe_col, m_cont_col, m_loc_col, m_dur_col = st.columns(
-                        [1.22, 0.56, 1.02, 0.54, 0.80, 0.86, 0.48],
-                        gap="small",
-                        vertical_alignment="bottom",
-                    )
-                    with m_wo_col:
-                        wo_hdr_inline_ph = st.empty()
-                        with st.container(key="wo_seg_input_row_frame"):
-                            sc_d, sc_sep1, sc_mm, sc_sep2, sc_yyyy, sc_sep3, sc_s = st.columns(
-                                [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
-                                gap="small",
-                                vertical_alignment="center",
-                            )
-                            with sc_d:
-                                wo_seg_d_raw = st.text_input(
-                                    "D",
-                                    key=_seg_k_d,
-                                    label_visibility="collapsed",
-                                    placeholder="D",
-                                    help="سيريال الشهر (D) — رقم صحيح موجب ≥ 1",
-                                    on_change=_on_stage1_wo_seg_change,
-                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
-                                )
-                            with sc_sep1:
-                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
-                            with sc_mm:
-                                wo_seg_mm_raw = st.text_input(
-                                    "MM",
-                                    key=_seg_k_mm,
-                                    max_chars=2,
-                                    label_visibility="collapsed",
-                                    placeholder="MM",
-                                    help="الشهر (MM) — رقم من 01 إلى 12",
-                                    on_change=_on_stage1_wo_seg_change,
-                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
-                                )
-                            with sc_sep2:
-                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
-                            with sc_yyyy:
-                                wo_seg_yyyy_raw = st.text_input(
-                                    "YYYY",
-                                    key=_seg_k_yyyy,
-                                    max_chars=4,
-                                    label_visibility="collapsed",
-                                    placeholder="YYYY",
-                                    help="السنة (YYYY) — 4 أرقام (مثال: 2026)",
-                                    on_change=_on_stage1_wo_seg_change,
-                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
-                                )
-                            with sc_sep3:
-                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
-                            with sc_s:
-                                wo_seg_s_raw = st.text_input(
-                                    "S",
-                                    key=_seg_k_s,
-                                    label_visibility="collapsed",
-                                    placeholder="S",
-                                    help="السيريال العام (S) — رقم تسلسلي عام غير محدود ولا يتكرر",
-                                    on_change=_on_stage1_wo_seg_change,
-                                    args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
-                                )
-
-                        _live_segs, _live_seg_errs = validate_wo_segment_inputs(
-                            wo_seg_d_raw,
-                            wo_seg_mm_raw,
-                            wo_seg_yyyy_raw,
-                            wo_seg_s_raw,
-                        )
-                        _live_dup_f = None
-                        _live_dup_s = None
-                        if _live_segs is not None:
-                            wo_number = format_wo_number_canonical(*_live_segs)
-                            st.session_state["agr_wo_number_input"] = wo_number
-                            _live_dup_f, _live_dup_s = check_wo_number_uniqueness(
-                                wo_number,
-                                _live_segs[3],
-                                history,
-                                exclude_wo_id=_editing_wo_id,
-                            )
-                            if _live_dup_f or _live_dup_s:
-                                _inline_val_html = (
-                                    f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
-                                    f' <span style="color:#fca5a5; font-size:1.014rem; font-weight:800;">• ⚠️ يوجد تكرار في رقم الـ W.O</span>'
-                                )
-                            else:
-                                _inline_val_html = (
-                                    f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
-                                    f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
-                                )
-                        else:
-                            wo_number = ""
-                            _raw_prev = f"{wo_seg_d_raw.strip() or '?'}-{wo_seg_mm_raw.strip() or '??'}-{wo_seg_yyyy_raw.strip() or '????'}-{wo_seg_s_raw.strip() or '?'}"
-                            st.session_state["agr_wo_number_input"] = _raw_prev
-                            _inline_val_html = (
-                                f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_raw_prev)}</span>'
-                                f' <span style="color:#fbbf24; font-size:1.014rem; font-weight:800;">• غير مكتمل</span>'
-                            )
-
-                        wo_hdr_inline_ph.markdown(
-                            f'<div class="wo-seg-field-lbl" dir="auto" '
-                            f'style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; white-space:nowrap;">'
-                            f'<span>🔢 W.O No.:</span>'
-                            f'{_inline_val_html}'
-                            f'</div>',
-                            unsafe_allow_html=True,
-                        )
-
-                        _wo_dup_lock_key = _seg_k_s if _live_dup_s else (_seg_k_d if _live_dup_f else "")
-                        _focus_req = str(st.session_state.get("_agr_focus_wo_seg") or "")
-                        _focus_stage1_key = _seg_k_d if _focus_req == "stage1" else ""
-                        if _focus_stage1_key:
-                            st.session_state.pop("_agr_focus_wo_seg", None)
-                        _bind_wo_seg_numeric_guard(
-                            [_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s],
-                            focus_key=_focus_stage1_key,
-                            dup_lock_key=_wo_dup_lock_key,
-                            dup_frame_key="wo_seg_input_row_frame",
-                        )
-
-                    with m_dt_col:
-                        st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
-                        issue_date = st.date_input(
-                            "📅 Issued Date:",
-                            key="agr_wo_issue_date_input",
-                        )
-
+                    # ── Pre-compute Project Name / AFE / Contractor state safely before rendering widgets ──
                     saved_projects = get_projects_list()
                     proj_options: List[str] = [_PROJECT_NONE_OPTION] + saved_projects
                     cur_proj_state = str(st.session_state.get("agr_wo_project_site_input") or "").strip()
                     if not cur_proj_state:
                         st.session_state["agr_wo_project_site_input"] = _PROJECT_NONE_OPTION
+                        cur_proj_state = _PROJECT_NONE_OPTION
                     elif cur_proj_state != _PROJECT_NONE_OPTION and cur_proj_state not in proj_options:
                         proj_options.append(cur_proj_state)
 
-                    with m_proj_col:
-                        project_site_sel = st.selectbox(
-                            "🏗️ Project Name:",
-                            options=proj_options,
-                            key="agr_wo_project_site_input",
-                        )
-
-                    project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
+                    project_site = "" if cur_proj_state == _PROJECT_NONE_OPTION else cur_proj_state
                     _sel_proj_afe = get_project_afe(project_site) if project_site else None
                     _afe_is_set = _sel_proj_afe is not None
                     _afe_val_only = format_afe_value(_sel_proj_afe) if _afe_is_set else "غير محدد"
@@ -14676,17 +15028,6 @@ def render_agreement_wo_section() -> None:
                     )
                     _afe_border = "1.5px solid rgba(251, 191, 36, 0.62)" if _afe_is_set else "1.5px solid rgba(148, 163, 184, 0.40)"
                     _afe_color = "#fde68a" if _afe_is_set else "#cbd5e1"
-
-                    with m_afe_col:
-                        st.markdown(
-                            '<div class="wo-seg-field-lbl" dir="auto">💰 AFE:</div>'
-                            f'<div class="wo-proj-afe-readonly-note wo-meta-inline-box" dir="auto" '
-                            f'title="{html.escape(_afe_val_only)}" '
-                            f'style="background:{_afe_bg}; border:{_afe_border}; color:{_afe_color}; width:100%;">'
-                            f'{html.escape(_afe_val_only)}'
-                            f'</div>',
-                            unsafe_allow_html=True,
-                        )
 
                     _sel_proj_contractor = get_project_contractor(project_site) if project_site else ""
                     st.session_state["agr_wo_contractor_input"] = _sel_proj_contractor
@@ -14713,29 +15054,210 @@ def render_agreement_wo_section() -> None:
                         unsafe_allow_html=True,
                     )
 
-                    with m_cont_col:
-                        contractor_name = st.text_input(
-                            "🏢 Contractor:",
-                            placeholder="Auto-filled...",
-                            key="agr_wo_contractor_input",
-                            disabled=True,
+                    # ── Row 1 (Metadata & Timing Row): Identical 4-track left-edge grid with Row 2 ──
+                    with st.container(key="wo_meta_row1_wrap"):
+                        m_wo_col, m_dt_col, m_afe_col, m_dur_col = st.columns(
+                            [1.25, 1.05, 0.95, 0.75],
+                            gap="medium",
+                            vertical_alignment="bottom",
                         )
-                    with m_loc_col:
-                        work_location = st.text_input(
-                            "📍 الموقع / Location:",
-                            placeholder="Location / الموقع...",
-                            key="agr_wo_location_input",
-                            help="الموقع / Location — عند الكتابة بالإنجليزية تتم المحاذاة يساراً وبالعربية يميناً",
+                        with m_wo_col:
+                            wo_hdr_inline_ph = st.empty()
+                            with st.container(key="wo_seg_input_row_frame"):
+                                sc_d, sc_sep1, sc_mm, sc_sep2, sc_yyyy, sc_sep3, sc_s = st.columns(
+                                    [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
+                                    gap="small",
+                                    vertical_alignment="center",
+                                )
+                                with sc_d:
+                                    wo_seg_d_raw = st.text_input(
+                                        "D",
+                                        key=_seg_k_d,
+                                        label_visibility="collapsed",
+                                        placeholder="D",
+                                        help="سيريال الشهر (D) — رقم صحيح موجب ≥ 1",
+                                        on_change=_on_stage1_wo_seg_change,
+                                        args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                    )
+                                with sc_sep1:
+                                    st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                with sc_mm:
+                                    wo_seg_mm_raw = st.text_input(
+                                        "MM",
+                                        key=_seg_k_mm,
+                                        max_chars=2,
+                                        label_visibility="collapsed",
+                                        placeholder="MM",
+                                        help="الشهر (MM) — رقم من 01 إلى 12",
+                                        on_change=_on_stage1_wo_seg_change,
+                                        args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                    )
+                                with sc_sep2:
+                                    st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                with sc_yyyy:
+                                    wo_seg_yyyy_raw = st.text_input(
+                                        "YYYY",
+                                        key=_seg_k_yyyy,
+                                        max_chars=4,
+                                        label_visibility="collapsed",
+                                        placeholder="YYYY",
+                                        help="السنة (YYYY) — 4 أرقام (مثال: 2026)",
+                                        on_change=_on_stage1_wo_seg_change,
+                                        args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                    )
+                                with sc_sep3:
+                                    st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                with sc_s:
+                                    wo_seg_s_raw = st.text_input(
+                                        "S",
+                                        key=_seg_k_s,
+                                        label_visibility="collapsed",
+                                        placeholder="S",
+                                        help="السيريال العام (S) — رقم تسلسلي عام غير محدود ولا يتكرر",
+                                        on_change=_on_stage1_wo_seg_change,
+                                        args=(_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s),
+                                    )
+
+                            _live_segs, _live_seg_errs = validate_wo_segment_inputs(
+                                wo_seg_d_raw,
+                                wo_seg_mm_raw,
+                                wo_seg_yyyy_raw,
+                                wo_seg_s_raw,
+                            )
+                            _live_dup_f = None
+                            _live_dup_s = None
+                            if _live_segs is not None:
+                                wo_number = format_wo_number_canonical(*_live_segs)
+                                st.session_state["agr_wo_number_input"] = wo_number
+                                _live_dup_f, _live_dup_s = check_wo_number_uniqueness(
+                                    wo_number,
+                                    _live_segs[3],
+                                    history,
+                                    exclude_wo_id=_editing_wo_id,
+                                )
+                                if _live_dup_f or _live_dup_s:
+                                    _inline_val_html = (
+                                        f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
+                                        f' <span style="color:#fca5a5; font-size:1.014rem; font-weight:800;">• ⚠️ يوجد تكرار في رقم الـ W.O</span>'
+                                    )
+                                else:
+                                    _inline_val_html = (
+                                        f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(wo_number)}</span>'
+                                        f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
+                                    )
+                            else:
+                                wo_number = ""
+                                _raw_prev = f"{wo_seg_d_raw.strip() or '?'}-{wo_seg_mm_raw.strip() or '??'}-{wo_seg_yyyy_raw.strip() or '????'}-{wo_seg_s_raw.strip() or '?'}"
+                                st.session_state["agr_wo_number_input"] = _raw_prev
+                                _inline_val_html = (
+                                    f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_raw_prev)}</span>'
+                                    f' <span style="color:#fbbf24; font-size:1.014rem; font-weight:800;">• غير مكتمل</span>'
+                                )
+
+                            wo_hdr_inline_ph.markdown(
+                                f'<div class="wo-seg-field-lbl" dir="auto" '
+                                f'style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; white-space:nowrap;">'
+                                f'<span>🔢 W.O No.:</span>'
+                                f'{_inline_val_html}'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
+
+                            _wo_dup_lock_key = _seg_k_s if _live_dup_s else (_seg_k_d if _live_dup_f else "")
+                            _focus_req = str(st.session_state.get("_agr_focus_wo_seg") or "")
+                            _focus_stage1_key = _seg_k_d if _focus_req == "stage1" else ""
+                            if _focus_stage1_key:
+                                st.session_state.pop("_agr_focus_wo_seg", None)
+                            _bind_wo_seg_numeric_guard(
+                                [_seg_k_d, _seg_k_mm, _seg_k_yyyy, _seg_k_s],
+                                focus_key=_focus_stage1_key,
+                                dup_lock_key=_wo_dup_lock_key,
+                                dup_frame_key="wo_seg_input_row_frame",
+                            )
+
+                        with m_dt_col:
+                            st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
+                            issue_date = st.date_input(
+                                "📅 Issued Date:",
+                                key="agr_wo_issue_date_input",
+                            )
+
+                        with m_afe_col:
+                            st.markdown(
+                                '<div class="wo-seg-field-lbl" dir="auto">💰 AFE:</div>'
+                                f'<div class="wo-proj-afe-readonly-note wo-meta-inline-box" dir="auto" '
+                                f'title="{html.escape(_afe_val_only)}" '
+                                f'style="background:{_afe_bg}; border:{_afe_border}; color:{_afe_color}; width:100%;">'
+                                f'{html.escape(_afe_val_only)}'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
+
+                        with m_dur_col:
+                            exec_duration = st.text_input(
+                                "⏱️ Duration:",
+                                placeholder="Days",
+                                max_chars=5,
+                                key="agr_wo_duration_input",
+                                help="Execution Duration (Days) — مدة التنفيذ بالأيام (إلزامي، أرقام صحيحة موجبة حتى 5 خانات)",
+                            )
+                            _bind_wo_seg_numeric_guard(["agr_wo_duration_input"])
+
+                    # ── Pre-validate Type dropdown state safely before rendering widget ──
+                    type_options: List[str] = list(_WO_TYPE_OPTIONS)
+                    cur_type_state = str(st.session_state.get("agr_wo_type_input") or "").strip()
+                    if not project_site:
+                        st.session_state["agr_wo_type_input"] = _WO_TYPE_NONE_OPTION
+                    elif not cur_type_state:
+                        st.session_state["agr_wo_type_input"] = _WO_TYPE_NONE_OPTION
+                    elif cur_type_state != _WO_TYPE_NONE_OPTION and cur_type_state not in type_options:
+                        type_options.append(cur_type_state)
+
+                    # ── Row 2 (Entity & Type Row): Identical 4-track left-edge grid with Row 1 ──
+                    with st.container(key="wo_meta_row2_wrap"):
+                        m_proj_col, m_cont_col, m_loc_col, m_type_col = st.columns(
+                            [1.25, 1.05, 0.95, 0.75],
+                            gap="medium",
+                            vertical_alignment="bottom",
                         )
-                    with m_dur_col:
-                        exec_duration = st.text_input(
-                            "⏱️ Duration:",
-                            placeholder="Days",
-                            max_chars=5,
-                            key="agr_wo_duration_input",
-                            help="Execution Duration (Optional) — مدة التنفيذ بالأيام (أرقام فقط حتى 5 خانات)",
-                        )
-                        _bind_wo_seg_numeric_guard(["agr_wo_duration_input"])
+                        with m_proj_col:
+                            project_site_sel = st.selectbox(
+                                "🏗️ Project Name:",
+                                options=proj_options,
+                                key="agr_wo_project_site_input",
+                            )
+                            project_site = "" if project_site_sel == _PROJECT_NONE_OPTION else project_site_sel
+                        with m_cont_col:
+                            contractor_name = st.text_input(
+                                "🏢 Contractor:",
+                                placeholder="Auto-filled...",
+                                key="agr_wo_contractor_input",
+                                disabled=True,
+                            )
+                        with m_loc_col:
+                            work_location = st.text_input(
+                                "📍 Location:",
+                                placeholder="Location...",
+                                key="agr_wo_location_input",
+                                help="Location — عند الكتابة بالإنجليزية تتم المحاذاة يساراً وبالعربية يميناً",
+                            )
+                        with m_type_col:
+                            work_type_sel = st.selectbox(
+                                "🏷️ Type:",
+                                options=type_options,
+                                key="agr_wo_type_input",
+                                disabled=(not bool(project_site)),
+                                help=(
+                                    "يرجى اختيار اسم المشروع (Project Name) أولاً لتفعيل قائمة Type"
+                                    if not project_site
+                                    else "Type — Civil / Mechanical / Electrical"
+                                ),
+                            )
+                            work_type = (
+                                ""
+                                if (not project_site or work_type_sel == _WO_TYPE_NONE_OPTION)
+                                else str(work_type_sel or "").strip()
+                            )
 
                     _bind_text_input_auto_bidi(work_location, widget_key="agr_wo_location_input")
 
@@ -14930,8 +15452,21 @@ def render_agreement_wo_section() -> None:
         ]
         selected_cp_list = _get_active_cost_plus_items(st.session_state.get("agr_cost_plus_items"))
         issue_date_clean = str(issue_date).strip() if issue_date is not None else ""
+        exec_duration_clean = str(
+            st.session_state.get("agr_wo_duration_input", exec_duration) or ""
+        ).strip()
+        is_duration_valid = bool(
+            exec_duration_clean
+            and exec_duration_clean.isascii()
+            and exec_duration_clean.isdigit()
+            and int(exec_duration_clean) > 0
+        )
         project_site_clean = str(project_site or "").strip()
         contractor_clean = str(contractor_name or "").strip()
+        work_location_clean = str(
+            st.session_state.get("agr_wo_location_input", work_location) or ""
+        ).strip()
+        work_type_clean = str(work_type or "").strip()
         work_desc_clean = str(work_description or "").strip()
         is_updating = bool(submitted_wo_update and _editing_wo_id)
         excl_wo_id = _editing_wo_id if is_updating else ""
@@ -14949,10 +15484,18 @@ def render_agreement_wo_section() -> None:
             missing_fields.extend(seg_errors)
         if not issue_date_clean:
             missing_fields.append("Issue Date (تاريخ الإصدار)")
+        if not exec_duration_clean:
+            missing_fields.append("Duration (مدة التنفيذ بالأيام)")
+        elif not is_duration_valid:
+            missing_fields.append("Duration (مدة التنفيذ بالأيام — يجب إدخال رقم صحيح أكبر من الصفر)")
         if not project_site_clean:
             missing_fields.append("Project Name (اسم المشروع)")
         if not contractor_clean:
             missing_fields.append("Contractor (اسم المقاول)")
+        if not work_location_clean:
+            missing_fields.append("Location (الموقع)")
+        if project_site_clean and not work_type_clean:
+            missing_fields.append("Type (نوع أمر الشغل)")
         if not work_desc_clean:
             missing_fields.append("Work Description / Scope of Work (وصف الأعمال / نطاق العمل)")
         if not selected_agr_pairs and not selected_cp_list:
@@ -15049,8 +15592,9 @@ def render_agreement_wo_section() -> None:
                 "issue_date": str(issue_date),
                 "project_site": str(project_site or "").strip(),
                 "contractor": str(contractor_name or "").strip(),
-                "location": str(work_location or "").strip(),
-                "duration": str(exec_duration or "").strip(),
+                "location": work_location_clean,
+                "type": str(work_type or "").strip(),
+                "duration": exec_duration_clean,
                 "work_description": str(work_description or "").strip(),
                 "notes": str(st.session_state.get("agr_wo_notes_input") or "").strip(),
                 "items_count": len(summary_rows),
@@ -15095,6 +15639,10 @@ def render_agreement_wo_section() -> None:
             st.rerun()
 
     # ── 6. Saved/Backup Work Orders Manager (Local Device Storage & JSON Backup/Import) ──
+    st.markdown(
+        '<div id="agr-wo-mgr-top-anchor" aria-hidden="true" style="height:0;margin:0;padding:0;line-height:0;"></div>',
+        unsafe_allow_html=True,
+    )
     _hist_ek = _exp_key("agr_hist_exp")
     _enforce_locked_expander_state(_hist_ek, allow_in_edit=True)
     if is_creating_wo:
@@ -15104,7 +15652,9 @@ def render_agreement_wo_section() -> None:
             "locked_bar_agr_hist_exp",
         )
     else:
-        hist_exp_kwargs: Dict[str, Any] = {"expanded": bool(is_editing_wo)}
+        hist_exp_kwargs: Dict[str, Any] = {
+            "expanded": bool(is_editing_wo or st.session_state.get("wo_manager_expanded", False))
+        }
         if _EXPANDER_SUPPORTS_ON_CHANGE:
             hist_exp_kwargs["key"] = _hist_ek
             hist_exp_kwargs["on_change"] = _on_locked_expander_change
@@ -15158,15 +15708,18 @@ def render_agreement_wo_section() -> None:
                     wo_labels: List[str] = [_WO_NONE_OPTION]
                     wo_by_label: Dict[str, Dict[str, Any]] = {}
                     for _idx_r, _rec_r in enumerate(rev_history):
-                        _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}")
+                        _wno = str(_rec_r.get("wo_number") or f"WO-{_idx_r + 1}").strip()
                         _site = str(_rec_r.get("project_site") or "—").strip() or "—"
-                        _dt = str(_rec_r.get("issue_date") or "—")
+                        _dt = str(_rec_r.get("issue_date") or "—").strip() or "—"
+                        _loc = str(_rec_r.get("location") or "—").strip() or "—"
+                        _wtype_raw = str(_rec_r.get("type") or _rec_r.get("classification") or "").strip()
+                        _wtype = "—" if (not _wtype_raw or _wtype_raw == _WO_TYPE_NONE_OPTION) else _wtype_raw
                         _gt = round(clean_float(_rec_r.get("grand_total", 0.0)), 2)
                         _wdesc_raw = re.sub(r"\s+", " ", str(_rec_r.get("work_description") or "").strip())
                         if _wdesc_raw:
-                            _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP  -  {_wdesc_raw}"
+                            _lbl = f"Work Order {_wno}  |  {_site}  |  {_dt}  |  {_loc}  |  {_wtype}  |  {_gt:,.2f} EGP  -  {_wdesc_raw}"
                         else:
-                            _lbl = f"{_wno}  |  {_site}  |  {_dt}  |  {_gt:,.2f} EGP"
+                            _lbl = f"Work Order {_wno}  |  {_site}  |  {_dt}  |  {_loc}  |  {_wtype}  |  {_gt:,.2f} EGP"
                         if _lbl in wo_by_label:
                             _lbl = f"{_lbl}  [{_rec_r.get('id', _idx_r)[-4:]}]"
                         wo_labels.append(_lbl)
@@ -15215,10 +15768,20 @@ def render_agreement_wo_section() -> None:
                         sel_df = sel_df[[c for c in _WO_DISPLAY_COLS if c in sel_df.columns]] if not sel_df.empty else pd.DataFrame(columns=_WO_DISPLAY_COLS)
 
                         # Display selected Work Order details directly below the dropdown
-                        sel_issue_dt = str(sel_rec.get("issue_date") or "—")
+                        sel_issue_dt = str(sel_rec.get("issue_date") or "—").strip() or "—"
                         sel_sub_site = str(sel_rec.get("site") or "").strip()
                         sel_site = str(sel_rec.get("project_site") or "—").strip() or "—"
+                        sel_proj_afe_num = get_project_afe(sel_site) if (sel_site and sel_site != "—") else None
+                        sel_afe = format_afe_value(sel_proj_afe_num) if sel_proj_afe_num is not None else "—"
+                        sel_duration = str(sel_rec.get("duration") or "—").strip() or "—"
                         sel_contractor = str(sel_rec.get("contractor") or "—").strip() or "—"
+                        sel_location = str(sel_rec.get("location") or "—").strip() or "—"
+                        _sel_type_raw = str(sel_rec.get("type") or sel_rec.get("classification") or "").strip()
+                        sel_type = (
+                            "—"
+                            if (not _sel_type_raw or _sel_type_raw == _WO_TYPE_NONE_OPTION)
+                            else _sel_type_raw
+                        )
                         sel_gt = round(clean_float(sel_rec.get("grand_total", 0.0)), 2)
                         sel_updated = str(sel_rec.get("updated_at") or sel_rec.get("created_at") or "—")
                         sel_items_cnt = int(sel_rec.get("items_count") or len(sel_df))
@@ -15229,13 +15792,17 @@ def render_agreement_wo_section() -> None:
                             _site_col_td = f'<td class="sel-compact" dir="auto">{html.escape(sel_sub_site)}</td>' if sel_sub_site else ""
                             _sel_summary_html = (
                                 '<div class="wo-sel-items-table-wrap">'
-                                '<table class="wo-sel-items-table">'
+                                '<table class="wo-sel-items-table wo-sel-details-table">'
                                 '<thead><tr>'
                                 '<th>W.O No.</th>'
-                                '<th>Issue Date</th>'
+                                '<th>Issued Date</th>'
+                                '<th>AFE</th>'
+                                '<th>Duration</th>'
                                 f'{_site_col_th}'
-                                '<th>Project / Site</th>'
+                                '<th>Project</th>'
                                 '<th>Contractor</th>'
+                                '<th>Location</th>'
+                                '<th>Type</th>'
                                 '<th>Items Count</th>'
                                 '<th>Grand Total (EGP)</th>'
                                 '<th>Updated At</th>'
@@ -15243,9 +15810,13 @@ def render_agreement_wo_section() -> None:
                                 '<tbody><tr>'
                                 f'<td class="sel-compact" dir="auto"><strong>{html.escape(sel_no)}</strong></td>'
                                 f'<td class="sel-compact">{html.escape(sel_issue_dt)}</td>'
+                                f'<td class="sel-compact" dir="ltr">{html.escape(sel_afe)}</td>'
+                                f'<td class="sel-compact" dir="ltr">{html.escape(sel_duration)}</td>'
                                 f'{_site_col_td}'
                                 f'<td class="sel-compact" dir="auto">{html.escape(sel_site)}</td>'
                                 f'<td class="sel-compact" dir="auto">{html.escape(sel_contractor)}</td>'
+                                f'<td class="sel-compact" dir="auto">{html.escape(sel_location)}</td>'
+                                f'<td class="sel-compact" dir="auto">{html.escape(sel_type)}</td>'
                                 f'<td class="sel-compact">{sel_items_cnt:,d}</td>'
                                 f'<td class="sel-num" style="color:#4ade80; font-weight:900;">{sel_gt:,.2f}</td>'
                                 f'<td class="sel-compact">{html.escape(sel_updated)}</td>'
@@ -15287,6 +15858,13 @@ def render_agreement_wo_section() -> None:
                                     val_str = raw_v.strftime("%Y-%m-%d")
                                 elif f_key == "project_site" and str(raw_v or "") == _PROJECT_NONE_OPTION:
                                     val_str = ""
+                                elif f_key == "type" and str(raw_v or "") == _WO_TYPE_NONE_OPTION:
+                                    val_str = ""
+                                elif f_key == "duration":
+                                    _ar_tr_d = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+                                    val_str = re.sub(r"[^0-9]", "", str(raw_v or "").translate(_ar_tr_d)).strip()
+                                    if val_str != str(raw_v or ""):
+                                        st.session_state[w_key] = val_str
                                 else:
                                     val_str = str(raw_v or "").strip()
 
@@ -15341,9 +15919,11 @@ def render_agreement_wo_section() -> None:
                             _m_wo_yyyy_key = f"mgr_ed_wo_yyyy_{sel_id}_v{mgr_ver}"
                             _m_wo_s_key = f"mgr_ed_wo_s_{sel_id}_v{mgr_ver}"
                             _m_dt_key = f"mgr_ed_issue_date_{sel_id}_v{mgr_ver}"
-                            _m_site_key = f"mgr_ed_site_{sel_id}_v{mgr_ver}"
+                            _m_dur_key = f"mgr_ed_duration_{sel_id}_v{mgr_ver}"
                             _m_proj_key = f"mgr_ed_proj_site_{sel_id}_v{mgr_ver}"
                             _m_cont_key = f"mgr_ed_contractor_{sel_id}_v{mgr_ver}"
+                            _m_loc_key = f"mgr_ed_location_{sel_id}_v{mgr_ver}"
+                            _m_type_key = f"mgr_ed_type_{sel_id}_v{mgr_ver}"
                             _m_desc_key = f"mgr_ed_work_desc_{sel_id}_v{mgr_ver}"
 
                             try:
@@ -15357,6 +15937,20 @@ def render_agreement_wo_section() -> None:
                             if _cur_mgr_proj and _cur_mgr_proj not in _mgr_proj_opts:
                                 _mgr_proj_opts.append(_cur_mgr_proj)
                             _cur_mgr_proj_sel = _cur_mgr_proj if _cur_mgr_proj else _PROJECT_NONE_OPTION
+
+                            _mgr_type_opts: List[str] = list(_WO_TYPE_OPTIONS)
+                            _cur_mgr_type = str(
+                                mgr_ed_draft.get("type")
+                                or mgr_ed_draft.get("classification")
+                                or ""
+                            ).strip()
+                            if _cur_mgr_type and _cur_mgr_type != _WO_TYPE_NONE_OPTION and _cur_mgr_type not in _mgr_type_opts:
+                                _mgr_type_opts.append(_cur_mgr_type)
+                            _cur_mgr_type_sel = (
+                                _cur_mgr_type
+                                if (_cur_mgr_type and _cur_mgr_type != _WO_TYPE_NONE_OPTION)
+                                else _WO_TYPE_NONE_OPTION
+                            )
 
                             _mgr_wo_cur_str = str(mgr_ed_draft.get("wo_number") or sel_no).strip()
                             _mgr_wo_parsed = parse_wo_number_segments(_mgr_wo_cur_str)
@@ -15375,9 +15969,11 @@ def render_agreement_wo_section() -> None:
                             st.session_state.setdefault(_m_wo_yyyy_key, _m_def_yyyy)
                             st.session_state.setdefault(_m_wo_s_key, _m_def_s)
                             st.session_state.setdefault(_m_dt_key, _parsed_dt)
-                            st.session_state.setdefault(_m_site_key, str(mgr_ed_draft.get("site") or ""))
+                            st.session_state.setdefault(_m_dur_key, str(mgr_ed_draft.get("duration") or ""))
                             st.session_state.setdefault(_m_proj_key, _cur_mgr_proj_sel)
                             st.session_state.setdefault(_m_cont_key, str(mgr_ed_draft.get("contractor") or ""))
+                            st.session_state.setdefault(_m_loc_key, str(mgr_ed_draft.get("location") or ""))
+                            st.session_state.setdefault(_m_type_key, _cur_mgr_type_sel)
                             st.session_state.setdefault(_m_desc_key, str(mgr_ed_draft.get("work_description") or ""))
 
                             def _on_mgr_wo_seg_change(kd: str, kmm: str, kyyyy: str, ks: str) -> None:
@@ -15443,142 +16039,11 @@ def render_agreement_wo_section() -> None:
                                     st.session_state["play_mgr_qty_confirm_beep"] = True
 
                             with st.container(key="mgr_edit_fields_frame"):
-                                # Mirror Work Order Generation Form exact field & header order:
-                                # W.O No. (+ inline status) | Issued Date | Project Name | AFE | Contractor | Site
-                                m_wo_c, m_dt_c, m_proj_c, m_afe_c, m_cont_c, m_site_c = st.columns(
-                                    [1.56, 0.76, 1.12, 0.58, 0.88, 0.62],
-                                    gap="small",
-                                    vertical_alignment="bottom",
-                                )
-                                with m_wo_c:
-                                    mgr_wo_hdr_ph = st.empty()
-                                    with st.container(key="mgr_wo_seg_input_row_frame"):
-                                        msc_d, msc_s1, msc_mm, msc_s2, msc_yyyy, msc_s3, msc_s = st.columns(
-                                            [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
-                                            gap="small",
-                                            vertical_alignment="center",
-                                        )
-                                        with msc_d:
-                                            _m_d_val = st.text_input(
-                                                "D",
-                                                key=_m_wo_d_key,
-                                                label_visibility="collapsed",
-                                                placeholder="D",
-                                                help="سيريال الشهر (D)",
-                                                on_change=_on_mgr_wo_seg_change,
-                                                args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
-                                            )
-                                        with msc_s1:
-                                            st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
-                                        with msc_mm:
-                                            _m_mm_val = st.text_input(
-                                                "MM",
-                                                key=_m_wo_mm_key,
-                                                max_chars=2,
-                                                label_visibility="collapsed",
-                                                placeholder="MM",
-                                                help="الشهر (MM: 01–12)",
-                                                on_change=_on_mgr_wo_seg_change,
-                                                args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
-                                            )
-                                        with msc_s2:
-                                            st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
-                                        with msc_yyyy:
-                                            _m_yyyy_val = st.text_input(
-                                                "YYYY",
-                                                key=_m_wo_yyyy_key,
-                                                max_chars=4,
-                                                label_visibility="collapsed",
-                                                placeholder="YYYY",
-                                                help="السنة (YYYY)",
-                                                on_change=_on_mgr_wo_seg_change,
-                                                args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
-                                            )
-                                        with msc_s3:
-                                            st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
-                                        with msc_s:
-                                            _m_s_val = st.text_input(
-                                                "S",
-                                                key=_m_wo_s_key,
-                                                label_visibility="collapsed",
-                                                placeholder="S",
-                                                help="السيريال العام (S)",
-                                                on_change=_on_mgr_wo_seg_change,
-                                                args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
-                                            )
-
-                                    _m_live_segs, _ = validate_wo_segment_inputs(_m_d_val, _m_mm_val, _m_yyyy_val, _m_s_val)
-                                    _m_live_dup_f = None
-                                    _m_live_dup_s = None
-                                    if _m_live_segs is not None:
-                                        _m_canon_prev = format_wo_number_canonical(*_m_live_segs)
-                                        _m_live_dup_f, _m_live_dup_s = check_wo_number_uniqueness(
-                                            _m_canon_prev,
-                                            _m_live_segs[3],
-                                            history,
-                                            exclude_wo_id=sel_id,
-                                        )
-                                        if _m_live_dup_f or _m_live_dup_s:
-                                            _m_inline_html = (
-                                                f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_canon_prev)}</span>'
-                                                f' <span style="color:#fca5a5; font-size:1.014rem; font-weight:800;">• ⚠️ يوجد تكرار في رقم الـ W.O</span>'
-                                            )
-                                        else:
-                                            _m_inline_html = (
-                                                f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_canon_prev)}</span>'
-                                                f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
-                                            )
-                                    elif not (_m_d_val or _m_mm_val or _m_yyyy_val or _m_s_val) and _mgr_wo_cur_str:
-                                        _m_inline_html = (
-                                            f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_mgr_wo_cur_str)}</span>'
-                                            f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
-                                        )
-                                    else:
-                                        _m_raw_prev = f"{_m_d_val.strip() or '?'}-{_m_mm_val.strip() or '??'}-{_m_yyyy_val.strip() or '????'}-{_m_s_val.strip() or '?'}"
-                                        _m_inline_html = (
-                                            f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_raw_prev)}</span>'
-                                            f' <span style="color:#fbbf24; font-size:1.014rem; font-weight:800;">• غير مكتمل</span>'
-                                        )
-
-                                    mgr_wo_hdr_ph.markdown(
-                                        f'<div class="wo-seg-field-lbl" dir="auto" '
-                                        f'style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; white-space:nowrap;">'
-                                        f'<span>🔢 W.O No.:</span>'
-                                        f'{_m_inline_html}'
-                                        f'</div>',
-                                        unsafe_allow_html=True,
-                                    )
-
-                                    _m_dup_lock_key = _m_wo_s_key if _m_live_dup_s else (_m_wo_d_key if _m_live_dup_f else "")
-                                    _focus_req_m = str(st.session_state.get("_agr_focus_wo_seg") or "")
-                                    _focus_mgr_key = _m_wo_d_key if _focus_req_m == "manager" else ""
-                                    if _focus_mgr_key:
-                                        st.session_state.pop("_agr_focus_wo_seg", None)
-                                    _bind_wo_seg_numeric_guard(
-                                        [_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key],
-                                        focus_key=_focus_mgr_key,
-                                        dup_lock_key=_m_dup_lock_key,
-                                        dup_frame_key="mgr_wo_seg_input_row_frame",
-                                    )
-
-                                with m_dt_c:
-                                    st.date_input(
-                                        "📅 Issued Date:",
-                                        key=_m_dt_key,
-                                        on_change=_on_mgr_meta_change,
-                                        args=("issue_date", _m_dt_key),
-                                    )
-
-                                with m_proj_c:
-                                    _m_proj_sel_val = st.selectbox(
-                                        "🏗️ Project Name:",
-                                        options=_mgr_proj_opts,
-                                        key=_m_proj_key,
-                                        on_change=_on_mgr_meta_change,
-                                        args=("project_site", _m_proj_key),
-                                    )
-
-                                _m_proj_clean = "" if _m_proj_sel_val == _PROJECT_NONE_OPTION else str(_m_proj_sel_val or "").strip()
+                                # Mirror Work Order Generation Form exact 2-row 4-column grid:
+                                # Row 1: W.O No. | Issued Date | AFE | Duration
+                                # Row 2: Project Name | Contractor | Location | Type
+                                _m_proj_cur_for_afe = str(st.session_state.get(_m_proj_key) or "").strip()
+                                _m_proj_clean = "" if _m_proj_cur_for_afe == _PROJECT_NONE_OPTION else _m_proj_cur_for_afe
                                 _m_proj_afe = get_project_afe(_m_proj_clean) if _m_proj_clean else None
                                 _m_afe_is_set = _m_proj_afe is not None
                                 _m_afe_val_only = format_afe_value(_m_proj_afe) if _m_afe_is_set else "غير محدد"
@@ -15590,34 +16055,196 @@ def render_agreement_wo_section() -> None:
                                 _m_afe_border = "1.5px solid rgba(251, 191, 36, 0.62)" if _m_afe_is_set else "1.5px solid rgba(148, 163, 184, 0.40)"
                                 _m_afe_color = "#fde68a" if _m_afe_is_set else "#cbd5e1"
 
-                                with m_afe_c:
-                                    st.markdown(
-                                        '<div class="wo-seg-field-lbl" dir="auto">💰 AFE:</div>'
-                                        f'<div class="wo-proj-afe-readonly-note wo-meta-inline-box" dir="auto" '
-                                        f'title="{html.escape(_m_afe_val_only)}" '
-                                        f'style="background:{_m_afe_bg}; border:{_m_afe_border}; color:{_m_afe_color}; width:100%;">'
-                                        f'{html.escape(_m_afe_val_only)}'
-                                        f'</div>',
-                                        unsafe_allow_html=True,
+                                with st.container(key="mgr_edit_row1_wrap"):
+                                    m_wo_c, m_dt_c, m_afe_c, m_dur_c = st.columns(
+                                        [1.25, 1.05, 0.95, 0.75],
+                                        gap="medium",
+                                        vertical_alignment="bottom",
                                     )
+                                    with m_wo_c:
+                                        mgr_wo_hdr_ph = st.empty()
+                                        with st.container(key="mgr_wo_seg_input_row_frame"):
+                                            msc_d, msc_s1, msc_mm, msc_s2, msc_yyyy, msc_s3, msc_s = st.columns(
+                                                [0.78, 0.14, 0.78, 0.14, 1.12, 0.14, 0.96],
+                                                gap="small",
+                                                vertical_alignment="center",
+                                            )
+                                            with msc_d:
+                                                _m_d_val = st.text_input(
+                                                    "D",
+                                                    key=_m_wo_d_key,
+                                                    label_visibility="collapsed",
+                                                    placeholder="D",
+                                                    help="سيريال الشهر (D)",
+                                                    on_change=_on_mgr_wo_seg_change,
+                                                    args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                                )
+                                            with msc_s1:
+                                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                            with msc_mm:
+                                                _m_mm_val = st.text_input(
+                                                    "MM",
+                                                    key=_m_wo_mm_key,
+                                                    max_chars=2,
+                                                    label_visibility="collapsed",
+                                                    placeholder="MM",
+                                                    help="الشهر (MM: 01–12)",
+                                                    on_change=_on_mgr_wo_seg_change,
+                                                    args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                                )
+                                            with msc_s2:
+                                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                            with msc_yyyy:
+                                                _m_yyyy_val = st.text_input(
+                                                    "YYYY",
+                                                    key=_m_wo_yyyy_key,
+                                                    max_chars=4,
+                                                    label_visibility="collapsed",
+                                                    placeholder="YYYY",
+                                                    help="السنة (YYYY)",
+                                                    on_change=_on_mgr_wo_seg_change,
+                                                    args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                                )
+                                            with msc_s3:
+                                                st.markdown('<div class="wo-seg-dash" aria-hidden="true">-</div>', unsafe_allow_html=True)
+                                            with msc_s:
+                                                _m_s_val = st.text_input(
+                                                    "S",
+                                                    key=_m_wo_s_key,
+                                                    label_visibility="collapsed",
+                                                    placeholder="S",
+                                                    help="السيريال العام (S)",
+                                                    on_change=_on_mgr_wo_seg_change,
+                                                    args=(_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key),
+                                                )
 
-                                with m_cont_c:
-                                    st.text_input(
-                                        "🏢 Contractor:",
-                                        key=_m_cont_key,
-                                        placeholder="Contractor...",
-                                        on_change=_on_mgr_meta_change,
-                                        args=("contractor", _m_cont_key),
-                                    )
+                                        _m_live_segs, _ = validate_wo_segment_inputs(_m_d_val, _m_mm_val, _m_yyyy_val, _m_s_val)
+                                        _m_live_dup_f = None
+                                        _m_live_dup_s = None
+                                        if _m_live_segs is not None:
+                                            _m_canon_prev = format_wo_number_canonical(*_m_live_segs)
+                                            _m_live_dup_f, _m_live_dup_s = check_wo_number_uniqueness(
+                                                _m_canon_prev,
+                                                _m_live_segs[3],
+                                                history,
+                                                exclude_wo_id=sel_id,
+                                            )
+                                            if _m_live_dup_f or _m_live_dup_s:
+                                                _m_inline_html = (
+                                                    f'<span dir="ltr" style="color:#fca5a5; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_canon_prev)}</span>'
+                                                    f' <span style="color:#fca5a5; font-size:1.014rem; font-weight:800;">• ⚠️ يوجد تكرار في رقم الـ W.O</span>'
+                                                )
+                                            else:
+                                                _m_inline_html = (
+                                                    f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_canon_prev)}</span>'
+                                                    f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
+                                                )
+                                        elif not (_m_d_val or _m_mm_val or _m_yyyy_val or _m_s_val) and _mgr_wo_cur_str:
+                                            _m_inline_html = (
+                                                f'<span dir="ltr" style="color:#ffffff; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_mgr_wo_cur_str)}</span>'
+                                                f' <span style="color:#4ade80; font-size:1.014rem; font-weight:800;">• مكتمل</span>'
+                                            )
+                                        else:
+                                            _m_raw_prev = f"{_m_d_val.strip() or '?'}-{_m_mm_val.strip() or '??'}-{_m_yyyy_val.strip() or '????'}-{_m_s_val.strip() or '?'}"
+                                            _m_inline_html = (
+                                                f'<span dir="ltr" style="color:#fde68a; font-weight:900; font-variant-numeric:tabular-nums;">{html.escape(_m_raw_prev)}</span>'
+                                                f' <span style="color:#fbbf24; font-size:1.014rem; font-weight:800;">• غير مكتمل</span>'
+                                            )
 
-                                with m_site_c:
-                                    st.text_input(
-                                        "📍 Site:",
-                                        key=_m_site_key,
-                                        placeholder="Optional...",
-                                        on_change=_on_mgr_meta_change,
-                                        args=("site", _m_site_key),
+                                        mgr_wo_hdr_ph.markdown(
+                                            f'<div class="wo-seg-field-lbl" dir="auto" '
+                                            f'style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; white-space:nowrap;">'
+                                            f'<span>🔢 W.O No.:</span>'
+                                            f'{_m_inline_html}'
+                                            f'</div>',
+                                            unsafe_allow_html=True,
+                                        )
+
+                                        _m_dup_lock_key = _m_wo_s_key if _m_live_dup_s else (_m_wo_d_key if _m_live_dup_f else "")
+                                        _focus_req_m = str(st.session_state.get("_agr_focus_wo_seg") or "")
+                                        _focus_mgr_key = _m_wo_d_key if _focus_req_m == "manager" else ""
+                                        if _focus_mgr_key:
+                                            st.session_state.pop("_agr_focus_wo_seg", None)
+                                        _bind_wo_seg_numeric_guard(
+                                            [_m_wo_d_key, _m_wo_mm_key, _m_wo_yyyy_key, _m_wo_s_key],
+                                            focus_key=_focus_mgr_key,
+                                            dup_lock_key=_m_dup_lock_key,
+                                            dup_frame_key="mgr_wo_seg_input_row_frame",
+                                        )
+
+                                    with m_dt_c:
+                                        st.date_input(
+                                            "📅 Issued Date:",
+                                            key=_m_dt_key,
+                                            on_change=_on_mgr_meta_change,
+                                            args=("issue_date", _m_dt_key),
+                                        )
+
+                                    with m_afe_c:
+                                        st.markdown(
+                                            '<div class="wo-seg-field-lbl" dir="auto">💰 AFE:</div>'
+                                            f'<div class="wo-proj-afe-readonly-note wo-meta-inline-box" dir="auto" '
+                                            f'title="{html.escape(_m_afe_val_only)}" '
+                                            f'style="background:{_m_afe_bg}; border:{_m_afe_border}; color:{_m_afe_color}; width:100%;">'
+                                            f'{html.escape(_m_afe_val_only)}'
+                                            f'</div>',
+                                            unsafe_allow_html=True,
+                                        )
+
+                                    with m_dur_c:
+                                        st.text_input(
+                                            "⏱️ Duration:",
+                                            placeholder="Days",
+                                            max_chars=5,
+                                            key=_m_dur_key,
+                                            help="Execution Duration (Days) — مدة التنفيذ بالأيام (إلزامي، أرقام صحيحة موجبة حتى 5 خانات)",
+                                            on_change=_on_mgr_meta_change,
+                                            args=("duration", _m_dur_key),
+                                        )
+                                        _bind_wo_seg_numeric_guard([_m_dur_key])
+
+                                with st.container(key="mgr_edit_row2_wrap"):
+                                    m_proj_c, m_cont_c, m_loc_c, m_type_c = st.columns(
+                                        [1.25, 1.05, 0.95, 0.75],
+                                        gap="medium",
+                                        vertical_alignment="bottom",
                                     )
+                                    with m_proj_c:
+                                        st.selectbox(
+                                            "🏗️ Project Name:",
+                                            options=_mgr_proj_opts,
+                                            key=_m_proj_key,
+                                            on_change=_on_mgr_meta_change,
+                                            args=("project_site", _m_proj_key),
+                                        )
+                                    with m_cont_c:
+                                        st.text_input(
+                                            "🏢 Contractor:",
+                                            key=_m_cont_key,
+                                            placeholder="Contractor...",
+                                            on_change=_on_mgr_meta_change,
+                                            args=("contractor", _m_cont_key),
+                                        )
+                                    with m_loc_c:
+                                        _m_loc_val = st.text_input(
+                                            "📍 Location:",
+                                            key=_m_loc_key,
+                                            placeholder="Location...",
+                                            help="Location — عند الكتابة بالإنجليزية تتم المحاذاة يساراً وبالعربية يميناً",
+                                            on_change=_on_mgr_meta_change,
+                                            args=("location", _m_loc_key),
+                                        )
+                                    with m_type_c:
+                                        st.selectbox(
+                                            "🏷️ Type:",
+                                            options=_mgr_type_opts,
+                                            key=_m_type_key,
+                                            help="Type — Civil / Mechanical / Electrical",
+                                            on_change=_on_mgr_meta_change,
+                                            args=("type", _m_type_key),
+                                        )
+
+                                _bind_text_input_auto_bidi(_m_loc_val, widget_key=_m_loc_key)
 
                                 _m_desc_val = st.text_area(
                                     "📋 Work Description / Scope of Work:",
@@ -15844,15 +16471,14 @@ def render_agreement_wo_section() -> None:
                                 st.rerun()
                         if act_c_exit is not None:
                             with act_c_exit:
-                                if st.button(
+                                st.button(
                                     "✖️ End Edit",
                                     key=f"mgr_exit_edit_hdr_btn_{sel_id}",
-                                    help="Exit edit mode and re-enable all buttons",
+                                    help="Exit edit mode immediately and restore Work Orders Manager",
+                                    on_click=_on_mgr_end_edit_click,
+                                    args=(sel_id,),
                                     **_BTN_STRETCH_KWARGS,
-                                ):
-                                    _exit_manager_qty_edit_mode()
-                                    st.session_state["_agr_scroll_target"] = "wo_mgr"
-                                    st.rerun()
+                                )
                         with act_c_copy:
                             if st.button(
                                 "📋 Copy Work Order",
@@ -16193,26 +16819,33 @@ def render_agreement_wo_section() -> None:
                                         _m_dt = str(_rec_m.get("issue_date") or "—")
                                         _m_pj = str(_rec_m.get("project_site") or "—")
                                         _m_lc = str(_rec_m.get("location") or "—")
+                                        _m_tp_raw = str(_rec_m.get("type") or _rec_m.get("classification") or "").strip()
+                                        _m_tp = "—" if (not _m_tp_raw or _m_tp_raw == _WO_TYPE_NONE_OPTION) else _m_tp_raw
+                                        _m_du = str(_rec_m.get("duration") or "—").strip() or "—"
                                         _m_ds = re.sub(r"\s+", " ", str(_rec_m.get("work_description") or "—").strip()) or "—"
                                         _m_gt = round(clean_float(_rec_m.get("grand_total", 0.0)), 2)
 
-                                        _rc1, _rc2, _rc3, _rc4, _rc5, _rc6 = st.columns(
-                                            [1.05, 0.80, 1.35, 1.05, 1.65, 1.00],
+                                        _rc1, _rc2, _rc3, _rc4, _rc5, _rc6, _rc7, _rc8 = st.columns(
+                                            [0.95, 0.72, 1.15, 0.95, 0.65, 0.50, 1.40, 0.92],
                                             gap="small",
                                             vertical_alignment="center",
                                         )
                                         with _rc1:
-                                            st.markdown(f"<div style='font-size:0.82rem; font-weight:800; color:#93C5FD; padding-left:14px;'>{html.escape(_m_no)}</div>", unsafe_allow_html=True)
+                                            st.markdown(f"<div style='font-size:0.81rem; font-weight:800; color:#93C5FD; padding-left:14px;'>{html.escape(_m_no)}</div>", unsafe_allow_html=True)
                                         with _rc2:
-                                            st.markdown(f"<div style='font-size:0.80rem; color:#CBD5E1;'>{html.escape(_m_dt)}</div>", unsafe_allow_html=True)
+                                            st.markdown(f"<div style='font-size:0.79rem; color:#CBD5E1;'>{html.escape(_m_dt)}</div>", unsafe_allow_html=True)
                                         with _rc3:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.81rem; color:#F8FAFC; font-weight:600;'>{html.escape(_m_pj)}</div>", unsafe_allow_html=True)
+                                            st.markdown(f"<div dir='auto' style='font-size:0.80rem; color:#F8FAFC; font-weight:600;'>{html.escape(_m_pj)}</div>", unsafe_allow_html=True)
                                         with _rc4:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.79rem; color:#CBD5E1;'>{html.escape(_m_lc)}</div>", unsafe_allow_html=True)
+                                            st.markdown(f"<div dir='auto' style='font-size:0.78rem; color:#CBD5E1;'>{html.escape(_m_lc)}</div>", unsafe_allow_html=True)
                                         with _rc5:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.78rem; color:#94A3B8;'>{html.escape(_m_ds)}</div>", unsafe_allow_html=True)
+                                            st.markdown(f"<div dir='auto' style='font-size:0.78rem; color:#FDE68A; font-weight:700;'>{html.escape(_m_tp)}</div>", unsafe_allow_html=True)
                                         with _rc6:
-                                            st.markdown(f"<div style='font-size:0.82rem; font-weight:800; color:#34D399; text-align:right;'>{_m_gt:,.2f} EGP</div>", unsafe_allow_html=True)
+                                            st.markdown(f"<div dir='ltr' style='font-size:0.78rem; color:#CBD5E1; text-align:center;'>{html.escape(_m_du)}</div>", unsafe_allow_html=True)
+                                        with _rc7:
+                                            st.markdown(f"<div dir='auto' style='font-size:0.77rem; color:#94A3B8;'>{html.escape(_m_ds)}</div>", unsafe_allow_html=True)
+                                        with _rc8:
+                                            st.markdown(f"<div style='font-size:0.81rem; font-weight:800; color:#34D399; text-align:right;'>{_m_gt:,.2f} EGP</div>", unsafe_allow_html=True)
 
                             # Filtered Excel & PDF Exports
                             st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
@@ -16397,6 +17030,9 @@ def render_agreement_wo_section() -> None:
                             _wo_proj = str(h_rec.get("project_site") or "—").strip() or "—"
                             _wo_dt = str(h_rec.get("issue_date") or "—").strip() or "—"
                             _wo_loc = str(h_rec.get("location") or "").strip()
+                            _wo_type_raw = str(h_rec.get("type") or h_rec.get("classification") or "").strip()
+                            _wo_type = "" if _wo_type_raw == _WO_TYPE_NONE_OPTION else _wo_type_raw
+                            _wo_dur = str(h_rec.get("duration") or "").strip()
                             _wo_items_clean: List[Dict[str, Any]] = []
                             _wo_subtotal = 0.0
                             for it in (h_rec.get("items") or []):
@@ -16426,6 +17062,8 @@ def render_agreement_wo_section() -> None:
                                         "project_site": _wo_proj,
                                         "issue_date": _wo_dt,
                                         "location": _wo_loc,
+                                        "type": _wo_type,
+                                        "duration": _wo_dur,
                                         "items": _wo_items_clean,
                                         "subtotal": _wo_subtotal,
                                     }
@@ -16518,12 +17156,17 @@ def render_agreement_wo_section() -> None:
                                 _g_dt_raw = str(grp.get("issue_date") or "").strip()
                                 _g_dt_esc = html.escape(_g_dt_raw[:10] if len(_g_dt_raw) >= 10 and _g_dt_raw[4:5] == "-" else (_g_dt_raw or "—"))
                                 _g_loc_esc = html.escape(str(grp.get("location") or "").strip() or "—")
+                                _g_type_raw = str(grp.get("type") or grp.get("classification") or "").strip()
+                                _g_type_esc = html.escape("—" if (not _g_type_raw or _g_type_raw == _WO_TYPE_NONE_OPTION) else _g_type_raw)
+                                _g_dur_esc = html.escape(str(grp.get("duration") or "").strip() or "—")
                                 for it_row in grp["items"]:
                                     tbody_parts.append(
                                         '<tr class="dc-item-row">'
                                         f'<td class="dc-center" dir="ltr"><strong>{_g_wo_esc}</strong></td>'
                                         f'<td class="dc-center" dir="ltr">{_g_dt_esc}</td>'
                                         f'<td class="dc-loc" dir="auto">{_g_loc_esc}</td>'
+                                        f'<td class="dc-center" dir="auto">{_g_type_esc}</td>'
+                                        f'<td class="dc-center" dir="ltr">{_g_dur_esc}</td>'
                                         f'<td class="dc-center" dir="auto">{html.escape(it_row["Item"])}</td>'
                                         f'<td class="dc-desc" dir="auto">{html.escape(it_row["Description"])}</td>'
                                         f'<td class="dc-center" dir="auto">{html.escape(it_row["Unit"])}</td>'
@@ -16541,14 +17184,14 @@ def render_agreement_wo_section() -> None:
                                 )
                                 tbody_parts.append(
                                     '<tr class="dc-subtotal-row">'
-                                    f'<td colspan="9" dir="auto" style="text-align:right;">📌 {_sub_label} — Estimated Cost:</td>'
+                                    f'<td colspan="11" dir="auto" style="text-align:right;">📌 {_sub_label} — Estimated Cost:</td>'
                                     f'<td class="dc-num">{format_num(grp["subtotal"])} EGP</td>'
                                     '</tr>'
                                 )
                                 # Visual Separator Row between Work Order groups
                                 if _grp_i < len(wo_groups) - 1:
                                     tbody_parts.append(
-                                        '<tr class="dc-sep-row"><td colspan="10"></td></tr>'
+                                        '<tr class="dc-sep-row"><td colspan="12"></td></tr>'
                                     )
 
                             _grand_lbl = (
@@ -16559,8 +17202,10 @@ def render_agreement_wo_section() -> None:
                                 '<table class="dc-cost-table">'
                                 '<thead><tr>'
                                 '<th>Work Order Number</th>'
-                                '<th>Issue Date</th>'
+                                '<th>Issued Date</th>'
                                 '<th>Location</th>'
+                                '<th>Type</th>'
+                                '<th>Duration</th>'
                                 '<th>Item</th>'
                                 '<th>Description</th>'
                                 '<th>Unit</th>'
@@ -16571,7 +17216,7 @@ def render_agreement_wo_section() -> None:
                                 '</tr></thead>'
                                 f'<tbody>{"".join(tbody_parts)}</tbody>'
                                 '<tfoot><tr class="dc-grand-total-row">'
-                                f'<td colspan="9" dir="auto" style="text-align:right;">💰 {_grand_lbl}:</td>'
+                                f'<td colspan="11" dir="auto" style="text-align:right;">💰 {_grand_lbl}:</td>'
                                 f'<td class="dc-num">{format_num(_dc_grand_total)} EGP</td>'
                                 '</tr></tfoot>'
                                 '</table></div>'
@@ -16967,7 +17612,7 @@ def render_agreement_wo_section() -> None:
     _enforce_locked_expander_state(_bk_ek, allow_in_edit=False)
     if _wo_any_focus_lock:
         _render_locked_section_bar(
-            "💼 Backup and restore work orders packages (JSON)",
+            "💼 Backup and Restore Work Order Packages \\delete options",
             "locked_bar_agr_backup_restore_exp",
         )
     else:
@@ -16978,32 +17623,40 @@ def render_agreement_wo_section() -> None:
             bk_exp_kwargs["args"] = (_bk_ek,)
             bk_exp_kwargs["kwargs"] = {"allow_in_edit": False}
         with st.expander(
-            "💼 Backup and restore work orders packages (JSON)",
+            "💼 Backup and Restore Work Order Packages \\delete options",
             **bk_exp_kwargs,
         ):
             if _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get(_bk_ek, False):
                 st.caption("💡 Click to export a JSON backup of your Work Orders & Projects or import/restore an existing backup file.")
             else:
+                cur_projs_bk = get_projects_list()
+                bk_bytes = build_wo_backup_json(history, cur_projs_bk)
+                bk_date = datetime.date.today().strftime("%Y-%m-%d")
+
+                restore_uploader_ver = int(st.session_state.get("agr_wo_mgr_restore_uploader_ver", 0))
+                restore_uploader_key = (
+                    "agr_wo_mgr_restore_uploader"
+                    if restore_uploader_ver == 0
+                    else f"agr_wo_mgr_restore_uploader_{restore_uploader_ver}"
+                )
+
+                # ── Panel 1 Heading (Centered Yellow) + Backup and Restore Work Orders Panel ──
+                st.markdown(
+                    '<div dir="ltr" style="text-align:center; font-size:1.02rem; font-weight:900; '
+                    'color:#FACC15; margin:2px 0 6px 0; line-height:1.35; letter-spacing:0.01em;">'
+                    'Backup and Restore Work Orders'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
                 with st.container(key="agr_wo_backup_restore_card"):
-                    cur_projs_bk = get_projects_list()
-                    bk_bytes = build_wo_backup_json(history, cur_projs_bk)
-                    bk_date = datetime.date.today().strftime("%Y-%m-%d")
-
-                    restore_uploader_ver = int(st.session_state.get("agr_wo_mgr_restore_uploader_ver", 0))
-                    restore_uploader_key = (
-                        "agr_wo_mgr_restore_uploader"
-                        if restore_uploader_ver == 0
-                        else f"agr_wo_mgr_restore_uploader_{restore_uploader_ver}"
-                    )
-
                     bk_c1, bk_c2 = st.columns([1.25, 1.95], gap="small", vertical_alignment="bottom")
                     with bk_c1:
                         st.markdown(
-                            '<div class="bk-col-lbl" dir="auto">📤 Export work orders JSON file</div>',
+                            '<div class="bk-col-lbl" dir="auto">📤 Export Work Orders</div>',
                             unsafe_allow_html=True,
                         )
                         if st.download_button(
-                            label=f"💾 Backup JSON ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
+                            label=f"💾 Export Work Orders ({len(history)} W.O • {len(cur_projs_bk)} Proj)",
                             data=bk_bytes,
                             file_name=f"Petromaint_WO_Backup_{bk_date}.json",
                             mime="application/json",
@@ -17014,11 +17667,11 @@ def render_agreement_wo_section() -> None:
                             show_success_banner("تم تصدير ملف النسخة الاحتياطية (JSON) بنجاح", scope="screen")
                     with bk_c2:
                         st.markdown(
-                            '<div class="bk-col-lbl" dir="auto">📥 Import work_order (JSON)</div>',
+                            '<div class="bk-col-lbl" dir="auto">📥 Import Work Orders</div>',
                             unsafe_allow_html=True,
                         )
                         restored_file = st.file_uploader(
-                            "Import work_order (JSON)",
+                            "Import Work Orders",
                             type=["json"],
                             key=restore_uploader_key,
                             disabled=_wo_any_focus_lock,
@@ -17080,6 +17733,56 @@ def render_agreement_wo_section() -> None:
                                 st.session_state["play_import_confirm_beep"] = True
                                 st.rerun()
 
+                # ── Vertical Separation (1–2 lines) + Centered Yellow Deletion Section Heading ──
+                st.markdown(
+                    '<div style="height:26px;" aria-hidden="true"></div>'
+                    '<div dir="ltr" style="text-align:center; font-size:1.02rem; font-weight:900; '
+                    'color:#FACC15; margin:0 0 6px 0; line-height:1.35; letter-spacing:0.01em;">'
+                    'Delete Work Orders, Projects Name, and AFE'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+
+                # ── Panel 2: Independent Delete Options Panel (LTR) ──
+                with st.container(key="agr_wo_data_purge_card"):
+                    st.markdown(
+                        '<div class="purge-card-title" dir="ltr">'
+                        'Delete Options'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
+                    dz_c1, dz_c2 = st.columns(2, gap="small", vertical_alignment="center")
+                    with dz_c1:
+                        if st.button(
+                            "🗑️ Delete Work Orders",
+                            key="agr_wo_reset_wos_only_btn",
+                            disabled=(_wo_any_focus_lock or len(history) == 0),
+                            help="Delete all saved Work Orders on this device while preserving Projects Name, AFE, and Contractors",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            if _wo_any_focus_lock:
+                                _trigger_wo_workflow_lock_rule03()
+                                st.rerun()
+                            st.session_state["agr_wo_mgr_pending_reset_mode"] = "wos_only"
+                            st.session_state["play_reset_confirm_beep"] = True
+                            st.session_state.pop("wo_reset_confirm_phrase_input", None)
+                            st.rerun()
+                    with dz_c2:
+                        if st.button(
+                            "💣 Delete All (Work Orders, Project Name, and AFE)",
+                            key="agr_wo_reset_full_btn",
+                            disabled=(_wo_any_focus_lock or (len(history) == 0 and len(cur_projs_bk) == 0)),
+                            help="Delete all saved Work Orders, Projects Name, AFE, and Contractors on this device to start fresh",
+                            **_BTN_STRETCH_KWARGS,
+                        ):
+                            if _wo_any_focus_lock:
+                                _trigger_wo_workflow_lock_rule03()
+                                st.rerun()
+                            st.session_state["agr_wo_mgr_pending_reset_mode"] = "full_reset"
+                            st.session_state["play_reset_confirm_beep"] = True
+                            st.session_state.pop("wo_reset_confirm_phrase_input", None)
+                            st.rerun()
+
     # Prompt #46 Rule_03 programmatic guards: block unrelated modal triggers while Create/Edit mode is active
     if _wo_any_focus_lock:
         if st.session_state.get("agr_wo_copy_panel_open", False):
@@ -17095,6 +17798,10 @@ def render_agreement_wo_section() -> None:
         if isinstance(st.session_state.get("agr_wo_mgr_pending_import"), dict):
             st.session_state["agr_wo_mgr_pending_import"] = None
             st.session_state["play_import_confirm_beep"] = False
+            _trigger_wo_workflow_lock_rule03()
+        if str(st.session_state.get("agr_wo_mgr_pending_reset_mode") or "").strip():
+            st.session_state["agr_wo_mgr_pending_reset_mode"] = ""
+            st.session_state["play_reset_confirm_beep"] = False
             _trigger_wo_workflow_lock_rule03()
         if (
             st.session_state.get("show_agr_excel_preview", False)
@@ -17133,6 +17840,12 @@ def render_agreement_wo_section() -> None:
                 st.session_state["play_import_confirm_beep"] = False
                 play_warning_sound(force=True)
             _show_import_json_confirm_dialog()
+            _dialog_opened_this_run = True
+        elif str(st.session_state.get("agr_wo_mgr_pending_reset_mode") or "").strip() in ("wos_only", "full_reset"):
+            if st.session_state.get("play_reset_confirm_beep", False):
+                st.session_state["play_reset_confirm_beep"] = False
+                play_warning_sound(force=True)
+            _show_reset_device_data_dialog()
             _dialog_opened_this_run = True
         elif st.session_state.pop("show_wo_names_preview", False):
             _show_wo_names_preview_dialog()
@@ -17189,6 +17902,28 @@ def render_agreement_wo_section() -> None:
 
     _render_toast_banner("screen")
 
+    if st.session_state.pop("_agr_clear_wo_dup_lock_js", False):
+        _clr_nonce = time.time_ns()
+        render_html_iframe(
+            f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- clr-dup-lock-{_clr_nonce} --><script>
+            (function() {{
+              try {{
+                var pWin = window.parent || window;
+                var pDoc = (pWin && pWin.document) ? pWin.document : document;
+                pWin.__woDupLockState = {{ active: false, targetKey: '', frameKey: '' }};
+                pDoc.querySelectorAll('.wo-seg-dup-blink-frame').forEach(function(el) {{
+                  el.classList.remove('wo-seg-dup-blink-frame');
+                }});
+                pDoc.querySelectorAll('.wo-seg-dup-blink-input').forEach(function(el) {{
+                  el.classList.remove('wo-seg-dup-blink-input');
+                }});
+              }} catch (e) {{}}
+            }})();
+            </script></body></html>""",
+            height=1,
+            hidden=True,
+        )
+
     _live_dup_wo = str(st.session_state.pop("_agr_live_dup_wo_modal", "") or "").strip()
     if _live_dup_wo:
         play_warning_sound(force=True)
@@ -17207,13 +17942,14 @@ def render_agreement_wo_section() -> None:
     _scroll_target = str(st.session_state.pop("_agr_scroll_target", "") or "").strip()
     if _pin_mgr_scroll and not _scroll_target:
         _scroll_target = "wo_mgr_pin"
-    if _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_pin"):
+    if _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_top", "wo_mgr_pin"):
         _scroll_selector = (
             ".st-key-wo_gen_form_hdr_row, .st-key-wo_combined_outer_frame"
             if _scroll_target == "wo_gen_form"
-            else '[class*="st-key-agr_hist_exp"]'
+            else '[class*="st-key-agr_hist_exp"], #agr-wo-mgr-top-anchor'
         )
         _scroll_behavior = "instant" if _scroll_target == "wo_mgr_pin" else "smooth"
+        _clear_mgr_pin = (_scroll_target == "wo_mgr_top")
         _scroll_nonce = time.time_ns()
         render_html_iframe(
             f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- scroll-{_scroll_target}-{_scroll_nonce} --><script>
@@ -17221,6 +17957,9 @@ def render_agreement_wo_section() -> None:
               try {{
                 var pWin = window.parent || window;
                 var pDoc = (pWin && pWin.document) ? pWin.document : document;
+                if ({json.dumps(_clear_mgr_pin)}) {{
+                  pWin.__agrMgrEditScrollTop = null;
+                }}
                 function scrollToTarget() {{
                   try {{
                     var scroller = pDoc.querySelector('section[data-testid="stMain"]')
@@ -17241,7 +17980,7 @@ def render_agreement_wo_section() -> None:
                     if (!el) return;
                     var hdr = pDoc.querySelector('header[data-testid="stHeader"]');
                     var hdrH = hdr ? Math.ceil(hdr.getBoundingClientRect().height || 56) : 56;
-                    var offset = hdrH + 10;
+                    var offset = hdrH + 6;
                     if (scroller && scroller !== pDoc.documentElement && scroller !== pDoc.body && scroller.scrollHeight > scroller.clientHeight + 20) {{
                       var elRect = el.getBoundingClientRect();
                       var scRect = scroller.getBoundingClientRect();
@@ -17254,9 +17993,12 @@ def render_agreement_wo_section() -> None:
                     }}
                   }} catch (e) {{}}
                 }}
-                setTimeout(scrollToTarget, 40);
-                setTimeout(scrollToTarget, 180);
-                setTimeout(scrollToTarget, 380);
+                if (typeof pWin.requestAnimationFrame === 'function') {{
+                  pWin.requestAnimationFrame(function() {{ scrollToTarget(); }});
+                }}
+                setTimeout(scrollToTarget, 60);
+                setTimeout(scrollToTarget, 220);
+                setTimeout(scrollToTarget, 450);
               }} catch (e) {{}}
             }})();
             </script></body></html>""",
@@ -17286,7 +18028,7 @@ def render_agreement_wo_section() -> None:
         if _is_open and not bool(_prev_exp_map.get(_ek, False)):
             _newly_expanded_key = _actual_ek
     st.session_state["_agr_global_prev_exp_states"] = _cur_exp_map
-    if _collapse_all_active or _scroll_top_nonce is not None or _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_pin") or _wo_any_focus_lock:
+    if _collapse_all_active or _scroll_top_nonce is not None or _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_top", "wo_mgr_pin") or _wo_any_focus_lock:
         _newly_expanded_key = ""
 
     _global_exp_nonce = time.time_ns() if (_newly_expanded_key or _collapse_all_active or _scroll_top_nonce is not None) else 0

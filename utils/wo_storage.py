@@ -225,6 +225,10 @@ def migrate_wo_record(raw_rec: Any) -> Optional[Dict[str, Any]]:
     wo_id = clean_cell_str(raw_rec.get("id") or "") or _new_wo_id()
     wo_number = clean_cell_str(raw_rec.get("wo_number") or "")
 
+    _raw_type = clean_cell_str(raw_rec.get("type") or raw_rec.get("classification") or "")
+    if _raw_type == "لم يتم اختيار نوع":
+        _raw_type = ""
+
     migrated: Dict[str, Any] = {
         "schema_version": WO_SCHEMA_VERSION,
         "id": wo_id,
@@ -233,6 +237,7 @@ def migrate_wo_record(raw_rec: Any) -> Optional[Dict[str, Any]]:
         "project_site": clean_cell_str(raw_rec.get("project_site") or ""),
         "contractor": clean_cell_str(raw_rec.get("contractor") or ""),
         "location": clean_cell_str(raw_rec.get("location") or ""),
+        "type": _raw_type,
         "duration": clean_cell_str(raw_rec.get("duration") or ""),
         "work_description": str(raw_rec.get("work_description") or "").strip(),
         "notes": str(raw_rec.get("notes") or "").strip(),
@@ -853,6 +858,7 @@ def _wo_content_signature(rec: Dict[str, Any]) -> str:
         "project_site": clean_cell_str(rec.get("project_site", "")),
         "contractor": clean_cell_str(rec.get("contractor", "")),
         "location": clean_cell_str(rec.get("location", "")),
+        "type": clean_cell_str(rec.get("type") or rec.get("classification") or ""),
         "duration": clean_cell_str(rec.get("duration", "")),
         "work_description": str(rec.get("work_description", "") or "").strip(),
         "actual_work_order_value": parse_actual_wo_value(rec.get("actual_work_order_value")),

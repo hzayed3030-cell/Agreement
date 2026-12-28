@@ -1,7 +1,6 @@
 ---
-description: قاعدة تصدير ثابتة (PDF / Excel / CSV) لمشاريع العقود وأوامر العمل والتصميم الإنشائي وحصر الكميات — تُطبّق تلقائياً عند أي تعديل على ملفات Python أو التصدير
-globs: ["**/*.py", "**/*.xlsx", "**/*.csv", "requirements.txt", "packages.txt", ".gitignore"]
-alwaysApply: true
+trigger: always_on
+description: "قاعدة تصدير ثابتة (PDF / Excel / CSV) لمشاريع العقود وأوامر العمل والتصميم الإنشائي وحصر الكميات — تُطبّق تلقائياً عند أي تعديل على ملفات Python أو التصدير"
 ---
 
 # القاعدة الثابتة للتصدير (Agreement / Concrete Design)
