@@ -9795,7 +9795,7 @@ def _bind_projects_mgr_exit_guard(
 
 
 @st.dialog(
-    "🏗️ إدارة أسماء المشاريع (Projects / Sites Manager)",
+    "🏗️ Projects Name Manager",
     width="large",
     dismissible=False,
 )
@@ -10122,11 +10122,11 @@ def _show_projects_manager_dialog() -> None:
 
     active_tab = str(st.session_state.get("agr_proj_mgr_tab") or "add")
 
-    # ── Top Navigation Bar (3 Separate Modes + Controlled Close '✕ خروج' Button) ──
-    nav_c1, nav_c2, nav_c3, nav_close = st.columns([1.0, 1.0, 1.28, 0.62], gap="small")
+    # ── Top Navigation Bar (3 Separate Modes + Controlled Close '✕ Exit' Button) ──
+    nav_c1, nav_c2, nav_c3, nav_close = st.columns([1.05, 1.05, 1.15, 0.60], gap="small")
     with nav_c1:
         if st.button(
-            "➕ إضافة اسم مشروع",
+            "➕ Add Project Name",
             key="agr_proj_tab_add",
             type=("primary" if active_tab == "add" else "secondary"),
             **_BTN_STRETCH_KWARGS,
@@ -10139,7 +10139,7 @@ def _show_projects_manager_dialog() -> None:
             st.rerun()
     with nav_c2:
         if st.button(
-            "✏️ تعديل اسم مشروع",
+            "✏️ Edit Project Name",
             key="agr_proj_tab_edit",
             type=("primary" if active_tab == "edit" else "secondary"),
             **_BTN_STRETCH_KWARGS,
@@ -10153,7 +10153,7 @@ def _show_projects_manager_dialog() -> None:
             st.rerun()
     with nav_c3:
         if st.button(
-            "🗑️ حذف اسم مشروع من القائمة",
+            "🗑️ Delete Project Name",
             key="agr_proj_tab_delete",
             type=("primary" if active_tab == "delete" else "secondary"),
             **_BTN_STRETCH_KWARGS,
@@ -10167,9 +10167,9 @@ def _show_projects_manager_dialog() -> None:
             st.rerun()
     with nav_close:
         close_x_clicked = st.button(
-            "✕ خروج",
+            "✕ Exit",
             key="agr_proj_mgr_close_x_btn",
-            help="إغلاق نافذة إدارة أسماء المشاريع",
+            help="Close Projects Name Manager",
             **_BTN_STRETCH_KWARGS,
         )
 
@@ -10218,9 +10218,9 @@ def _show_projects_manager_dialog() -> None:
     if active_tab == "add":
         with st.container(border=True):
             st.markdown(
-                '<div class="proj-mgr-card-hdr proj-mgr-hdr-add" dir="auto">'
-                '<span>➕ إضافة مشروع جديد واسم المقاول وميزانيته (AFE)</span>'
-                '<span style="font-size:0.78rem; opacity:0.9;">يظهر في قائمة Project / Site</span>'
+                '<div class="proj-mgr-card-hdr proj-mgr-hdr-add" dir="ltr">'
+                '<span>➕ Add Project Name, Contractor Name & Budget (AFE)</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Saved Project Name List</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
@@ -10233,19 +10233,19 @@ def _show_projects_manager_dialog() -> None:
             add_c1, add_c2, add_c3 = st.columns([1.25, 1.15, 0.95], gap="small")
             with add_c1:
                 new_proj_val = st.text_input(
-                    "اسم المشروع / الموقع الجديد:",
+                    "Project Name:",
                     placeholder="",
                     key=add_name_key,
                 )
             with add_c2:
                 new_contractor_val = st.text_input(
-                    "اسم المقاول:",
+                    "Contractor Name:",
                     placeholder="",
                     key=add_contractor_key,
                 )
             with add_c3:
                 new_afe_raw = st.text_input(
-                    "AFE (ميزانية المشروع):",
+                    "Budget (AFE):",
                     placeholder="",
                     key=add_afe_key,
                     on_change=_format_afe_input_cb,
@@ -10361,7 +10361,7 @@ def _show_projects_manager_dialog() -> None:
 
             exit_save_callback = _execute_add_save
 
-            if st.button("➕ إضافة إلى قائمة المشاريع", key="agr_proj_add_btn", type="primary", **_BTN_STRETCH_KWARGS):
+            if st.button("➕ Add to Projects Name List", key="agr_proj_add_btn", type="primary", **_BTN_STRETCH_KWARGS):
                 _execute_add_save()
 
     # ═════════════════════════════════════════════════════════════════════════
@@ -10370,14 +10370,14 @@ def _show_projects_manager_dialog() -> None:
     elif active_tab == "edit":
         with st.container(border=True):
             st.markdown(
-                '<div class="proj-mgr-card-hdr proj-mgr-hdr-edit" dir="auto">'
-                '<span>✏️ تعديل اسم المشروع واسم المقاول وميزانيته (AFE)</span>'
-                '<span style="font-size:0.78rem; opacity:0.9;">Edit Project, Contractor & AFE</span>'
+                '<div class="proj-mgr-card-hdr proj-mgr-hdr-edit" dir="ltr">'
+                '<span>✏️ Edit Project Name, Contractor Name & Budget (AFE)</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Update Saved Project</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
             if not projects_list:
-                st.info("ℹ️ لا توجد مشاريع مسجلة حالياً. انتقل إلى تبويب «➕ إضافة اسم مشروع» لإضافة أول مشروع.")
+                st.info("ℹ️ No saved projects yet. Switch to the '➕ Add Project Name' tab to add your first project.")
             else:
                 edit_options: List[str] = [_PROJ_MGR_NONE_OPTION] + projects_list
                 _pending_edit_sel = st.session_state.pop("_agr_pending_proj_edit_select", None)
@@ -10390,7 +10390,7 @@ def _show_projects_manager_dialog() -> None:
                     st.session_state["agr_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
 
                 sel_proj = st.selectbox(
-                    "اختر المشروع المراد تعديله:",
+                    "Select Project Name to Edit:",
                     options=edit_options,
                     key="agr_proj_edit_select",
                 )
@@ -10434,19 +10434,19 @@ def _show_projects_manager_dialog() -> None:
                     edit_c1, edit_c2, edit_c3 = st.columns([1.25, 1.15, 0.95], gap="small")
                     with edit_c1:
                         renamed_val = st.text_input(
-                            "اسم المشروع:",
+                            "Project Name:",
                             placeholder="",
                             key=edit_name_key,
                         )
                     with edit_c2:
                         edit_contractor_val = st.text_input(
-                            "اسم المقاول:",
+                            "Contractor Name:",
                             placeholder="",
                             key=edit_contractor_key,
                         )
                     with edit_c3:
                         edit_afe_raw = st.text_input(
-                            "AFE (ميزانية المشروع):",
+                            "Budget (AFE):",
                             placeholder="",
                             key=edit_afe_key,
                             on_change=_format_afe_input_cb,
@@ -10577,7 +10577,7 @@ def _show_projects_manager_dialog() -> None:
 
                     exit_save_callback = _execute_edit_save
 
-                    if st.button("💾 حفظ تعديلات المشروع", key="agr_proj_save_edit_btn", type="primary", **_BTN_STRETCH_KWARGS):
+                    if st.button("💾 Save Project Changes", key="agr_proj_save_edit_btn", type="primary", **_BTN_STRETCH_KWARGS):
                         _execute_edit_save()
 
     # ═════════════════════════════════════════════════════════════════════════
@@ -10586,9 +10586,9 @@ def _show_projects_manager_dialog() -> None:
     elif active_tab == "delete":
         with st.container(border=True):
             st.markdown(
-                '<div class="proj-mgr-card-hdr proj-mgr-hdr-del" dir="auto">'
-                '<span>🗑️ إزالة اسم مشروع من القائمة المنسدلة</span>'
-                '<span style="font-size:0.78rem; opacity:0.9;">Hide from Project / Site</span>'
+                '<div class="proj-mgr-card-hdr proj-mgr-hdr-del" dir="ltr">'
+                '<span>🗑️ Delete Project Name</span>'
+                '<span style="font-size:0.78rem; opacity:0.9;">Remove from Project Name List</span>'
                 '</div>',
                 unsafe_allow_html=True,
             )
@@ -10596,13 +10596,13 @@ def _show_projects_manager_dialog() -> None:
                 """<div dir="rtl" style="padding:5px 9px; margin-bottom:2px; border-radius:7px;
                     background:rgba(30, 58, 138, 0.22); border:1px solid rgba(96, 165, 250, 0.45);
                     color:#dbeafe; font-size:0.79rem; line-height:1.45; text-align:right;">
-                    ℹ️ <strong>ملاحظة هامة:</strong> حذف اسم المشروع من هنا يزيله فقط من <strong>القائمة المنسدلة (Project / Site)</strong> عند إنشاء أوامر عمل جديدة، ولا يحذف المشروع نفسه أو أوامر العمل المحفوظة سابقاً.
+                    ℹ️ <strong>ملاحظة هامة:</strong> حذف اسم المشروع من هنا يزيله فقط من <strong>القائمة المنسدلة (Project Name)</strong> عند إنشاء أوامر عمل جديدة، ولا يحذف المشروع نفسه أو أوامر العمل المحفوظة سابقاً.
                 </div>""",
                 unsafe_allow_html=True,
             )
             if not projects_list:
                 st.markdown(
-                    '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ لا توجد أسماء مشاريع في القائمة المنسدلة حالياً.</div>',
+                    '<div class="proj-mgr-rtl-caption" dir="ltr">ℹ️ No saved Project Names in the list yet.</div>',
                     unsafe_allow_html=True,
                 )
             else:
@@ -10617,14 +10617,14 @@ def _show_projects_manager_dialog() -> None:
                     st.session_state["agr_proj_del_select"] = _PROJ_MGR_NONE_OPTION
 
                 sel_del_proj = st.selectbox(
-                    "اختر اسم المشروع المراد إزالته من القائمة المنسدلة:",
+                    "Select Project Name to Delete:",
                     options=del_options,
                     key="agr_proj_del_select",
                 )
                 if sel_del_proj == _PROJ_MGR_NONE_OPTION:
                     st.session_state["agr_proj_pending_del_name"] = ""
                     st.markdown(
-                        '<div class="proj-mgr-rtl-caption" dir="rtl">ℹ️ اختر اسم مشروع من القائمة أعلاه لتفعيل خيار الحذف من القائمة.</div>',
+                        '<div class="proj-mgr-rtl-caption" dir="ltr">ℹ️ Select a Project Name above to enable Delete Project Name.</div>',
                         unsafe_allow_html=True,
                     )
                 else:
@@ -10640,7 +10640,7 @@ def _show_projects_manager_dialog() -> None:
                         pending_del_proj = ""
 
                     if st.button(
-                        "🗑️ حذف اسم المشروع من القائمة",
+                        "🗑️ Delete Project Name",
                         key="agr_proj_req_del_btn",
                         **_BTN_STRETCH_KWARGS,
                     ):
@@ -10662,7 +10662,7 @@ def _show_projects_manager_dialog() -> None:
                                                 ⚠️ تأكيد حذف اسم المشروع من القائمة المنسدلة
                                             </div>
                                             <div style="font-size:0.96rem; font-weight:800; color:#fef2f2; line-height:1.65;">
-                                                هل أنت متأكد من إزالة <strong>'{html.escape(sel_del_proj)}'</strong> من قائمة Project / Site؟
+                                                هل أنت متأكد من إزالة <strong>'{html.escape(sel_del_proj)}'</strong> من قائمة Project Name؟
                                             </div>
                                             <div style="font-size:0.84rem; font-weight:600; color:#fecaca; margin-top:6px; line-height:1.5;">
                                                 لن يتم حذف المشروع أو أوامر العمل السابقة — سيختفي الاسم فقط من اختيارات القائمة المنسدلة.
@@ -10771,10 +10771,10 @@ def _show_projects_manager_dialog() -> None:
 
         pills_html = "".join(_proj_pill_html(p) for p in projects_list)
         st.markdown(
-            f"""<div dir="rtl" style="margin-top:2px; padding-top:6px; text-align:right;
+            f"""<div dir="ltr" style="margin-top:2px; padding-top:6px; text-align:left;
                 border-top:1px solid rgba(148,163,184,0.28); height:auto;">
                 <div style="font-weight:800; font-size:0.84rem; margin-bottom:5px;">
-                    📋 الأسماء المسجلة في القائمة المنسدلة ({len(projects_list)}):
+                    📋 Saved Project Name List ({len(projects_list)}):
                 </div>
                 <div class="proj-mgr-pills-wrap">{pills_html}</div>
             </div>""",
@@ -10782,9 +10782,9 @@ def _show_projects_manager_dialog() -> None:
         )
     else:
         st.markdown(
-            """<div dir="rtl" style="margin-top:2px; padding-top:6px; text-align:right;
+            """<div dir="ltr" style="margin-top:2px; padding-top:6px; text-align:left;
                 border-top:1px solid rgba(148,163,184,0.28); color:#94a3b8; font-size:0.82rem;">
-                📋 القائمة المنسدلة فارغة حالياً — أضف أسماء مشاريعك من تبويب «➕ إضافة اسم مشروع».
+                📋 Saved Project Name List is empty — add your projects from the '➕ Add Project Name' tab.
             </div>""",
             unsafe_allow_html=True,
         )
@@ -11780,13 +11780,13 @@ def render_agreement_wo_section() -> None:
                 )
     with _up_proj_btn_col:
         if st.button(
-            "⚙️ ادارة اسماء المشاريع",
+            "⚙️ Projects Name Manager",
             key="agr_open_projects_mgr_btn",
             disabled=_wo_any_focus_lock,
             help=(
                 _WO_LOCK_RULE03_MSG
                 if _wo_any_focus_lock
-                else "فتح نافذة إدارة أسماء المشاريع وميزانيات الـ AFE"
+                else "Open Projects Name Manager (Projects, Contractors & Budget AFE)"
             ),
             width="stretch",
         ):
