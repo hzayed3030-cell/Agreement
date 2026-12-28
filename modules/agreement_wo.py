@@ -1442,6 +1442,111 @@ def _render_wo_rule03_alert_modal(
     render_html_iframe(modal_html, height=1, hidden=True)
 
 
+def _render_wo_date_advisory_modal(messages: List[str]) -> None:
+    """
+    Non-blocking Blue Centered Advisory Modal comparing the Work Order Number's
+    Month (MM) and Year (YYYY) against the active OS date.
+    Informational only (NOT Rule_03); never blocks generation or auto-modifies W.O No.
+    """
+    clean_msgs = [str(m) for m in (messages or []) if str(m).strip()]
+    if not clean_msgs:
+        return
+    msgs_json = json.dumps(clean_msgs, ensure_ascii=False)
+    nonce_ns = time.time_ns()
+
+    modal_html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><!-- wo-date-adv-nonce:{nonce_ns} --><script>
+    (function() {{
+      try {{
+        var pDoc = (window.parent && window.parent.document) ? window.parent.document : document;
+        var MODAL_ID = 'agr-wo-date-advisory-modal';
+        var old = pDoc.getElementById(MODAL_ID);
+        if (old) old.remove();
+
+        var msgList = {msgs_json};
+
+        var backdrop = pDoc.createElement('div');
+        backdrop.id = MODAL_ID;
+        backdrop.style.cssText = 'position:fixed;inset:0;z-index:999998;background:rgba(15,23,42,0.58);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Segoe UI,Tahoma,Arial,sans-serif;direction:rtl;';
+
+        var card = pDoc.createElement('div');
+        card.style.cssText = 'background:linear-gradient(145deg,#1d4ed8 0%,#1e40af 58%,#1e3a8a 100%);border:2.5px solid #93c5fd;border-radius:14px;max-width:540px;width:94%;color:#ffffff;box-shadow:0 22px 60px rgba(29,78,216,0.52),0 0 0 1px rgba(147,197,253,0.35);overflow:hidden;text-align:right;';
+
+        var hdr = pDoc.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:rgba(30,58,138,0.88);border-bottom:1.5px solid rgba(147,197,253,0.45);';
+        var tEl = pDoc.createElement('div');
+        tEl.setAttribute('dir', 'auto');
+        tEl.style.cssText = 'font-size:16px;font-weight:900;color:#eff6ff;letter-spacing:0.01em;';
+        tEl.textContent = 'ℹ️ تنبيه إرشادي — مراجعة شهر وسنة رقم أمر الشغل';
+        var closeX = pDoc.createElement('button');
+        closeX.type = 'button';
+        closeX.textContent = '✕';
+        closeX.style.cssText = 'background:rgba(255,255,255,0.16);border:1.5px solid #bfdbfe;color:#ffffff;border-radius:7px;width:30px;height:30px;font-size:15px;font-weight:900;cursor:pointer;';
+        hdr.appendChild(tEl);
+        hdr.appendChild(closeX);
+
+        var body = pDoc.createElement('div');
+        body.style.cssText = 'padding:18px 22px;font-size:15px;line-height:1.68;color:#ffffff;max-height:70vh;overflow-y:auto;';
+
+        var listWrap = pDoc.createElement('div');
+        listWrap.style.cssText = 'padding:12px 16px;border-radius:10px;background:rgba(15,23,42,0.28);border:1px solid rgba(191,219,254,0.45);margin-bottom:10px;';
+        if (msgList.length === 1) {{
+          var single = pDoc.createElement('div');
+          single.setAttribute('dir', 'auto');
+          single.style.cssText = 'font-size:15.5px;font-weight:800;color:#ffffff;text-align:center;';
+          single.textContent = msgList[0];
+          listWrap.appendChild(single);
+        }} else {{
+          var ul = pDoc.createElement('ul');
+          ul.style.cssText = 'margin:0;padding-right:20px;padding-left:6px;font-size:15px;font-weight:800;color:#ffffff;list-style-type:disc;';
+          msgList.forEach(function(item) {{
+            var li = pDoc.createElement('li');
+            li.setAttribute('dir', 'auto');
+            li.style.cssText = 'margin-bottom:6px;color:#ffffff;';
+            li.textContent = item;
+            ul.appendChild(li);
+          }});
+          listWrap.appendChild(ul);
+        }}
+        body.appendChild(listWrap);
+
+        var noteEl = pDoc.createElement('div');
+        noteEl.setAttribute('dir', 'auto');
+        noteEl.style.cssText = 'font-size:13.5px;font-weight:700;color:#dbeafe;text-align:center;';
+        noteEl.textContent = 'هذا تنبيه إرشادي فقط ولا يمنع إنشاء أمر الشغل أو تعديل الرقم.';
+        body.appendChild(noteEl);
+
+        var footer = pDoc.createElement('div');
+        footer.style.cssText = 'padding:12px 20px;background:rgba(15,23,42,0.22);border-top:1px solid rgba(191,219,254,0.32);display:flex;justify-content:center;';
+        var okBtn = pDoc.createElement('button');
+        okBtn.type = 'button';
+        okBtn.textContent = 'OK';
+        okBtn.style.cssText = 'padding:9px 38px;border-radius:8px;border:2px solid #bfdbfe;background:#2563eb;color:#ffffff;font-size:15.5px;font-weight:900;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.25);';
+        footer.appendChild(okBtn);
+
+        function closeModal() {{
+          try {{ pDoc.removeEventListener('keydown', onKey); }} catch(e) {{}}
+          try {{ backdrop.remove(); }} catch(e) {{}}
+        }}
+        function onKey(ev) {{
+          if (ev.key === 'Escape' || ev.key === 'Enter') closeModal();
+        }}
+
+        closeX.addEventListener('click', closeModal);
+        okBtn.addEventListener('click', closeModal);
+        pDoc.addEventListener('keydown', onKey);
+
+        card.appendChild(hdr);
+        card.appendChild(body);
+        card.appendChild(footer);
+        backdrop.appendChild(card);
+        pDoc.body.appendChild(backdrop);
+        setTimeout(function() {{ try {{ okBtn.focus(); }} catch(e) {{}} }}, 30);
+      }} catch (e) {{}}
+    }})();
+    </script></body></html>"""
+    render_html_iframe(modal_html, height=1, hidden=True)
+
+
 _WO_LOCK_RULE03_TITLE = "⚠️ تنبيه — قسم مقفل مؤقتاً (Rule_03)"
 _WO_LOCK_RULE03_MSG = (
     "لا يجوز فتح أو تنفيذ الأقسام الأخرى أثناء إنشاء أو تعديل أمر الشغل؛ أنهِ العملية أو ألغِها أولاً."
@@ -12461,6 +12566,8 @@ def render_agreement_wo_section() -> None:
             st.session_state["play_mgr_qty_confirm_beep"] = False
             st.session_state["wo_backdated_pending"] = False
             st.session_state["wo_backdated_payload"] = None
+            st.session_state.pop("_agr_wo_date_adv_acked", None)
+            st.session_state.pop("_agr_wo_date_adv_pending", None)
             st.session_state["wo_manager_expanded"] = False
             st.session_state["_agr_pending_collapse_mode"] = "create"
             st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(get_wo_history())
@@ -13293,10 +13400,18 @@ def render_agreement_wo_section() -> None:
             font-weight: 700 !important;
             background: transparent !important;
         }
-        [data-testid="stMultiSelect"] input::placeholder {
-            color: #78350F !important;
-            -webkit-text-fill-color: #78350F !important;
-            opacity: 0.85 !important;
+        [data-testid="stMultiSelect"] input::placeholder,
+        .st-key-agr_wo_sf_months input::placeholder {
+            color: #1E293B !important;
+            -webkit-text-fill-color: #1E293B !important;
+            opacity: 1 !important;
+            font-weight: 700 !important;
+        }
+        .st-key-agr_wo_sf_months div[data-baseweb="select"] div:not([data-baseweb="tag"]),
+        .st-key-agr_wo_sf_months div[data-baseweb="select"] span:not([data-baseweb="tag"] *) {
+            color: #1E293B !important;
+            -webkit-text-fill-color: #1E293B !important;
+            opacity: 1 !important;
             font-weight: 700 !important;
         }
         [data-testid="stSelectbox"] svg,
@@ -15175,6 +15290,40 @@ def render_agreement_wo_section() -> None:
                                 dup_frame_key="wo_seg_input_row_frame",
                             )
 
+                            # ── Non-Blocking Advisory Notice: Compare W.O Month/Year against active OS clock ──
+                            if not _is_edit_mode_active and not (_live_dup_f or _live_dup_s):
+                                _today_os = datetime.date.today()
+                                _sys_mm = _today_os.month
+                                _sys_yyyy = _today_os.year
+                                _mm_str_chk = str(wo_seg_mm_raw or "").strip()
+                                _yyyy_str_chk = str(wo_seg_yyyy_raw or "").strip()
+                                _ent_mm = (
+                                    int(_mm_str_chk)
+                                    if (_mm_str_chk.isascii() and _mm_str_chk.isdigit() and 1 <= int(_mm_str_chk) <= 12)
+                                    else None
+                                )
+                                _ent_yyyy = (
+                                    int(_yyyy_str_chk)
+                                    if (_yyyy_str_chk.isascii() and _yyyy_str_chk.isdigit() and len(_yyyy_str_chk) == 4)
+                                    else None
+                                )
+                                _adv_msgs: List[str] = []
+                                if _ent_mm is not None and _ent_mm != _sys_mm:
+                                    _adv_msgs.append(
+                                        f"الشهر المدخل في رقم أمر الشغل ({_ent_mm:02d}) يختلف عن الشهر الحالي في توقيت النظام ({_sys_mm:02d})."
+                                    )
+                                if _ent_yyyy is not None and _ent_yyyy != _sys_yyyy:
+                                    _adv_msgs.append(
+                                        f"السنة المدخلة في رقم أمر الشغل ({_ent_yyyy:04d}) تختلف عن السنة الحالية في توقيت النظام ({_sys_yyyy:04d})."
+                                    )
+                                if _adv_msgs:
+                                    _adv_sig = f"{_ent_mm if (_ent_mm != _sys_mm) else ''}|{_ent_yyyy if (_ent_yyyy != _sys_yyyy) else ''}|{_sys_mm}|{_sys_yyyy}"
+                                    if st.session_state.get("_agr_wo_date_adv_acked") != _adv_sig:
+                                        st.session_state["_agr_wo_date_adv_acked"] = _adv_sig
+                                        st.session_state["_agr_wo_date_adv_pending"] = _adv_msgs
+                                elif _ent_mm == _sys_mm and _ent_yyyy == _sys_yyyy:
+                                    st.session_state.pop("_agr_wo_date_adv_acked", None)
+
                         with m_dt_col:
                             st.session_state.setdefault("agr_wo_issue_date_input", datetime.date.today())
                             issue_date = st.date_input(
@@ -16665,17 +16814,56 @@ def render_agreement_wo_section() -> None:
                                     return y_i, m_i, cr_s
                             return None, None, dt_s
 
+                        def _sf_norm_text(raw_v: Any) -> str:
+                            return re.sub(r"\s+", " ", str(raw_v or "").strip())
+
+                        def _sf_rec_type(rec: Dict[str, Any]) -> str:
+                            raw_t = _sf_norm_text(rec.get("type") or rec.get("classification") or "")
+                            return "" if (not raw_t or raw_t == _WO_TYPE_NONE_OPTION) else raw_t
+
                         _sf_avail_years_set = set()
+                        _sf_avail_projs_raw: List[str] = []
+                        _sf_avail_locs_map: Dict[str, str] = {}
+                        _sf_avail_types_extra: List[str] = []
+                        _sf_base_types = ["Civil", "Mechanical", "Electrical"]
+                        _sf_base_types_low = {t.lower() for t in _sf_base_types}
                         for _r_y in sf_rev_history:
+                            if not isinstance(_r_y, dict):
+                                continue
                             _yy, _, _ = _sf_parse_wo_ym(_r_y)
                             if _yy is not None:
                                 _sf_avail_years_set.add(_yy)
+                            _rp = _sf_norm_text(_r_y.get("project_site"))
+                            if _rp:
+                                _sf_avail_projs_raw.append(_rp)
+                            _rl = _sf_norm_text(_r_y.get("location"))
+                            if _rl and _rl.lower() not in _sf_avail_locs_map:
+                                _sf_avail_locs_map[_rl.lower()] = _rl
+                            _rt = _sf_rec_type(_r_y)
+                            if _rt and _rt.lower() not in _sf_base_types_low and _rt not in _sf_avail_types_extra:
+                                _sf_avail_types_extra.append(_rt)
+
                         _sf_year_options: List[str] = ["All Years"] + [str(y) for y in sorted(_sf_avail_years_set, reverse=True)]
+                        _sf_proj_options: List[str] = ["All Projects"] + normalize_project_names(
+                            get_projects_list() + _sf_avail_projs_raw
+                        )
+                        _sf_loc_options: List[str] = ["All Locations"] + sorted(
+                            _sf_avail_locs_map.values(), key=lambda s: s.lower()
+                        )
+                        _sf_type_options: List[str] = ["All Types"] + _sf_base_types + sorted(
+                            _sf_avail_types_extra, key=lambda s: s.lower()
+                        )
 
                         if "agr_wo_sf_year" not in st.session_state or st.session_state["agr_wo_sf_year"] not in _sf_year_options:
                             st.session_state["agr_wo_sf_year"] = "All Years"
                         if "agr_wo_sf_months" not in st.session_state or not isinstance(st.session_state["agr_wo_sf_months"], list):
                             st.session_state["agr_wo_sf_months"] = []
+                        if "agr_wo_sf_project" not in st.session_state or st.session_state["agr_wo_sf_project"] not in _sf_proj_options:
+                            st.session_state["agr_wo_sf_project"] = "All Projects"
+                        if "agr_wo_sf_location" not in st.session_state or st.session_state["agr_wo_sf_location"] not in _sf_loc_options:
+                            st.session_state["agr_wo_sf_location"] = "All Locations"
+                        if "agr_wo_sf_type" not in st.session_state or st.session_state["agr_wo_sf_type"] not in _sf_type_options:
+                            st.session_state["agr_wo_sf_type"] = "All Types"
                         if "agr_wo_sf_sort_by" not in st.session_state or st.session_state["agr_wo_sf_sort_by"] not in _SF_SORT_FIELDS:
                             st.session_state["agr_wo_sf_sort_by"] = "Issue Date"
                         if "agr_wo_sf_sort_dir" not in st.session_state or st.session_state["agr_wo_sf_sort_dir"] not in _SF_SORT_DIRS:
@@ -16684,14 +16872,17 @@ def render_agreement_wo_section() -> None:
                         def _sf_on_reset_click() -> None:
                             st.session_state["agr_wo_sf_year"] = "All Years"
                             st.session_state["agr_wo_sf_months"] = []
+                            st.session_state["agr_wo_sf_project"] = "All Projects"
+                            st.session_state["agr_wo_sf_location"] = "All Locations"
+                            st.session_state["agr_wo_sf_type"] = "All Types"
                             st.session_state.pop("agr_wo_sf_quick_range", None)
                             st.session_state["agr_wo_sf_sort_by"] = "Issue Date"
                             st.session_state["agr_wo_sf_sort_dir"] = "Descending"
 
-                        # Balanced Single-Row Filter & Sort Toolbar (Equal Width for Year | Months | Sort By | Order | Reset)
+                        # Multi-Criteria Filter & Sort Toolbar (Row 1: Year | Months | Project Name | Location | Type; Row 2: Sort By | Order | Reset)
                         with st.container(key="agr_wo_sf_toolbar"):
                             _sf_c1, _sf_c2, _sf_c3, _sf_c4, _sf_c5 = st.columns(
-                                [1.0, 1.0, 1.0, 1.0, 1.0],
+                                [0.85, 1.05, 1.25, 1.15, 0.85],
                                 gap="small",
                                 vertical_alignment="bottom",
                             )
@@ -16705,32 +16896,58 @@ def render_agreement_wo_section() -> None:
                                     placeholder="All Months",
                                 )
                             with _sf_c3:
-                                st.selectbox("↕️ Sort By:", options=_SF_SORT_FIELDS, key="agr_wo_sf_sort_by")
+                                st.selectbox("🏗️ Project Name:", options=_sf_proj_options, key="agr_wo_sf_project")
                             with _sf_c4:
-                                st.selectbox("🔽 Order:", options=_SF_SORT_DIRS, key="agr_wo_sf_sort_dir")
+                                st.selectbox("📍 Location:", options=_sf_loc_options, key="agr_wo_sf_location")
                             with _sf_c5:
+                                st.selectbox("🏷️ Type:", options=_sf_type_options, key="agr_wo_sf_type")
+
+                            _sf_s1, _sf_s2, _sf_s3 = st.columns(
+                                [1.25, 1.05, 1.20],
+                                gap="small",
+                                vertical_alignment="bottom",
+                            )
+                            with _sf_s1:
+                                st.selectbox("↕️ Sort By:", options=_SF_SORT_FIELDS, key="agr_wo_sf_sort_by")
+                            with _sf_s2:
+                                st.selectbox("🔽 Order:", options=_SF_SORT_DIRS, key="agr_wo_sf_sort_dir")
+                            with _sf_s3:
                                 st.button(
-                                    "🔄 Reset (Display All)",
+                                    "🔄 Reset Filters (Display All)",
                                     key="agr_wo_sf_reset_btn",
                                     on_click=_sf_on_reset_click,
                                     **_BTN_STRETCH_KWARGS,
                                 )
 
-                        # Compute filtered & sorted records
+                        # Compute compound AND filtered & sorted records
                         _sf_sel_year_str = str(st.session_state.get("agr_wo_sf_year") or "All Years")
                         _sf_sel_year_int: Optional[int] = int(_sf_sel_year_str) if _sf_sel_year_str.isdigit() else None
                         _sf_sel_month_lbls: List[str] = list(st.session_state.get("agr_wo_sf_months") or [])
                         _sf_sel_month_nums = {_SF_MONTH_NUM_BY_LBL[m] for m in _sf_sel_month_lbls if m in _SF_MONTH_NUM_BY_LBL}
+                        _sf_sel_proj = str(st.session_state.get("agr_wo_sf_project") or "All Projects")
+                        _sf_sel_proj_low = "" if _sf_sel_proj == "All Projects" else _sf_norm_text(_sf_sel_proj).lower()
+                        _sf_sel_loc = str(st.session_state.get("agr_wo_sf_location") or "All Locations")
+                        _sf_sel_loc_low = "" if _sf_sel_loc == "All Locations" else _sf_norm_text(_sf_sel_loc).lower()
+                        _sf_sel_type = str(st.session_state.get("agr_wo_sf_type") or "All Types")
+                        _sf_sel_type_low = "" if _sf_sel_type == "All Types" else _sf_norm_text(_sf_sel_type).lower()
                         _sf_sort_by = str(st.session_state.get("agr_wo_sf_sort_by") or "Issue Date")
                         _sf_sort_dir = str(st.session_state.get("agr_wo_sf_sort_dir") or "Descending")
                         _sf_sort_desc = (_sf_sort_dir == "Descending")
 
                         sf_filtered_records: List[Dict[str, Any]] = []
                         for _r_sf in sf_rev_history:
+                            if not isinstance(_r_sf, dict):
+                                continue
                             _ry, _rm, _ = _sf_parse_wo_ym(_r_sf)
                             if _sf_sel_year_int is not None and _ry != _sf_sel_year_int:
                                 continue
                             if _sf_sel_month_nums and (_rm not in _sf_sel_month_nums):
+                                continue
+                            if _sf_sel_proj_low and _sf_norm_text(_r_sf.get("project_site")).lower() != _sf_sel_proj_low:
+                                continue
+                            if _sf_sel_loc_low and _sf_norm_text(_r_sf.get("location")).lower() != _sf_sel_loc_low:
+                                continue
+                            if _sf_sel_type_low and _sf_rec_type(_r_sf).lower() != _sf_sel_type_low:
                                 continue
                             sf_filtered_records.append(_r_sf)
 
@@ -16751,36 +16968,175 @@ def render_agreement_wo_section() -> None:
                             return (_dts, _wo_tuple, str(rec.get("created_at") or ""))
 
                         sf_filtered_records = sorted(sf_filtered_records, key=_sf_sort_key, reverse=_sf_sort_desc)
-                        _sf_filter_is_active = (_sf_sel_year_int is not None) or bool(_sf_sel_month_nums)
+                        _sf_filter_is_active = (
+                            (_sf_sel_year_int is not None)
+                            or bool(_sf_sel_month_nums)
+                            or bool(_sf_sel_proj_low)
+                            or bool(_sf_sel_loc_low)
+                            or bool(_sf_sel_type_low)
+                        )
 
                         if not _sf_filter_is_active:
                             sf_period_label = "All Years • All Months"
                         else:
-                            _p_yr = _sf_sel_year_str
+                            _scope_parts: List[str] = [_sf_sel_year_str]
                             if _sf_sel_month_nums:
-                                _p_mo = ", ".join(_SF_MONTH_LABELS[m].split(" - ")[1] for m in sorted(_sf_sel_month_nums))
+                                _scope_parts.append(
+                                    ", ".join(_SF_MONTH_LABELS[m].split(" - ")[1] for m in sorted(_sf_sel_month_nums))
+                                )
                             else:
-                                _p_mo = "All Months"
-                            sf_period_label = f"{_p_yr} • {_p_mo}"
+                                _scope_parts.append("All Months")
+                            if _sf_sel_proj_low:
+                                _scope_parts.append(f"Project: {_sf_sel_proj}")
+                            if _sf_sel_loc_low:
+                                _scope_parts.append(f"Location: {_sf_sel_loc}")
+                            if _sf_sel_type_low:
+                                _scope_parts.append(f"Type: {_sf_sel_type}")
+                            sf_period_label = " • ".join(_scope_parts)
                         sf_sort_label = f"{_sf_sort_by} ({_sf_sort_dir})"
 
-                        # Period Summary Bar
+                        # Filter Scope & Summary Bar (Pinned directly above results table)
                         _sf_total_val = round(sum(clean_float(_r.get("grand_total", 0.0)) for _r in sf_filtered_records), 2)
                         st.markdown(
-                            f"""<div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center;
-                                gap:10px; padding:8px 14px; margin:8px 0 10px 0; border-radius:9px;
-                                background:rgba(15,23,42,0.88); border:1px solid rgba(56,189,248,0.40);
-                                font-size:0.86rem; font-weight:700; color:#F8FAFC;">
-                                <span>📆 Period: <strong style="color:#7DD3FC;">{html.escape(sf_period_label)}</strong></span>
-                                <span>📋 Work Orders: <strong style="color:#FDE047;">{len(sf_filtered_records)}</strong> / {len(sf_rev_history)}</span>
-                                <span>💰 Total Value: <strong style="color:#34D399;">{_sf_total_val:,.2f} EGP</strong></span>
-                            </div>""",
+                            """<style>
+.sf-results-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: 10px;
+    border: 1.5px solid rgba(56, 189, 248, 0.45);
+    background: rgba(15, 23, 42, 0.88);
+    box-shadow: 0 6px 20px rgba(2, 6, 23, 0.35);
+    margin: 6px 0 10px 0;
+}
+table.sf-results-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    font-size: 0.82rem;
+    color: #f1f5f9;
+}
+table.sf-results-table thead th {
+    background: linear-gradient(135deg, #1e3a8a 0%, #0f172a 100%);
+    color: #f8fafc;
+    font-weight: 800;
+    font-size: 0.79rem;
+    padding: 8px 8px;
+    text-align: center;
+    vertical-align: middle;
+    white-space: normal;
+    line-height: 1.25;
+    border-bottom: 2px solid #38bdf8;
+    border-right: 1px solid rgba(148, 163, 184, 0.32);
+}
+table.sf-results-table thead th:last-child {
+    border-right: none;
+}
+table.sf-results-table thead th.sf-sep-col,
+table.sf-results-table tbody td.sf-sep-col {
+    border-right: 2px solid rgba(56, 189, 248, 0.48);
+}
+table.sf-results-table tbody tr.sf-year-row td {
+    background: linear-gradient(90deg, rgba(30, 64, 175, 0.68) 0%, rgba(15, 23, 42, 0.92) 100%);
+    border-left: 4px solid #38bdf8;
+    border-top: 1px solid rgba(56, 189, 248, 0.45);
+    border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+    padding: 5px 12px;
+    font-weight: 800;
+    font-size: 0.84rem;
+    color: #f8fafc;
+}
+table.sf-results-table tbody tr.sf-month-row td {
+    background: rgba(30, 41, 59, 0.82);
+    border-left: 3px solid #34d399;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.28);
+    padding: 4px 12px 4px 18px;
+    font-weight: 700;
+    font-size: 0.80rem;
+    color: #e2e8f0;
+}
+table.sf-results-table tbody tr.sf-data-row {
+    background: rgba(15, 23, 42, 0.78);
+    transition: background 0.14s ease;
+}
+table.sf-results-table tbody tr.sf-data-row.sf-even {
+    background: rgba(30, 41, 59, 0.56);
+}
+table.sf-results-table tbody tr.sf-data-row:hover {
+    background: rgba(56, 189, 248, 0.16);
+}
+table.sf-results-table tbody tr.sf-data-row td {
+    padding: 6px 8px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    border-right: 1px solid rgba(148, 163, 184, 0.22);
+    vertical-align: middle;
+    line-height: 1.38;
+}
+table.sf-results-table tbody tr.sf-data-row td:last-child {
+    border-right: none;
+}
+table.sf-results-table td.sf-center {
+    text-align: center;
+    white-space: nowrap;
+}
+table.sf-results-table td.sf-wrap {
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+table.sf-results-table td.sf-desc-cell {
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    text-align: start;
+    min-width: 190px;
+    max-width: 340px;
+    color: #cbd5e1;
+    font-size: 0.79rem;
+}
+table.sf-results-table td.sf-num {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    font-weight: 800;
+    color: #4ade80;
+}
+table.sf-results-table tfoot tr.sf-grand-row td {
+    background: linear-gradient(90deg, rgba(6, 78, 59, 0.55) 0%, rgba(15, 23, 42, 0.92) 100%);
+    border-top: 2px solid #38bdf8;
+    padding: 7px 10px;
+    font-weight: 900;
+    font-size: 0.85rem;
+    color: #f8fafc;
+}
+</style>""",
+                            unsafe_allow_html=True,
+                        )
+                        st.markdown(
+                            (
+                                '<div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; '
+                                'gap:10px; padding:8px 14px; margin:8px 0 6px 0; border-radius:9px; '
+                                'background:rgba(15,23,42,0.92); border:1.5px solid rgba(56,189,248,0.48); '
+                                'font-size:0.86rem; font-weight:700; color:#F8FAFC;">'
+                                f'<span dir="auto">🔎 Scope: <strong style="color:#7DD3FC;">{html.escape(sf_period_label)}</strong></span>'
+                                f'<span>📋 Matching Records: <strong style="color:#FDE047;">{len(sf_filtered_records)}</strong> / {len(sf_rev_history)}</span>'
+                                f'<span>💰 Total Value: <strong style="color:#34D399;">{_sf_total_val:,.2f} EGP</strong></span>'
+                                '</div>'
+                            ),
                             unsafe_allow_html=True,
                         )
 
-                        # Hierarchical Read-Only Grouping: Year -> Month
+                        # Unified Styled Results Table with Hierarchical Year -> Month Group Headers
                         if not sf_filtered_records:
-                            st.info("ℹ️ No Work Orders match the selected Year / Month filter.")
+                            st.markdown(
+                                '<div dir="auto" style="padding:16px 18px; margin:6px 0 10px 0; border-radius:10px; '
+                                'background:rgba(30,41,59,0.72); border:1.5px dashed rgba(148,163,184,0.45); '
+                                'text-align:center; color:#cbd5e1; font-size:0.88rem; font-weight:700;">'
+                                'ℹ️ No Work Orders match the selected filter criteria (Year / Month / Project Name / Location / Type). '
+                                'Try adjusting or resetting the filters above.'
+                                '</div>',
+                                unsafe_allow_html=True,
+                            )
                         else:
                             _sf_tree: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
                             for _rec_g in sf_filtered_records:
@@ -16789,63 +17145,79 @@ def render_agreement_wo_section() -> None:
                                 _mk = _SF_MONTH_LABELS.get(_gm, "Unknown Month") if _gm is not None else "Unknown Month"
                                 _sf_tree.setdefault(_yk, {}).setdefault(_mk, []).append(_rec_g)
 
+                            _sf_tbody_rows: List[str] = []
+                            _sf_seq = 0
                             for _yr_k, _months_dict in _sf_tree.items():
                                 _yr_recs = [r for _ml in _months_dict.values() for r in _ml]
                                 _yr_sum = round(sum(clean_float(r.get("grand_total", 0.0)) for r in _yr_recs), 2)
-                                st.markdown(
-                                    f"""<div style="padding:5px 12px; margin:8px 0 4px 0; border-radius:7px;
-                                        background:linear-gradient(90deg, rgba(30,64,175,0.65), rgba(15,23,42,0.85));
-                                        border-left:4px solid #38BDF8; color:#F8FAFC; font-weight:800; font-size:0.88rem;
-                                        display:flex; justify-content:space-between;">
-                                        <span>📅 Year: {html.escape(_yr_k)} ({len(_yr_recs)} W.O)</span>
-                                        <span style="color:#FDE047;">{_yr_sum:,.2f} EGP</span>
-                                    </div>""",
-                                    unsafe_allow_html=True,
+                                _sf_tbody_rows.append(
+                                    '<tr class="sf-year-row">'
+                                    '<td colspan="9">'
+                                    '<div style="display:flex; justify-content:space-between; align-items:center;">'
+                                    f'<span>📅 Year: {html.escape(_yr_k)} ({len(_yr_recs)} W.O)</span>'
+                                    f'<span dir="ltr" style="color:#FDE047; font-variant-numeric:tabular-nums;">{_yr_sum:,.2f} EGP</span>'
+                                    '</div></td></tr>'
                                 )
                                 for _mo_k, _mo_recs in _months_dict.items():
                                     _mo_sum = round(sum(clean_float(r.get("grand_total", 0.0)) for r in _mo_recs), 2)
-                                    st.markdown(
-                                        f"""<div style="padding:3px 12px; margin:4px 0 4px 12px; border-radius:6px;
-                                            background:rgba(30,41,59,0.75); border-left:3px solid #34D399;
-                                            color:#E2E8F0; font-weight:700; font-size:0.82rem;
-                                            display:flex; justify-content:space-between;">
-                                            <span>🗓️ {html.escape(_mo_k)} ({len(_mo_recs)} W.O)</span>
-                                            <span style="color:#6EE7B7;">{_mo_sum:,.2f} EGP</span>
-                                        </div>""",
-                                        unsafe_allow_html=True,
+                                    _sf_tbody_rows.append(
+                                        '<tr class="sf-month-row">'
+                                        '<td colspan="9">'
+                                        '<div style="display:flex; justify-content:space-between; align-items:center;">'
+                                        f'<span>🗓️ {html.escape(_mo_k)} ({len(_mo_recs)} W.O)</span>'
+                                        f'<span dir="ltr" style="color:#6EE7B7; font-variant-numeric:tabular-nums;">{_mo_sum:,.2f} EGP</span>'
+                                        '</div></td></tr>'
                                     )
-                                    for _m_i, _rec_m in enumerate(_mo_recs):
-                                        _m_no = str(_rec_m.get("wo_number") or "—")
-                                        _m_dt = str(_rec_m.get("issue_date") or "—")
-                                        _m_pj = str(_rec_m.get("project_site") or "—")
-                                        _m_lc = str(_rec_m.get("location") or "—")
+                                    for _rec_m in _mo_recs:
+                                        _sf_seq += 1
+                                        _even_cls = " sf-even" if (_sf_seq % 2 == 0) else ""
+                                        _m_no = str(_rec_m.get("wo_number") or "—").strip() or "—"
+                                        _m_pj = str(_rec_m.get("project_site") or "—").strip() or "—"
+                                        _m_dt = str(_rec_m.get("issue_date") or "—").strip() or "—"
+                                        _m_lc = str(_rec_m.get("location") or "—").strip() or "—"
+                                        _m_du = str(_rec_m.get("duration") or "—").strip() or "—"
                                         _m_tp_raw = str(_rec_m.get("type") or _rec_m.get("classification") or "").strip()
                                         _m_tp = "—" if (not _m_tp_raw or _m_tp_raw == _WO_TYPE_NONE_OPTION) else _m_tp_raw
-                                        _m_du = str(_rec_m.get("duration") or "—").strip() or "—"
-                                        _m_ds = re.sub(r"\s+", " ", str(_rec_m.get("work_description") or "—").strip()) or "—"
                                         _m_gt = round(clean_float(_rec_m.get("grand_total", 0.0)), 2)
+                                        _m_ds = re.sub(r"\s+", " ", str(_rec_m.get("work_description") or "—").strip()) or "—"
 
-                                        _rc1, _rc2, _rc3, _rc4, _rc5, _rc6, _rc7, _rc8 = st.columns(
-                                            [0.95, 0.72, 1.15, 0.95, 0.65, 0.50, 1.40, 0.92],
-                                            gap="small",
-                                            vertical_alignment="center",
+                                        _sf_tbody_rows.append(
+                                            f'<tr class="sf-data-row{_even_cls}">'
+                                            f'<td class="sf-center" style="color:#94a3b8; font-weight:700;">{_sf_seq}</td>'
+                                            f'<td class="sf-center sf-sep-col" dir="ltr" style="color:#93c5fd; font-weight:900;">{html.escape(_m_no)}</td>'
+                                            f'<td class="sf-wrap sf-sep-col" dir="auto" style="color:#f8fafc; font-weight:700; min-width:130px;">{html.escape(_m_pj)}</td>'
+                                            f'<td class="sf-center" dir="ltr" style="color:#cbd5e1;">{html.escape(_m_dt)}</td>'
+                                            f'<td class="sf-wrap" dir="auto" style="color:#e2e8f0; min-width:115px;">{html.escape(_m_lc)}</td>'
+                                            f'<td class="sf-center" dir="ltr" style="color:#cbd5e1; font-weight:700;">{html.escape(_m_du)}</td>'
+                                            f'<td class="sf-center" dir="auto" style="color:#fde68a; font-weight:800;">{html.escape(_m_tp)}</td>'
+                                            f'<td class="sf-num" dir="ltr">{_m_gt:,.2f}</td>'
+                                            f'<td class="sf-desc-cell" dir="auto">{html.escape(_m_ds)}</td>'
+                                            '</tr>'
                                         )
-                                        with _rc1:
-                                            st.markdown(f"<div style='font-size:0.81rem; font-weight:800; color:#93C5FD; padding-left:14px;'>{html.escape(_m_no)}</div>", unsafe_allow_html=True)
-                                        with _rc2:
-                                            st.markdown(f"<div style='font-size:0.79rem; color:#CBD5E1;'>{html.escape(_m_dt)}</div>", unsafe_allow_html=True)
-                                        with _rc3:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.80rem; color:#F8FAFC; font-weight:600;'>{html.escape(_m_pj)}</div>", unsafe_allow_html=True)
-                                        with _rc4:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.78rem; color:#CBD5E1;'>{html.escape(_m_lc)}</div>", unsafe_allow_html=True)
-                                        with _rc5:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.78rem; color:#FDE68A; font-weight:700;'>{html.escape(_m_tp)}</div>", unsafe_allow_html=True)
-                                        with _rc6:
-                                            st.markdown(f"<div dir='ltr' style='font-size:0.78rem; color:#CBD5E1; text-align:center;'>{html.escape(_m_du)}</div>", unsafe_allow_html=True)
-                                        with _rc7:
-                                            st.markdown(f"<div dir='auto' style='font-size:0.77rem; color:#94A3B8;'>{html.escape(_m_ds)}</div>", unsafe_allow_html=True)
-                                        with _rc8:
-                                            st.markdown(f"<div style='font-size:0.81rem; font-weight:800; color:#34D399; text-align:right;'>{_m_gt:,.2f} EGP</div>", unsafe_allow_html=True)
+
+                            _sf_tbl_html = (
+                                '<div class="sf-results-wrap">'
+                                '<table class="sf-results-table">'
+                                '<thead><tr>'
+                                '<th style="width:36px;">#</th>'
+                                '<th class="sf-sep-col">Work Order Number</th>'
+                                '<th class="sf-sep-col">Project Name</th>'
+                                '<th>Issue Date</th>'
+                                '<th>Location</th>'
+                                '<th>Duration</th>'
+                                '<th>Type</th>'
+                                '<th>Value (EGP)</th>'
+                                '<th>Description</th>'
+                                '</tr></thead>'
+                                f'<tbody>{"".join(_sf_tbody_rows)}</tbody>'
+                                '<tfoot><tr class="sf-grand-row">'
+                                f'<td colspan="7" style="text-align:right;">💰 Grand Total ({len(sf_filtered_records)} Work Order{"s" if len(sf_filtered_records) != 1 else ""}):</td>'
+                                f'<td class="sf-num" dir="ltr" style="color:#4ade80; font-size:0.88rem;">{_sf_total_val:,.2f} EGP</td>'
+                                '<td></td>'
+                                '</tr></tfoot>'
+                                '</table></div>'
+                            )
+                            st.markdown(_sf_tbl_html, unsafe_allow_html=True)
 
                             # Filtered Excel & PDF Exports
                             st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
@@ -17937,6 +18309,10 @@ def render_agreement_wo_section() -> None:
             messages=list(_live_r03.get("messages") or []),
             focus_key=str(_live_r03.get("focus_key") or ""),
         )
+
+    _wo_date_adv_msgs = st.session_state.pop("_agr_wo_date_adv_pending", None)
+    if isinstance(_wo_date_adv_msgs, list) and _wo_date_adv_msgs and not _live_dup_wo and not isinstance(_live_r03, dict):
+        _render_wo_date_advisory_modal(_wo_date_adv_msgs)
 
     _pin_mgr_scroll = bool(st.session_state.pop("_agr_pin_wo_mgr_scroll", False))
     _scroll_target = str(st.session_state.pop("_agr_scroll_target", "") or "").strip()
