@@ -803,9 +803,6 @@ def _render_github_toolbar() -> None:
         st.session_state["github_update_available"] = False
         st.rerun()
 
-    if st.session_state.pop("gh_show_push_balloons", False):
-        st.balloons()
-
     feedback = st.session_state.get("gh_sync_feedback")
     if isinstance(feedback, dict) and feedback.get("title"):
         fb_col, close_col = st.columns([11, 1], vertical_alignment="top")
@@ -1108,6 +1105,9 @@ def main() -> None:
         _render_github_toolbar()
 
     render_agreement_wo_section()
+
+    if is_local_dev and st.session_state.pop("gh_show_push_balloons", False):
+        st.balloons()
 
     if is_local_dev:
         _render_live_code_watcher()
