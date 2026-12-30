@@ -80,9 +80,9 @@ def _inject_side_floating_toolbar_styles() -> None:
             position: fixed !important;
             right: 10px !important;
             top: 68px !important;
-            bottom: 14px !important;
-            height: calc(100vh - 82px) !important;
-            max-height: calc(100vh - 82px) !important;
+            bottom: 66px !important;
+            height: calc(100vh - 134px) !important;
+            max-height: calc(100vh - 134px) !important;
             transform: none !important;
             z-index: 999800 !important;
             width: 88px !important;
