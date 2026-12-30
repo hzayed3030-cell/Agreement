@@ -340,6 +340,18 @@ def push_to_github(repo_dir: str) -> GitResult:
         else:
             msg = f"تم رفع {ahead_count} تحديث/تحديثات محلية إلى GitHub على الفرع `{branch}` (Commit `{new_hash}`)."
 
+        dep_changed = any(
+            os.path.basename(f).lower() in ("requirements.txt", "packages.txt")
+            for f in (committed_files or [])
+        )
+        if dep_changed:
+            msg += (
+                "\n⚠️ تنبيه: تم تعديل ملف التبعيات (requirements.txt / packages.txt) — "
+                "يُرجى عمل Reboot app مرة واحدة من share.streamlit.io لتثبيت الحزم الجديدة على السحابة."
+            )
+        else:
+            msg += " سيتحدث رابط الـ Deploy تلقائياً خلال دقيقة."
+
         return GitResult(
             ok=True,
             status="success",

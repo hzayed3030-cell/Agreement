@@ -12,6 +12,7 @@ import inspect
 import math
 import os
 import sys
+import threading
 import time
 from typing import Any, Dict
 
@@ -19,6 +20,61 @@ from typing import Any, Dict
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
+
+
+def _sync_fresh_submodules_on_disk_change() -> None:
+    """
+    Guarantee that both Local and Streamlit Cloud (Deploy) always execute the
+    latest `modules/` and `utils/` code after any edit or `git pull`, without
+    serving stale cached functions from `sys.modules` and without thread races.
+    """
+    lock = getattr(sys, "_agr_submodule_reload_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        setattr(sys, "_agr_submodule_reload_lock", lock)
+
+    latest_mtime = 0.0
+    for sub in ("modules", "utils"):
+        sub_dir = os.path.join(APP_DIR, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        try:
+            for entry in os.scandir(sub_dir):
+                if entry.is_file() and entry.name.endswith(".py"):
+                    try:
+                        mt = entry.stat().st_mtime
+                        if mt > latest_mtime:
+                            latest_mtime = mt
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    if latest_mtime <= 0.0:
+        return
+
+    with lock:
+        prev_mtime = float(getattr(sys, "_agr_submodules_mtime", 0.0) or 0.0)
+        if prev_mtime <= 0.0:
+            setattr(sys, "_agr_submodules_mtime", latest_mtime)
+            return
+        if latest_mtime > prev_mtime + 1e-6:
+            app_root = os.path.normcase(os.path.realpath(APP_DIR))
+            for mod_name, mod in list(sys.modules.items()):
+                if not (mod_name == "modules" or mod_name.startswith("modules.") or mod_name == "utils" or mod_name.startswith("utils.")):
+                    continue
+                mod_file = getattr(mod, "__file__", None) if mod is not None else None
+                if mod_file:
+                    try:
+                        if not os.path.normcase(os.path.realpath(mod_file)).startswith(app_root + os.sep):
+                            continue
+                    except OSError:
+                        continue
+                sys.modules.pop(mod_name, None)
+            setattr(sys, "_agr_submodules_mtime", latest_mtime)
+
+
+_sync_fresh_submodules_on_disk_change()
 
 import streamlit as st
 
@@ -908,8 +964,14 @@ def _evict_local_project_modules() -> None:
             continue
         if norm_file.startswith(app_root + os.sep) and not norm_file.startswith(venv_prefixes):
             to_evict.append(mod_name)
-    for mod_name in to_evict:
-        sys.modules.pop(mod_name, None)
+    lock = getattr(sys, "_agr_submodule_reload_lock", None)
+    if lock is not None:
+        with lock:
+            for mod_name in to_evict:
+                sys.modules.pop(mod_name, None)
+    else:
+        for mod_name in to_evict:
+            sys.modules.pop(mod_name, None)
 
 
 _CODE_WATCH_AUTO_APPLY_SECONDS = 4.0
