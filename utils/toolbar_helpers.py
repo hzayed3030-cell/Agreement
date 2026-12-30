@@ -15,26 +15,46 @@ Side Floating Toolbar & Safe Exit Screen for Petromaint Agreement & Work Orders 
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import os
 from typing import Any, Dict
 
 import streamlit as st
 
-from modules.agreement_wo import (
-    get_wo_workflow_state,
-    trigger_create_new_wo_action,
-    trigger_exit_blocked_rule03_action,
-    trigger_focus_wo_filter_action,
-    trigger_focus_wo_manager_action,
-    trigger_open_wo_list_preview_action,
+import modules.agreement_wo as _agr_mod
+import utils.mini_calc as _calc_mod
+
+_REQUIRED_AGR_ATTRS = (
+    "get_wo_workflow_state",
+    "trigger_create_new_wo_action",
+    "trigger_exit_blocked_rule03_action",
+    "trigger_focus_wo_filter_action",
+    "trigger_focus_wo_manager_action",
+    "trigger_open_wo_list_preview_action",
 )
-from utils.mini_calc import (
-    close_mini_calc_modal,
-    consume_mini_calc_open,
-    open_mini_calc_modal,
-    render_mini_calc_floating_panel,
+_REQUIRED_CALC_ATTRS = (
+    "close_mini_calc_modal",
+    "consume_mini_calc_open",
+    "open_mini_calc_modal",
+    "render_mini_calc_floating_panel",
 )
+
+
+def _get_agr_mod():
+    """Return `modules.agreement_wo`, auto-reloading if Streamlit Cloud kept a stale cached submodule."""
+    global _agr_mod
+    if any(not hasattr(_agr_mod, name) for name in _REQUIRED_AGR_ATTRS):
+        _agr_mod = importlib.reload(_agr_mod)
+    return _agr_mod
+
+
+def _get_calc_mod():
+    """Return `utils.mini_calc`, auto-reloading if Streamlit Cloud kept a stale cached submodule."""
+    global _calc_mod
+    if any(not hasattr(_calc_mod, name) for name in _REQUIRED_CALC_ATTRS):
+        _calc_mod = importlib.reload(_calc_mod)
+    return _calc_mod
 
 UI_EXITED_KEY = "ui_exited"
 _LOCAL_STOP_CONFIRM_KEY = "_sft_local_stop_confirm"
@@ -268,7 +288,10 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
     _ = is_local_dev
     _inject_side_floating_toolbar_styles()
 
-    wf = get_wo_workflow_state()
+    agr = _get_agr_mod()
+    calc = _get_calc_mod()
+
+    wf = agr.get_wo_workflow_state()
     is_creating = bool(wf["is_creating_wo"])
     is_editing = bool(wf["is_editing_wo"])
     lock_msg = str(wf["lock_rule03_msg"])
@@ -290,7 +313,7 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
             help=wo_list_help,
             **_BTN_STRETCH_KWARGS,
         ):
-            trigger_open_wo_list_preview_action()
+            agr.trigger_open_wo_list_preview_action()
 
         # 2. ➕ New Work Order
         new_wo_help = (
@@ -310,7 +333,7 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
             help=new_wo_help,
             **_BTN_STRETCH_KWARGS,
         ):
-            trigger_create_new_wo_action()
+            agr.trigger_create_new_wo_action()
 
         # 3. 📂 Work Order Manager
         wo_mgr_help = (
@@ -326,7 +349,7 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
             help=wo_mgr_help,
             **_BTN_STRETCH_KWARGS,
         ):
-            trigger_focus_wo_manager_action()
+            agr.trigger_focus_wo_manager_action()
 
         # 4. 🔍 Filter
         if is_creating or is_editing:
@@ -343,7 +366,7 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
             help=filter_help,
             **_BTN_STRETCH_KWARGS,
         ):
-            trigger_focus_wo_filter_action()
+            agr.trigger_focus_wo_filter_action()
 
         # 5. 🧮 Calculator (standalone centered high-contrast modal, isolated in mini_calc.py)
         if st.button(
@@ -353,7 +376,7 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
             help="Calculator — فتح الآلة الحاسبة السريعة المعزولة (بدون eval وبدون ترحيل تلقائي)",
             **_BTN_STRETCH_KWARGS,
         ):
-            open_mini_calc_modal()
+            calc.open_mini_calc_modal()
             st.rerun()
 
         # Visual divider + 6. 🚪 Exit grouped cleanly at the bottom base of the rail
@@ -373,16 +396,16 @@ def render_side_floating_toolbar(is_local_dev: bool = False) -> None:
                 **_BTN_STRETCH_KWARGS,
             ):
                 if is_creating or is_editing:
-                    trigger_exit_blocked_rule03_action()
+                    agr.trigger_exit_blocked_rule03_action()
                 else:
-                    close_mini_calc_modal()
+                    calc.close_mini_calc_modal()
                     st.session_state[UI_EXITED_KEY] = True
                     st.session_state[_LOCAL_STOP_CONFIRM_KEY] = False
                     st.rerun()
 
     # Render standalone draggable Green-Framed Quick Calculator floating panel (exact drag parity with WO List)
-    if consume_mini_calc_open():
-        render_mini_calc_floating_panel()
+    if calc.consume_mini_calc_open():
+        calc.render_mini_calc_floating_panel()
 
 
 def render_safe_exit_screen(is_local_dev: bool = False) -> None:
