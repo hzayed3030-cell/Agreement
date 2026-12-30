@@ -1621,6 +1621,170 @@ def _trigger_wo_workflow_lock_rule03() -> None:
     }
 
 
+def _has_active_mgr_wo_edit_state() -> bool:
+    """Rule 3 Check: True when any Work Order is currently loaded/opened or under edit in Work Orders Manager."""
+    _, _ed_flag = _sync_wo_workflow_mode_flags()
+    if _ed_flag:
+        return True
+    if str(st.session_state.get("wo_lifecycle_mode") or "") == "manage_edit":
+        return True
+    if str(st.session_state.get("manager_edit_wo_id") or "").strip():
+        return True
+    if str(st.session_state.get("opened_wo_key") or "").strip():
+        return True
+    _mgr_sel_val = str(st.session_state.get("agr_wo_mgr_select") or _WO_NONE_OPTION)
+    if _mgr_sel_val and _mgr_sel_val != _WO_NONE_OPTION:
+        return True
+    return False
+
+
+def _trigger_wo_sf_edit_lock_rule03() -> None:
+    """Queue Rule 3 validation modal blocking Sort & Filter while a Work Order is open in Work Orders Manager."""
+    st.session_state["_agr_live_wo_rule03_modal"] = {
+        "title": "⚠️ تنبيه — تعارض مع أمر شغل مفتوح (Rule 3)",
+        "messages": [
+            "يتعذّر فتح قسم Work Orders Filter & Sort أو تنفيذ عمليات الفرز والتصفية أثناء وجود أمر شغل (Work Order) مفتوح أو قيد التعديل في قسم Work Orders Manager.",
+            "يرجى إغلاق أو إنهاء تعديل أمر الشغل المفتوح في قسم Work Orders Manager أولاً، ثم إعادة المحاولة.",
+        ],
+        "focus_key": "",
+    }
+
+
+def get_wo_workflow_state() -> Dict[str, Any]:
+    """Return synchronized single-source-of-truth workflow lock flags for primary sections and Side Floating Toolbar."""
+    is_creating_wo, is_editing_wo = _sync_wo_workflow_mode_flags()
+    wo_any_focus_lock = is_creating_wo or is_editing_wo
+    has_active_mgr_wo_open = _has_active_mgr_wo_edit_state()
+    return {
+        "is_creating_wo": is_creating_wo,
+        "is_editing_wo": is_editing_wo,
+        "wo_any_focus_lock": wo_any_focus_lock,
+        "has_active_mgr_wo_open": has_active_mgr_wo_open,
+        "new_wo_disabled": wo_any_focus_lock,
+        "wo_mgr_disabled": is_creating_wo,
+        "filter_disabled": wo_any_focus_lock or has_active_mgr_wo_open,
+        "projects_disabled": wo_any_focus_lock,
+        "wo_list_disabled": is_editing_wo,
+        "lock_rule03_msg": _WO_LOCK_RULE03_MSG,
+    }
+
+
+def trigger_create_new_wo_action() -> None:
+    """Single source of truth for starting 'Create new Work Order' (used by main button & Side Floating Toolbar)."""
+    is_creating_wo, is_editing_wo = _sync_wo_workflow_mode_flags()
+    if is_creating_wo or is_editing_wo:
+        _trigger_wo_workflow_lock_rule03()
+        st.rerun()
+    _saved_projects_precheck = [
+        str(p).strip() for p in (get_projects_list() or []) if str(p).strip()
+    ]
+    if not _saved_projects_precheck:
+        st.session_state["wo_package_panel_open"] = False
+        st.session_state["is_creating_wo"] = False
+        st.session_state["_agr_live_wo_rule03_modal"] = {
+            "title": "⚠️ تنبيه — يتعذّر إنشاء أمر شغل جديد",
+            "messages": [
+                "يتعذّر المتابعة وإنشاء أمر شغل جديد (Work Order) لعدم وجود أسماء مشاريع محفوظة في النظام.",
+                "يرجى تسجيل وحفظ مشروع واحد على الأقل أولاً، ثم إعادة المحاولة.",
+            ],
+            "focus_key": "",
+        }
+        st.rerun()
+    st.session_state["wo_package_panel_open"] = True
+    st.session_state["is_creating_wo"] = True
+    st.session_state["is_editing_wo"] = False
+    st.session_state["wo_lifecycle_mode"] = "create"
+    st.session_state["manager_edit_wo_id"] = ""
+    st.session_state["show_mgr_qty_confirm_popup"] = False
+    st.session_state["play_mgr_qty_confirm_beep"] = False
+    st.session_state["wo_backdated_pending"] = False
+    st.session_state["wo_backdated_payload"] = None
+    st.session_state.pop("_agr_wo_date_adv_acked", None)
+    st.session_state.pop("_agr_wo_date_adv_pending", None)
+    st.session_state["wo_manager_expanded"] = False
+    st.session_state["_agr_pending_collapse_mode"] = "create"
+    st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(get_wo_history())
+    st.session_state["_agr_scroll_to_wo_gen_form"] = True
+    st.rerun()
+
+
+def trigger_open_projects_manager_action() -> None:
+    """Single source of truth for opening 'Projects Name Manager' modal."""
+    is_creating_wo, is_editing_wo = _sync_wo_workflow_mode_flags()
+    if is_creating_wo or is_editing_wo:
+        _trigger_wo_workflow_lock_rule03()
+        st.rerun()
+    _cs = st.session_state.get("calc_state")
+    if isinstance(_cs, dict):
+        _cs["open"] = False
+    st.session_state["agr_projects_mgr_open"] = True
+    st.session_state["agr_proj_pending_del_name"] = ""
+    st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
+    st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
+    st.rerun()
+
+
+def trigger_open_wo_list_preview_action() -> None:
+    """Single source of truth for opening the original 'Preview the created work orders' floating window."""
+    _, is_editing_wo = _sync_wo_workflow_mode_flags()
+    if is_editing_wo:
+        _trigger_wo_workflow_lock_rule03()
+        st.rerun()
+    _cs = st.session_state.get("calc_state")
+    if isinstance(_cs, dict):
+        _cs["open"] = False
+    st.session_state["show_wo_names_preview"] = True
+    st.rerun()
+
+
+def trigger_focus_wo_manager_action() -> None:
+    """Focus and expand 'Work Orders Manager' while keeping the active dropdown & Selected Work Order Detail intact."""
+    is_creating_wo, _ = _sync_wo_workflow_mode_flags()
+    if is_creating_wo:
+        _trigger_wo_workflow_lock_rule03()
+        st.rerun()
+    st.session_state["_agr_pending_open_expander"] = "agr_hist_exp"
+    st.session_state["_agr_scroll_target"] = "wo_mgr_top"
+    st.rerun()
+
+
+def trigger_focus_wo_filter_action() -> None:
+    """Focus and expand 'Work Orders Filter & Sort' without resetting any active filters or sort state."""
+    is_creating_wo, is_editing_wo = _sync_wo_workflow_mode_flags()
+    if is_creating_wo or is_editing_wo:
+        _trigger_wo_workflow_lock_rule03()
+        st.rerun()
+    if _has_active_mgr_wo_edit_state():
+        _trigger_wo_sf_edit_lock_rule03()
+        st.rerun()
+    st.session_state["_agr_pending_open_expander"] = "agr_wo_sf_exp"
+    st.session_state["_agr_scroll_target"] = "wo_sf"
+    st.rerun()
+
+
+def trigger_cancel_wo_creation_action() -> None:
+    """Single source of truth for cancelling an active Work Order creation (used by top & bottom Cancel buttons)."""
+    _, is_editing_wo = _sync_wo_workflow_mode_flags()
+    if is_editing_wo:
+        _trigger_wo_workflow_lock_rule03()
+        st.rerun()
+    st.session_state["show_cancel_wo_creation_modal"] = True
+    st.session_state["play_cancel_wo_creation_beep"] = True
+    st.rerun()
+
+
+def trigger_exit_blocked_rule03_action() -> None:
+    """Queue a Rule_03 warning modal blocking safe exit while a Work Order is being created or edited."""
+    st.session_state["_agr_live_wo_rule03_modal"] = {
+        "title": "⚠️ تنبيه — يتعذّر الخروج حالياً (Rule_03)",
+        "messages": [
+            "أغلق أو احفظ أمر الشغل النشط قبل المغادرة.",
+        ],
+        "focus_key": "",
+    }
+    st.rerun()
+
+
 def _exp_key(base: str) -> str:
     """Return epoch-suffixed expander key so incrementing agr_expander_epoch forces a clean collapsed remount."""
     ep = int(st.session_state.get("agr_expander_epoch", 0))
@@ -1866,7 +2030,7 @@ def _bind_wo_seg_numeric_guard(
               if (!st || !st.active) return true;
               if (el.closest('#agr-wo-rule03-alert-modal')) return true;
               if (el.closest('.st-key-' + st.frameKey)) return true;
-              if (el.closest('.st-key-agr_cancel_create_wo_btn, .st-key-agr_wo_cancel_edit_btn, .st-key-agr_wo_cancel_edit_bottom_btn, [class*="st-key-mgr_exit_edit_hdr_btn_"]')) return true;
+              if (el.closest('.st-key-agr_cancel_create_wo_btn, .st-key-agr_cancel_create_wo_bottom_btn, .st-key-agr_wo_cancel_edit_btn, .st-key-agr_wo_cancel_edit_bottom_btn, [class*="st-key-mgr_exit_edit_hdr_btn_"]')) return true;
               return false;
             }}
 
@@ -11699,6 +11863,15 @@ def render_agreement_wo_section() -> None:
     if _pending_collapse_mode in ("create", "edit"):
         _collapse_locked_sections_for_mode(_pending_collapse_mode)
     is_creating_wo, is_editing_wo = _sync_wo_workflow_mode_flags()
+    _pending_open_exp = str(st.session_state.pop("_agr_pending_open_expander", "") or "").strip()
+    if _pending_open_exp == "agr_hist_exp" and not is_creating_wo:
+        st.session_state["wo_manager_expanded"] = True
+        if _EXPANDER_SUPPORTS_ON_CHANGE:
+            st.session_state[_exp_key("agr_hist_exp")] = True
+    elif _pending_open_exp == "agr_wo_sf_exp" and not (is_creating_wo or is_editing_wo) and not _has_active_mgr_wo_edit_state():
+        st.session_state["wo_sf_expanded"] = True
+        if _EXPANDER_SUPPORTS_ON_CHANGE:
+            st.session_state[_exp_key("agr_wo_sf_exp")] = True
     _wo_any_focus_lock = is_creating_wo or is_editing_wo
     _render_wo_workflow_lock_banner(is_creating_wo, is_editing_wo)
 
@@ -11820,14 +11993,7 @@ def render_agreement_wo_section() -> None:
             ),
             width="stretch",
         ):
-            if _wo_any_focus_lock:
-                _trigger_wo_workflow_lock_rule03()
-                st.rerun()
-            st.session_state["agr_projects_mgr_open"] = True
-            st.session_state["agr_proj_pending_del_name"] = ""
-            st.session_state["_agr_pending_proj_edit_select"] = _PROJ_MGR_NONE_OPTION
-            st.session_state["_agr_pending_proj_del_select"] = _PROJ_MGR_NONE_OPTION
-            st.rerun()
+            trigger_open_projects_manager_action()
 
     if not _show_persisted_card and uploaded_xlsx is None:
         st.session_state["agr_last_processed_upload_token"] = None
@@ -12569,40 +12735,7 @@ def render_agreement_wo_section() -> None:
             ),
             width="stretch",
         ):
-            if _wo_any_focus_lock:
-                _trigger_wo_workflow_lock_rule03()
-                st.rerun()
-            _saved_projects_precheck = [
-                str(p).strip() for p in (get_projects_list() or []) if str(p).strip()
-            ]
-            if not _saved_projects_precheck:
-                st.session_state["wo_package_panel_open"] = False
-                st.session_state["is_creating_wo"] = False
-                st.session_state["_agr_live_wo_rule03_modal"] = {
-                    "title": "⚠️ تنبيه — يتعذّر إنشاء أمر شغل جديد",
-                    "messages": [
-                        "يتعذّر المتابعة وإنشاء أمر شغل جديد (Work Order) لعدم وجود أسماء مشاريع محفوظة في النظام.",
-                        "يرجى تسجيل وحفظ مشروع واحد على الأقل أولاً، ثم إعادة المحاولة.",
-                    ],
-                    "focus_key": "",
-                }
-                st.rerun()
-            st.session_state["wo_package_panel_open"] = True
-            st.session_state["is_creating_wo"] = True
-            st.session_state["is_editing_wo"] = False
-            st.session_state["wo_lifecycle_mode"] = "create"
-            st.session_state["manager_edit_wo_id"] = ""
-            st.session_state["show_mgr_qty_confirm_popup"] = False
-            st.session_state["play_mgr_qty_confirm_beep"] = False
-            st.session_state["wo_backdated_pending"] = False
-            st.session_state["wo_backdated_payload"] = None
-            st.session_state.pop("_agr_wo_date_adv_acked", None)
-            st.session_state.pop("_agr_wo_date_adv_pending", None)
-            st.session_state["wo_manager_expanded"] = False
-            st.session_state["_agr_pending_collapse_mode"] = "create"
-            st.session_state["_agr_pending_wo_number"] = suggest_next_wo_number(get_wo_history())
-            st.session_state["_agr_scroll_to_wo_gen_form"] = True
-            st.rerun()
+            trigger_create_new_wo_action()
     with _agr_h_l2:
         if st.button(
             "✖️ Cancel Creation of Work Order",
@@ -12615,12 +12748,7 @@ def render_agreement_wo_section() -> None:
             ),
             width="stretch",
         ):
-            if is_editing_wo:
-                _trigger_wo_workflow_lock_rule03()
-                st.rerun()
-            st.session_state["show_cancel_wo_creation_modal"] = True
-            st.session_state["play_cancel_wo_creation_beep"] = True
-            st.rerun()
+            trigger_cancel_wo_creation_action()
 
     c_cart_info_ph = None
     cp_items_live: List[Dict[str, Any]] = list(st.session_state.get("agr_cost_plus_items") or [])
@@ -15013,10 +15141,11 @@ def render_agreement_wo_section() -> None:
         .st-key-wo_submit_btn_bar {
             width: 100% !important;
             display: flex !important;
-            flex-wrap: wrap !important;
-            align-items: center !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: stretch !important;
             justify-content: flex-start !important;
-            gap: 8px !important;
+            gap: 10px !important;
             margin-top: 4px !important;
         }
         .st-key-wo_submit_btn_bar button {
@@ -15024,11 +15153,73 @@ def render_agreement_wo_section() -> None:
             padding: 4px 18px !important;
             font-weight: 900 !important;
         }
-        .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn,
+        .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn {
+            flex: 1 1 0% !important;
+            width: auto !important;
+            min-width: 0 !important;
+        }
         .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn [data-testid="stButton"],
         .st-key-wo_submit_btn_bar .st-key-agr_wo_generate_submit_btn button {
             width: 100% !important;
-            flex: 1 1 100% !important;
+            min-height: 60px !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn {
+            flex: 0 0 auto !important;
+            width: fit-content !important;
+            min-width: max-content !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn [data-testid="stButton"] {
+            width: fit-content !important;
+            min-width: max-content !important;
+            background: transparent !important;
+            border: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            box-shadow: none !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button {
+            width: fit-content !important;
+            min-width: max-content !important;
+            min-height: 60px !important;
+            height: 60px !important;
+            padding: 0 1.25rem !important;
+            border-radius: 14px !important;
+            background: #991B1B !important;
+            color: #FFFFFF !important;
+            border: 2px solid #FCA5A5 !important;
+            border-bottom: 6px solid #450a0a !important;
+            white-space: nowrap !important;
+            box-shadow: 0 9px 22px rgba(153, 27, 27, 0.42), inset 0 2px 0 rgba(255, 255, 255, 0.22) !important;
+            transition: transform 0.12s ease, background 0.14s ease, box-shadow 0.14s ease !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button,
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button p,
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button span {
+            font-size: 1.49rem !important;
+            font-weight: 900 !important;
+            letter-spacing: 0.02em !important;
+            color: #FFFFFF !important;
+            white-space: nowrap !important;
+            margin: 0 !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button:hover:not(:disabled) {
+            background: #B91C1C !important;
+            border-color: #FECACA !important;
+            transform: translateY(-2px) !important;
+            box-shadow: 0 12px 26px rgba(185, 28, 28, 0.54) !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button:disabled {
+            background: rgba(30, 41, 59, 0.72) !important;
+            color: #94a3b8 !important;
+            border: 1.5px solid rgba(148, 163, 184, 0.35) !important;
+            border-bottom: 1.5px solid rgba(148, 163, 184, 0.35) !important;
+            box-shadow: none !important;
+            opacity: 0.52 !important;
+            cursor: not-allowed !important;
+        }
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button:disabled p,
+        .st-key-wo_submit_btn_bar .st-key-agr_cancel_create_wo_bottom_btn button:disabled span {
+            color: #94a3b8 !important;
         }
         </style>""",
         unsafe_allow_html=True,
@@ -15060,8 +15251,7 @@ def render_agreement_wo_section() -> None:
                         key="agr_preview_wo_names_btn",
                         help="Preview the created work orders — عرض أوامر الشغل المنشأة لتجنب التكرار",
                     ):
-                        st.session_state["show_wo_names_preview"] = True
-                        st.rerun()
+                        trigger_open_wo_list_preview_action()
 
             if st.session_state.pop("_agr_scroll_to_wo_gen_form", False):
                 _scroll_nonce = time.time_ns()
@@ -15638,6 +15828,17 @@ def render_agreement_wo_section() -> None:
                             disabled=bool(_wo_dup_lock_key),
                             **_BTN_STRETCH_KWARGS,
                         )
+                        if st.button(
+                            "Cancel Creation Work Order",
+                            key="agr_cancel_create_wo_bottom_btn",
+                            disabled=(not is_creating_wo or is_editing_wo),
+                            help=(
+                                "إلغاء أمر الشغل الجاري العمل عليه ومسح الشاشة والعودة للشاشة الرئيسية"
+                                if is_creating_wo
+                                else "لا يوجد أمر شغل مفتوح حالياً لإلغائه"
+                            ),
+                        ):
+                            trigger_cancel_wo_creation_action()
 
     wo_success_msg = st.session_state.pop("agr_wo_success_msg", "")
     if wo_success_msg:
@@ -16778,54 +16979,36 @@ def render_agreement_wo_section() -> None:
                                 st.rerun()
 
     # ── 6b. Standalone Collapsible Section: Work Orders Filter & Sort (Independent View & Export) ──
+    st.markdown(
+        '<div id="agr-wo-sf-top-anchor" aria-hidden="true" style="height:0;margin:0;padding:0;line-height:0;"></div>',
+        unsafe_allow_html=True,
+    )
     _sf_ek = _exp_key("agr_wo_sf_exp")
-
-    def _has_active_mgr_wo_edit_state() -> bool:
-        """Rule 3 Check: True when any Work Order is currently loaded/opened or under edit in Work Orders Manager."""
-        _, _ed_flag = _sync_wo_workflow_mode_flags()
-        if _ed_flag:
-            return True
-        if str(st.session_state.get("wo_lifecycle_mode") or "") == "manage_edit":
-            return True
-        if str(st.session_state.get("manager_edit_wo_id") or "").strip():
-            return True
-        if str(st.session_state.get("opened_wo_key") or "").strip():
-            return True
-        _mgr_sel_val = str(st.session_state.get("agr_wo_mgr_select") or _WO_NONE_OPTION)
-        if _mgr_sel_val and _mgr_sel_val != _WO_NONE_OPTION:
-            return True
-        return False
-
-    def _trigger_wo_sf_edit_lock_rule03() -> None:
-        """Queue Rule 3 validation modal blocking Sort & Filter while a Work Order is open in Work Orders Manager."""
-        st.session_state["_agr_live_wo_rule03_modal"] = {
-            "title": "⚠️ تنبيه — تعارض مع أمر شغل مفتوح (Rule 3)",
-            "messages": [
-                "يتعذّر فتح قسم Work Orders Filter & Sort أو تنفيذ عمليات الفرز والتصفية أثناء وجود أمر شغل (Work Order) مفتوح أو قيد التعديل في قسم Work Orders Manager.",
-                "يرجى إغلاق أو إنهاء تعديل أمر الشغل المفتوح في قسم Work Orders Manager أولاً، ثم إعادة المحاولة.",
-            ],
-            "focus_key": "",
-        }
 
     def _on_wo_sf_expander_change(exp_key: str) -> None:
         """Expander on_change guard enforcing Create/Edit lock + Rule 3 mutual exclusion with Work Orders Manager."""
         _on_locked_expander_change(exp_key, allow_in_edit=False)
         if bool(st.session_state.get(exp_key, False)) and _has_active_mgr_wo_edit_state():
             st.session_state[exp_key] = False
+            st.session_state["wo_sf_expanded"] = False
             _trigger_wo_sf_edit_lock_rule03()
 
     _sf_mgr_edit_conflict = _has_active_mgr_wo_edit_state()
     _enforce_locked_expander_state(_sf_ek, allow_in_edit=False)
     if _sf_mgr_edit_conflict and _EXPANDER_SUPPORTS_ON_CHANGE and bool(st.session_state.get(_sf_ek, False)):
         st.session_state[_sf_ek] = False
+        st.session_state["wo_sf_expanded"] = False
 
     if _wo_any_focus_lock:
+        st.session_state["wo_sf_expanded"] = False
         _render_locked_section_bar(
             f"🔍 Work Orders Filter & Sort ({len(history)})",
             "locked_bar_agr_wo_sf_exp",
         )
     else:
-        sf_exp_kwargs: Dict[str, Any] = {"expanded": False}
+        sf_exp_kwargs: Dict[str, Any] = {
+            "expanded": bool(not _sf_mgr_edit_conflict and st.session_state.get("wo_sf_expanded", False))
+        }
         if _EXPANDER_SUPPORTS_ON_CHANGE:
             sf_exp_kwargs["key"] = _sf_ek
             sf_exp_kwargs["on_change"] = _on_wo_sf_expander_change
@@ -16834,6 +17017,8 @@ def render_agreement_wo_section() -> None:
             f"🔍 Work Orders Filter & Sort ({len(history)})",
             **sf_exp_kwargs,
         ):
+            if _EXPANDER_SUPPORTS_ON_CHANGE:
+                st.session_state["wo_sf_expanded"] = bool(st.session_state.get(_sf_ek, False))
             if _sf_mgr_edit_conflict:
                 pass
             elif _EXPANDER_SUPPORTS_ON_CHANGE and not st.session_state.get(_sf_ek, False):
@@ -18333,6 +18518,8 @@ table.sf-results-table tfoot tr.sf-grand-row td {
             _show_cost_plus_items_dialog()
             _dialog_opened_this_run = True
 
+    st.session_state["_agr_dialog_opened_this_run"] = bool(_dialog_opened_this_run)
+
     _any_exp_open_for_scroll = bool(
         st.session_state.get("wo_manager_expanded", False)
         or st.session_state.get(_exp_key("agr_hist_exp"), False)
@@ -18393,12 +18580,13 @@ table.sf-results-table tfoot tr.sf-grand-row td {
     _scroll_target = str(st.session_state.pop("_agr_scroll_target", "") or "").strip()
     if _pin_mgr_scroll and not _scroll_target:
         _scroll_target = "wo_mgr_pin"
-    if _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_top", "wo_mgr_pin"):
-        _scroll_selector = (
-            ".st-key-wo_gen_form_hdr_row, .st-key-wo_combined_outer_frame"
-            if _scroll_target == "wo_gen_form"
-            else '[class*="st-key-agr_hist_exp"], #agr-wo-mgr-top-anchor'
-        )
+    if _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_top", "wo_mgr_pin", "wo_sf"):
+        if _scroll_target == "wo_gen_form":
+            _scroll_selector = ".st-key-wo_gen_form_hdr_row, .st-key-wo_combined_outer_frame"
+        elif _scroll_target == "wo_sf":
+            _scroll_selector = '[class*="st-key-agr_wo_sf_exp"], #agr-wo-sf-top-anchor'
+        else:
+            _scroll_selector = '[class*="st-key-agr_hist_exp"], #agr-wo-mgr-top-anchor'
         _scroll_behavior = "instant" if _scroll_target == "wo_mgr_pin" else "smooth"
         _clear_mgr_pin = (_scroll_target == "wo_mgr_top")
         _scroll_nonce = time.time_ns()
@@ -18479,7 +18667,7 @@ table.sf-results-table tfoot tr.sf-grand-row td {
         if _is_open and not bool(_prev_exp_map.get(_ek, False)):
             _newly_expanded_key = _actual_ek
     st.session_state["_agr_global_prev_exp_states"] = _cur_exp_map
-    if _collapse_all_active or _scroll_top_nonce is not None or _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_top", "wo_mgr_pin") or _wo_any_focus_lock:
+    if _collapse_all_active or _scroll_top_nonce is not None or _scroll_target in ("wo_gen_form", "wo_mgr", "wo_mgr_top", "wo_mgr_pin", "wo_sf") or _wo_any_focus_lock:
         _newly_expanded_key = ""
 
     _global_exp_nonce = time.time_ns() if (_newly_expanded_key or _collapse_all_active or _scroll_top_nonce is not None) else 0

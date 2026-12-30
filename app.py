@@ -38,6 +38,11 @@ from utils.github_sync import (
     push_to_github,
 )
 from utils.sound_alert import play_github_update_beep
+from utils.toolbar_helpers import (
+    UI_EXITED_KEY,
+    render_safe_exit_screen,
+    render_side_floating_toolbar,
+)
 
 _BTN_STRETCH_KWARGS: Dict[str, Any] = (
     {"width": "stretch"}
@@ -1061,6 +1066,10 @@ def main() -> None:
 
     _inject_global_styles()
 
+    if st.session_state.get(UI_EXITED_KEY, False):
+        render_safe_exit_screen(is_local_dev=is_local_dev)
+        return
+
     if is_local_dev:
         _run_startup_github_check()
 
@@ -1105,6 +1114,8 @@ def main() -> None:
         _render_github_toolbar()
 
     render_agreement_wo_section()
+
+    render_side_floating_toolbar(is_local_dev=is_local_dev)
 
     if is_local_dev and st.session_state.pop("gh_show_push_balloons", False):
         st.balloons()
