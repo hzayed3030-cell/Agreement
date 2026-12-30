@@ -1117,6 +1117,226 @@ def _audit_wo_export_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, s
     }
 
 
+def _get_export_logo_path() -> Optional[Any]:
+    """
+    Resolve the bundled NORPETCO logo path relative to this module so Local
+    (Windows) and Deployed (Linux) exports always find the exact same asset.
+    """
+    from pathlib import Path
+
+    logo_path = Path(__file__).resolve().parent.parent / "assets" / "norpetco_logo.png"
+    return logo_path if logo_path.is_file() else None
+
+
+def _apply_excel_title_banner_with_logo(
+    ws: Any,
+    *,
+    title_text: str,
+    total_cols: int,
+    title_font: Any,
+    navy_fill: Any,
+    row_height: float = 46.0,
+    logo_cols: int = 2,
+) -> None:
+    """
+    Render Row 1 Title Banner with the embedded company logo inside A1:B1
+    and the centered dark-navy title across C1:<last_col>1 on a clean white
+    letterhead background, preserving all downstream row indices and formulas.
+    """
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    logo_path = _get_export_logo_path()
+    navy_side = Side(border_style="medium", color="0F172A")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    dark_title_font = Font(
+        name=getattr(title_font, "name", "Calibri") or "Calibri",
+        size=getattr(title_font, "size", 15) or 15,
+        bold=True,
+        color="0F172A",
+    )
+
+    attached = False
+    if logo_path is not None and total_cols > logo_cols:
+        try:
+            from openpyxl.drawing.image import Image as XLImage
+            from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+            from openpyxl.drawing.xdr import XDRPositiveSize2D
+            from openpyxl.utils.units import pixels_to_EMU
+
+            xl_img = XLImage(str(logo_path))
+            orig_w = float(getattr(xl_img, "width", 177) or 177)
+            orig_h = float(getattr(xl_img, "height", 58) or 58)
+            ratio = orig_w / max(orig_h, 1.0)
+
+            target_h_px = 46
+            target_w_px = int(round(target_h_px * ratio))
+            if target_w_px > 152:
+                target_w_px = 152
+                target_h_px = max(24, int(round(target_w_px / ratio)))
+
+            xl_img.width = target_w_px
+            xl_img.height = target_h_px
+
+            # Row height in px (~row_height * 96 / 72); center vertically with subtle left padding
+            row_h_px = row_height * (96.0 / 72.0)
+            offset_y_px = max(3, int(round((row_h_px - target_h_px) / 2.0)))
+            offset_x_px = 8
+
+            xl_img.anchor = OneCellAnchor(
+                _from=AnchorMarker(
+                    col=0,
+                    colOff=pixels_to_EMU(offset_x_px),
+                    row=0,
+                    rowOff=pixels_to_EMU(offset_y_px),
+                ),
+                ext=XDRPositiveSize2D(
+                    cx=pixels_to_EMU(target_w_px),
+                    cy=pixels_to_EMU(target_h_px),
+                ),
+            )
+
+            # Logo cells (A1:B1) — clean white letterhead with bottom accent border
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=logo_cols)
+            for ci in range(1, logo_cols + 1):
+                c_logo = ws.cell(row=1, column=ci)
+                c_logo.fill = white_fill
+                c_logo.border = Border(bottom=navy_side)
+
+            # Title cells (C1:<total_cols>1) — clean white background with dark bold title
+            ws.merge_cells(start_row=1, start_column=logo_cols + 1, end_row=1, end_column=total_cols)
+            t_cell = ws.cell(row=1, column=logo_cols + 1, value=title_text)
+            t_cell.font = dark_title_font
+            t_cell.fill = white_fill
+            t_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+            for ci in range(logo_cols + 1, total_cols + 1):
+                c_t = ws.cell(row=1, column=ci)
+                c_t.fill = white_fill
+                c_t.border = Border(bottom=navy_side)
+
+            ws.add_image(xl_img)
+            ws.row_dimensions[1].height = row_height
+            attached = True
+        except Exception:
+            attached = False
+
+    if not attached:
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+        t_cell = ws.cell(row=1, column=1, value=title_text)
+        t_cell.font = dark_title_font
+        t_cell.fill = white_fill
+        t_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
+        for ci in range(1, total_cols + 1):
+            c_t = ws.cell(row=1, column=ci)
+            c_t.fill = white_fill
+            c_t.border = Border(bottom=navy_side)
+        ws.row_dimensions[1].height = 34
+
+
+def _build_pdf_title_banner_with_logo(
+    title_paragraph_factory: Any,
+    *,
+    title_text: str,
+    usable_w: float,
+    bold_font: str,
+    font_size: float,
+    navy_bg: Any,
+) -> Any:
+    """
+    Build a ReportLab Title Banner Table with the bundled NORPETCO logo on the
+    left and dark-navy title text on a clean white letterhead background.
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Image as RLImage, Table, TableStyle
+
+    logo_path = _get_export_logo_path()
+    if logo_path is not None:
+        try:
+            from PIL import Image as PILImage
+
+            with PILImage.open(str(logo_path)) as pil_im:
+                orig_w, orig_h = pil_im.size
+            ratio = float(orig_w) / max(float(orig_h), 1.0)
+        except Exception:
+            ratio = 177.0 / 58.0
+
+        try:
+            max_logo_h = 12.5 * mm
+            max_logo_w = 38.5 * mm
+            logo_h = max_logo_h
+            logo_w = logo_h * ratio
+            if logo_w > max_logo_w:
+                logo_w = max_logo_w
+                logo_h = logo_w / ratio
+
+            logo_col_w = 44.0 * mm
+            title_col_w = usable_w - logo_col_w
+            logo_flowable = RLImage(str(logo_path), width=logo_w, height=logo_h)
+            logo_flowable.hAlign = "CENTER"
+
+            title_p = title_paragraph_factory(
+                title_text,
+                font=bold_font,
+                size=font_size,
+                color=navy_bg,
+                align=TA_CENTER,
+                col_w=title_col_w,
+            )
+            tbl = Table([[logo_flowable, title_p]], colWidths=[logo_col_w, title_col_w])
+            tbl.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+                        ("LINEBELOW", (0, 0), (-1, -1), 1.4, navy_bg),
+                        ("ALIGN", (0, 0), (0, 0), "CENTER"),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("TOPPADDING", (0, 0), (0, 0), 2),
+                        ("BOTTOMPADDING", (0, 0), (0, 0), 5),
+                        ("LEFTPADDING", (0, 0), (0, 0), 4),
+                        ("RIGHTPADDING", (0, 0), (0, 0), 4),
+                        ("TOPPADDING", (1, 0), (1, 0), 3),
+                        ("BOTTOMPADDING", (1, 0), (1, 0), 5),
+                        ("LEFTPADDING", (1, 0), (1, 0), 8),
+                        ("RIGHTPADDING", (1, 0), (1, 0), 8),
+                    ]
+                )
+            )
+            return tbl
+        except Exception:
+            pass
+
+    title_tbl = Table(
+        [
+            [
+                title_paragraph_factory(
+                    title_text,
+                    font=bold_font,
+                    size=font_size,
+                    color=navy_bg,
+                    align=TA_CENTER,
+                    col_w=usable_w,
+                )
+            ]
+        ],
+        colWidths=[usable_w],
+    )
+    title_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+                ("LINEBELOW", (0, 0), (-1, -1), 1.4, navy_bg),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+    return title_tbl
+
+
 def export_wo_to_excel(
     metadata: Dict[str, Any],
     items_df: pd.DataFrame,
@@ -1194,13 +1414,16 @@ def export_wo_to_excel(
     hdr_border = Border(left=thin, right=thin, top=med, bottom=med)
     total_border = Border(left=thin, right=thin, top=med, bottom=dbl)
 
-    # Row 1: Title Banner (8 columns: A..H)
-    ws.merge_cells("A1:H1")
-    ws["A1"] = "Petromaint Agreement and Work Orders {CSA}"
-    ws["A1"].font = title_font
-    ws["A1"].fill = navy_fill
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
-    ws.row_dimensions[1].height = 34
+    # Row 1: Title Banner with embedded NORPETCO logo (8 columns: A..H)
+    _apply_excel_title_banner_with_logo(
+        ws,
+        title_text="Petromaint Agreement and Work Orders {CSA}",
+        total_cols=8,
+        title_font=title_font,
+        navy_fill=navy_fill,
+        row_height=46.0,
+        logo_cols=2,
+    )
 
     # Prepare Metadata Block (Rows 3+) — Audited against canonical Work Order Data Contract
     audited_meta = _audit_wo_export_metadata(metadata)
@@ -1634,7 +1857,7 @@ def export_wo_to_pdf(
 
     page_w, page_h = landscape(A4)
     margin_x = 12 * mm
-    margin_top = 12 * mm
+    margin_top = 6 * mm
     margin_bottom = 14 * mm
     usable_w = page_w - 2 * margin_x
 
@@ -1679,32 +1902,17 @@ def export_wo_to_pdf(
 
     story: List[Any] = []
 
-    # 1. Title Banner
-    title_tbl = Table(
-        [[_p(
-            "Petromaint Agreement and Work Orders {CSA}",
-            font=bold_font,
-            size=13,
-            color=colors.white,
-            align=TA_CENTER,
-            col_w=usable_w,
-        )]],
-        colWidths=[usable_w],
-    )
-    title_tbl.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), navy_bg),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ]
-        )
+    # 1. Title Banner with embedded NORPETCO logo
+    title_tbl = _build_pdf_title_banner_with_logo(
+        _p,
+        title_text="Petromaint Agreement and Work Orders {CSA}",
+        usable_w=usable_w,
+        bold_font=bold_font,
+        font_size=13.0,
+        navy_bg=navy_bg,
     )
     story.append(title_tbl)
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 3.5 * mm))
 
     # 2. Metadata Block — Audited against canonical Work Order Data Contract
     audited_meta = _audit_wo_export_metadata(metadata)
@@ -2006,13 +2214,16 @@ def export_detailed_cost_to_excel(
     sub_border = Border(left=thin, right=thin, top=med, bottom=thin)
     total_border = Border(left=thin, right=thin, top=med, bottom=dbl)
 
-    # Row 1: Title Banner (12 columns: A..L)
-    ws.merge_cells("A1:L1")
-    ws["A1"] = "Petromaint Agreement — Detailed Estimated Cost for Projects"
-    ws["A1"].font = title_font
-    ws["A1"].fill = navy_fill
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
-    ws.row_dimensions[1].height = 32
+    # Row 1: Title Banner with embedded NORPETCO logo (12 columns: A..L)
+    _apply_excel_title_banner_with_logo(
+        ws,
+        title_text="Petromaint Agreement — Detailed Estimated Cost for Projects",
+        total_cols=12,
+        title_font=title_font,
+        navy_fill=navy_fill,
+        row_height=46.0,
+        logo_cols=2,
+    )
 
     scope_clean = _sanitize_excel_text(scope_label) or "All Projects"
     contractor_clean = _sanitize_excel_text(contractor_label) or "—"
@@ -2377,7 +2588,7 @@ def export_detailed_cost_to_pdf(
 
     page_w, _page_h = landscape(A4)
     margin_x = 12 * mm
-    margin_top = 12 * mm
+    margin_top = 6 * mm
     margin_bottom = 14 * mm
     usable_w = page_w - 2 * margin_x
 
@@ -2431,33 +2642,14 @@ def export_detailed_cost_to_pdf(
 
     story: List[Any] = []
 
-    # 1. Title Banner
-    title_tbl = Table(
-        [
-            [
-                _p(
-                    "Petromaint Agreement — Detailed Estimated Cost for Projects",
-                    font=bold_font,
-                    size=13.0,
-                    color=colors.white,
-                    align=TA_CENTER,
-                    col_w=usable_w,
-                )
-            ]
-        ],
-        colWidths=[usable_w],
-    )
-    title_tbl.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), navy_bg),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ]
-        )
+    # 1. Title Banner with embedded NORPETCO logo
+    title_tbl = _build_pdf_title_banner_with_logo(
+        _p,
+        title_text="Petromaint Agreement — Detailed Estimated Cost for Projects",
+        usable_w=usable_w,
+        bold_font=bold_font,
+        font_size=13.0,
+        navy_bg=navy_bg,
     )
     story.append(title_tbl)
     story.append(Spacer(1, 4 * mm))
@@ -2763,17 +2955,16 @@ def export_filtered_wos_to_excel(
     total_border = Border(left=thin, right=thin, top=med_dark, bottom=med_dark)
 
     total_cols = 11
-    # Row 1: Title Banner
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
-    t_cell = ws.cell(
-        row=1,
-        column=1,
-        value="Petromaint Agreement and Work Orders {CSA} — Filtered Work Orders Report",
+    # Row 1: Title Banner with embedded NORPETCO logo
+    _apply_excel_title_banner_with_logo(
+        ws,
+        title_text="Petromaint Agreement and Work Orders {CSA} — Filtered Work Orders Report",
+        total_cols=total_cols,
+        title_font=title_font,
+        navy_fill=navy_fill,
+        row_height=46.0,
+        logo_cols=2,
     )
-    t_cell.font = title_font
-    t_cell.fill = navy_fill
-    t_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, readingOrder=1)
-    ws.row_dimensions[1].height = 34
 
     period_clean = _sanitize_excel_text(clean_cell_str(period_label) or "All Periods")
     sort_clean = _sanitize_excel_text(clean_cell_str(sort_label) or "Issue Date")
@@ -2967,7 +3158,7 @@ def export_filtered_wos_to_pdf(
     reg_font, bold_font = _register_wo_pdf_fonts()
     page_w, _ = landscape(A4)
     margin_x = 12 * mm
-    margin_top = 12 * mm
+    margin_top = 6 * mm
     margin_bottom = 14 * mm
     usable_w = page_w - 2 * margin_x
 
@@ -2999,21 +3190,14 @@ def export_filtered_wos_to_pdf(
 
     story: List[Any] = []
 
-    # 1. Title Banner
-    title_tbl = Table(
-        [[_p("Petromaint Agreement and Work Orders {CSA} — Filtered Work Orders Report", font=bold_font, size=11.5, color=colors.white, align=TA_CENTER, col_w=usable_w)]],
-        colWidths=[usable_w],
-    )
-    title_tbl.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), navy_bg),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-            ]
-        )
+    # 1. Title Banner with embedded NORPETCO logo
+    title_tbl = _build_pdf_title_banner_with_logo(
+        _p,
+        title_text="Petromaint Agreement and Work Orders {CSA} — Filtered Work Orders Report",
+        usable_w=usable_w,
+        bold_font=bold_font,
+        font_size=11.5,
+        navy_bg=navy_bg,
     )
     story.append(title_tbl)
     story.append(Spacer(1, 5))
