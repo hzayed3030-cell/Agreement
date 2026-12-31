@@ -250,13 +250,13 @@ def _inject_global_styles() -> None:
         .agr-app-header {
             position: relative;
             scroll-margin-top: 72px;
-            background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 58, 138, 0.42) 55%, rgba(234, 88, 12, 0.22) 100%);
-            border: 1.5px solid rgba(251, 146, 60, 0.55);
+            background: linear-gradient(135deg, #131c2e 0%, #1a263b 60%, #162032 100%);
+            border: 1px solid rgba(148, 163, 184, 0.30);
             border-radius: 12px;
             padding: 16px 20px;
             margin-top: 0;
             margin-bottom: 12px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
             direction: ltr;
             text-align: center;
         }
@@ -269,13 +269,13 @@ def _inject_global_styles() -> None:
             font-weight: 700;
             font-size: 0.98rem;
             letter-spacing: 0.03em;
-            color: #fde68a;
+            color: #cbd5e1;
             background: rgba(15, 23, 42, 0.58);
-            border: 1px solid rgba(251, 191, 36, 0.45);
+            border: 1px solid rgba(148, 163, 184, 0.35);
             border-radius: 999px;
             padding: 4px 14px;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(254, 243, 199, 0.22);
-            text-shadow: 0 1px 10px rgba(251, 191, 36, 0.32);
+            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+            text-shadow: none;
             white-space: nowrap;
         }
         @media (max-width: 1120px) {
@@ -289,7 +289,7 @@ def _inject_global_styles() -> None:
             margin: 0;
             font-size: 1.665rem;
             font-weight: 900;
-            color: #fb923c;
+            color: #7dd3fc;
             letter-spacing: 0.015em;
             text-align: center;
             transform: translateX(-2cm);
@@ -298,7 +298,7 @@ def _inject_global_styles() -> None:
             margin: 6px 0 0 0;
             font-size: 0.92rem;
             font-weight: 600;
-            color: #cbd5e1;
+            color: #94a3b8;
             text-align: center;
         }
         /* Eye Preview Button on Right Side of Main App Header */
@@ -340,7 +340,7 @@ def _inject_global_styles() -> None:
         .agr-up-panel-title {
             font-size: 0.90rem;
             font-weight: 800;
-            color: #e2e8f0;
+            color: #7dd3fc;
             letter-spacing: 0.01em;
         }
         .agr-up-status-pill {
@@ -422,9 +422,58 @@ def _inject_global_styles() -> None:
             min-height: 0 !important;
         }
         .st-key-agr_file_uploader [data-testid="stWidgetLabel"] p {
-            color: #e2e8f0 !important;
+            color: #fde047 !important;
             font-weight: 800 !important;
             font-size: 0.90rem !important;
+        }
+        /* Global Yellow Labels for All Input / Select / Textarea Controls */
+        [data-testid="stTextInput"] [data-testid="stWidgetLabel"],
+        [data-testid="stTextInput"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stTextInput"] > label,
+        [data-testid="stNumberInput"] [data-testid="stWidgetLabel"],
+        [data-testid="stNumberInput"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stNumberInput"] > label,
+        [data-testid="stTextArea"] [data-testid="stWidgetLabel"],
+        [data-testid="stTextArea"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stTextArea"] > label,
+        [data-testid="stSelectbox"] [data-testid="stWidgetLabel"],
+        [data-testid="stSelectbox"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stSelectbox"] > label,
+        [data-testid="stMultiSelect"] [data-testid="stWidgetLabel"],
+        [data-testid="stMultiSelect"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stMultiSelect"] > label,
+        [data-testid="stDateInput"] [data-testid="stWidgetLabel"],
+        [data-testid="stDateInput"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stDateInput"] > label,
+        [data-testid="stTimeInput"] [data-testid="stWidgetLabel"],
+        [data-testid="stTimeInput"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stTimeInput"] > label,
+        [data-testid="stFileUploader"] [data-testid="stWidgetLabel"],
+        [data-testid="stFileUploader"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stFileUploader"] > label {
+            color: #fde047 !important;
+            font-weight: 800 !important;
+        }
+        /* Global Red Background + White Text/Icon for All Pure Close Buttons (Excluding Compound Save/Apply & Close) */
+        [role="dialog"] button[aria-label="Close"],
+        .st-key-gh_dismiss_feedback button {
+            background: #dc2626 !important;
+            background-color: #dc2626 !important;
+            color: #ffffff !important;
+            border: 1.5px solid #f87171 !important;
+        }
+        [role="dialog"] button[aria-label="Close"] svg,
+        .st-key-gh_dismiss_feedback button p,
+        .st-key-gh_dismiss_feedback button span {
+            color: #ffffff !important;
+            fill: #ffffff !important;
+        }
+        [role="dialog"] button[aria-label="Close"]:hover,
+        .st-key-gh_dismiss_feedback button:hover {
+            background: #b91c1c !important;
+            background-color: #b91c1c !important;
+            border-color: #fca5a5 !important;
+            color: #ffffff !important;
         }
         .st-key-agr_file_uploader [data-testid="stFileUploaderDropzone"] {
             padding: 0.35rem 0.85rem !important;
