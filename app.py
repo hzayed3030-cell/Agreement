@@ -267,13 +267,13 @@ def _inject_global_styles() -> None:
             font-family: 'Playfair Display', 'Segoe Script', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
             font-style: italic;
             font-weight: 700;
-            font-size: 0.98rem;
+            font-size: 0.784rem;
             letter-spacing: 0.03em;
             color: #cbd5e1;
             background: rgba(15, 23, 42, 0.58);
             border: 1px solid rgba(148, 163, 184, 0.35);
             border-radius: 999px;
-            padding: 4px 14px;
+            padding: 3px 11px;
             box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
             text-shadow: none;
             white-space: nowrap;
