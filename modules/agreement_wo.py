@@ -6537,23 +6537,24 @@ def _build_manager_edit_items_table_html(
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
-    background: transparent;
+    background: #FFFFFF;
     font-family: "Segoe UI", Tahoma, Arial, sans-serif;
-    color: #f1f5f9;
+    color: #111827;
     direction: ltr;
     overflow: hidden;
   }}
   #mgr-edit-root {{
     width: 100%;
     padding: 2px 0;
+    background: #FFFFFF;
   }}
   .mgr-edit-note {{
     padding: 8px 12px;
     margin-bottom: 8px;
     border-radius: 8px;
-    background: rgba(51, 65, 85, 0.45);
-    border: 1px solid rgba(148, 163, 184, 0.35);
-    color: #e2e8f0;
+    background: #F9FAFB;
+    border: 1px solid #D1D5DB;
+    color: #111827;
     font-size: 0.82rem;
     font-weight: 700;
     line-height: 1.45;
@@ -6562,35 +6563,36 @@ def _build_manager_edit_items_table_html(
     width: 100%;
     overflow-x: auto;
     border-radius: 10px;
-    border: 1px solid rgba(148, 163, 184, 0.30);
-    background: #0f172a;
+    border: 1px solid #D1D5DB;
+    background: #FFFFFF;
   }}
   table.mgr-tbl {{
     width: 100%;
     border-collapse: collapse;
     font-size: 0.84rem;
-    color: #e2e8f0;
+    color: #111827;
+    background: #FFFFFF;
   }}
   table.mgr-tbl thead th {{
-    background: #1e293b;
-    color: #e2e8f0;
+    background: #F3F4F6;
+    color: #111827;
     font-weight: 800;
     font-size: 0.80rem;
     padding: 8px 9px;
-    border-bottom: 1.5px solid rgba(148, 163, 184, 0.35);
+    border-bottom: 1.5px solid #D1D5DB;
     text-align: center;
     white-space: normal;
     line-height: 1.25;
   }}
   table.mgr-tbl thead th.mgr-th-qty {{
-    background: #243042;
-    color: #e7d3b8;
-    border-bottom: 1.5px solid rgba(214, 180, 138, 0.42);
+    background: #F3F4F6;
+    color: #111827;
+    border-bottom: 1.5px solid #D1D5DB;
   }}
   table.mgr-tbl thead th.mgr-th-del {{
-    background: #292128;
-    color: #dfb8bc;
-    border-bottom: 1.5px solid rgba(185, 110, 118, 0.42);
+    background: #F3F4F6;
+    color: #111827;
+    border-bottom: 1.5px solid #D1D5DB;
     width: 48px;
     min-width: 48px;
     text-align: center;
@@ -6630,21 +6632,22 @@ def _build_manager_edit_items_table_html(
   td.mgr-empty-td {{
     text-align: center;
     padding: 18px 12px !important;
-    color: #fde68a;
+    color: #111827;
     font-weight: 800;
     font-size: 0.88rem;
   }}
   table.mgr-tbl tbody tr td {{
     padding: 7px 9px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    border-bottom: 1px solid #D1D5DB;
     vertical-align: top;
     line-height: 1.45;
+    color: #111827;
   }}
   table.mgr-tbl tbody tr:nth-child(even) {{
-    background: rgba(30, 41, 59, 0.44);
+    background: #F9FAFB;
   }}
   table.mgr-tbl tbody tr:hover {{
-    background: rgba(56, 189, 248, 0.12);
+    background: #F3F4F6;
   }}
   td.sel-compact {{
     text-align: center;
@@ -6665,11 +6668,11 @@ def _build_manager_edit_items_table_html(
     font-weight: 700;
   }}
   td.mgr-tot-cell {{
-    color: #34d399;
+    color: #065F46;
     font-weight: 900;
   }}
   td.mgr-qty-td {{
-    background: rgba(245, 158, 11, 0.16) !important;
+    background: #FFFFFF !important;
     text-align: center;
     padding: 5px 6px !important;
     min-width: 105px;
@@ -6678,25 +6681,36 @@ def _build_manager_edit_items_table_html(
     width: 96px;
     padding: 5px 6px;
     border-radius: 7px;
-    border: 2px solid #f59e0b;
-    background: #fef3c7;
-    color: #1e293b;
+    border: 1px solid #9CA3AF;
+    background: #E5E7EB;
+    color: #000000;
     font-family: inherit;
     font-size: 0.84rem;
-    font-weight: 900;
+    font-weight: 800;
     text-align: center;
     outline: none;
     transition: all 0.14s ease;
   }}
+  .mgr-qty-input::placeholder {{
+    color: #4B5563;
+    opacity: 1;
+  }}
   .mgr-qty-input:focus {{
-    border-color: #d97706;
-    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35);
+    background: #DCE1E7;
+    border-color: #374151;
+    box-shadow: 0 0 0 2px rgba(55, 65, 81, 0.22);
+  }}
+  .mgr-qty-input:disabled,
+  .mgr-qty-input[readonly] {{
+    background: #D1D5DB;
+    color: #374151;
+    border-color: #9CA3AF;
   }}
   .mgr-qty-input.mgr-qty-modified {{
-    border-color: #22c55e;
-    background: #dcfce7;
-    color: #14532d;
-    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.32);
+    border-color: #16A34A;
+    background: #DCFCE7;
+    color: #14532D;
+    box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.24);
   }}
   .mgr-badge {{
     display: inline-block;
@@ -6706,14 +6720,14 @@ def _build_manager_edit_items_table_html(
     font-weight: 800;
   }}
   .mgr-badge-agr {{
-    background: rgba(56, 189, 248, 0.18);
-    border: 1px solid #38bdf8;
-    color: #bae6fd;
+    background: #EFF6FF;
+    border: 1px solid #93C5FD;
+    color: #1E3A8A;
   }}
   .mgr-badge-cp {{
-    background: rgba(16, 185, 129, 0.22);
-    border: 1px solid #34d399;
-    color: #6ee7b7;
+    background: #ECFDF5;
+    border: 1px solid #6EE7B7;
+    color: #065F46;
   }}
   .mgr-totals-bar {{
     display: flex;
@@ -6724,9 +6738,9 @@ def _build_manager_edit_items_table_html(
     padding: 8px 13px;
     margin-top: 8px;
     border-radius: 8px;
-    background: #1a2b2d;
-    border: 1px solid rgba(110, 185, 148, 0.38);
-    color: #d1fae5;
+    background: #F9FAFB;
+    border: 1px solid #D1D5DB;
+    color: #111827;
     font-size: 0.86rem;
     font-weight: 800;
   }}
@@ -13306,28 +13320,49 @@ def render_agreement_wo_section() -> None:
         }
         .st-key-mgr_edit_fields_frame [data-baseweb="input"],
         .st-key-mgr_edit_fields_frame [data-baseweb="base-input"],
-        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"] {
-            background: #fef3c7 !important;
-            border: 2px solid #f59e0b !important;
+        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"],
+        .st-key-mgr_edit_fields_frame [data-baseweb="input"] > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="base-input"] > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"] > div {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            border: 1px solid #9CA3AF !important;
             border-radius: 7px !important;
+            box-shadow: none !important;
+        }
+        .st-key-mgr_edit_fields_frame [data-baseweb="input"] > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="base-input"] > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"] > div {
+            border: none !important;
         }
         .st-key-mgr_edit_fields_frame [data-baseweb="input"]:focus-within,
         .st-key-mgr_edit_fields_frame [data-baseweb="base-input"]:focus-within,
         .st-key-mgr_edit_fields_frame [data-baseweb="textarea"]:focus-within {
-            border-color: #d97706 !important;
-            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35) !important;
+            background: #DCE1E7 !important;
+            background-color: #DCE1E7 !important;
+            border-color: #374151 !important;
+            box-shadow: 0 0 0 2px rgba(55, 65, 81, 0.22) !important;
+        }
+        .st-key-mgr_edit_fields_frame [data-baseweb="input"]:focus-within > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="base-input"]:focus-within > div,
+        .st-key-mgr_edit_fields_frame [data-baseweb="textarea"]:focus-within > div {
+            background: #DCE1E7 !important;
+            background-color: #DCE1E7 !important;
         }
         .st-key-mgr_edit_fields_frame input,
         .st-key-mgr_edit_fields_frame textarea {
-            background: #fef3c7 !important;
-            color: #1e293b !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
             font-weight: 800 !important;
-            caret-color: #b45309 !important;
+            caret-color: #000000 !important;
         }
         .st-key-mgr_edit_fields_frame input::placeholder,
         .st-key-mgr_edit_fields_frame textarea::placeholder {
-            color: #92400e !important;
-            opacity: 0.72 !important;
+            color: #4B5563 !important;
+            -webkit-text-fill-color: #4B5563 !important;
+            opacity: 1 !important;
         }
         /* Project Site Dropdown in Manager Edit: Select from list only (disable typing inside box) */
         div[class*="st-key-mgr_ed_proj_site_"] input {
@@ -14168,29 +14203,31 @@ def render_agreement_wo_section() -> None:
             font-weight: 800 !important;
         }
         div[class*="st-key-agr_wo_mgr_del_"] button {
-            background: rgba(153, 27, 27, 0.24) !important;
-            color: #FCA5A5 !important;
-            border: 2px solid #991B1B !important;
+            background: #991B1B !important;
+            background-color: #991B1B !important;
+            color: #FFFFFF !important;
+            border: 2px solid #7F1D1D !important;
             border-radius: 9px !important;
-            font-weight: 700 !important;
-            box-shadow: 0 0 0 2px rgba(153, 27, 27, 0.20) !important;
+            font-weight: 800 !important;
+            box-shadow: 0 3px 10px rgba(153, 27, 27, 0.34) !important;
             transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
         }
         div[class*="st-key-agr_wo_mgr_del_"] button:hover:not(:disabled) {
-            background: #991B1B !important;
-            border-color: #EF4444 !important;
+            background: #B91C1C !important;
+            background-color: #B91C1C !important;
+            border-color: #DC2626 !important;
             color: #FFFFFF !important;
-            box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.36) !important;
+            box-shadow: 0 4px 12px rgba(185, 28, 28, 0.44) !important;
             transform: translateY(-1px) !important;
         }
         div[class*="st-key-agr_wo_mgr_del_"] button p,
         div[class*="st-key-agr_wo_mgr_del_"] button span {
-            color: inherit !important;
-            font-weight: 700 !important;
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
         }
         div[class*="st-key-agr_wo_mgr_copy_"] button {
             background: rgba(2, 132, 199, 0.22) !important;
-            color: #BAE6FD !important;
+            color: #000000 !important;
             border: 2px solid #0284C7 !important;
             border-radius: 9px !important;
             font-weight: 800 !important;
@@ -14205,9 +14242,17 @@ def render_agreement_wo_section() -> None:
             transform: translateY(-1px) !important;
         }
         div[class*="st-key-agr_wo_mgr_copy_"] button p,
-        div[class*="st-key-agr_wo_mgr_copy_"] button span {
-            color: inherit !important;
+        div[class*="st-key-agr_wo_mgr_copy_"] button span,
+        div[class*="st-key-agr_wo_mgr_copy_"] button svg {
+            color: #000000 !important;
+            fill: #000000 !important;
             font-weight: 800 !important;
+        }
+        div[class*="st-key-agr_wo_mgr_copy_"] button:hover:not(:disabled) p,
+        div[class*="st-key-agr_wo_mgr_copy_"] button:hover:not(:disabled) span,
+        div[class*="st-key-agr_wo_mgr_copy_"] button:hover:not(:disabled) svg {
+            color: #FFFFFF !important;
+            fill: #FFFFFF !important;
         }
         .st-key-mgr_copy_wo_panel {
             background: rgba(15, 23, 42, 0.86) !important;
@@ -14593,6 +14638,336 @@ def render_agreement_wo_section() -> None:
             margin: 0 !important;
             box-sizing: border-box !important;
         }
+        /* ═════════════════════════════════════════════════════════════════════════
+           SCOPED HIGH-CONTRAST LIGHT THEME — WORK ORDERS MANAGER ONLY
+           Strictly isolated to [class*="st-key-agr_hist_exp"] (zero leakage)
+           Preserves established action button colors (Green Export, Red Close/Del)
+           ═════════════════════════════════════════════════════════════════════════ */
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"],
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] details,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] details,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] details:not([open]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpanderDetails"] {
+            background: #FFFFFF !important;
+            background-color: #FFFFFF !important;
+            border-color: #D1D5DB !important;
+            color: #111827 !important;
+        }
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary {
+            background: linear-gradient(135deg, #0f2137 0%, #163252 100%) !important;
+            background-color: #132944 !important;
+            color: #7dd3fc !important;
+            border-bottom: 1.5px solid #1e3a5f !important;
+        }
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary:hover {
+            background: linear-gradient(135deg, #152d4a 0%, #1d4068 100%) !important;
+            background-color: #1a3759 !important;
+            color: #bae6fd !important;
+        }
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary p,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary span,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary div,
+        [class*="st-key-agr_hist_exp"][data-testid="stExpander"] summary svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary p,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary span,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stExpander"] summary svg {
+            color: #7dd3fc !important;
+            fill: #7dd3fc !important;
+        }
+        /* Cards & Panels inside Work Orders Manager */
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_edit_mode_banner_panel,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_edit_fields_frame,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_actual_wo_value_card {
+            background: #FFFFFF !important;
+            background-color: #FFFFFF !important;
+            border: 1px solid #D1D5DB !important;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06) !important;
+            color: #111827 !important;
+        }
+        /* Typography & Labels inside Work Orders Manager (strictly excluding buttons) */
+        [class*="st-key-agr_hist_exp"] [data-testid="stMarkdown"] [data-testid="stMarkdownContainer"] p,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMarkdown"] [data-testid="stMarkdownContainer"] strong,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMarkdown"] [data-testid="stMarkdownContainer"] h1,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMarkdown"] [data-testid="stMarkdownContainer"] h2,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMarkdown"] [data-testid="stMarkdownContainer"] h3,
+        [class*="st-key-agr_hist_exp"] [data-testid="stCaptionContainer"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stCaptionContainer"] p,
+        [class*="st-key-agr_hist_exp"] [data-testid="stWidgetLabel"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stWidgetLabel"] label,
+        [class*="st-key-agr_hist_exp"] [data-testid="stWidgetLabel"] p,
+        [class*="st-key-agr_hist_exp"] [data-testid="stWidgetLabel"] span,
+        [class*="st-key-agr_hist_exp"] .wo-seg-field-lbl,
+        [class*="st-key-agr_hist_exp"] .wo-seg-field-lbl > span:first-child,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_edit_fields_frame label,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_edit_fields_frame label p,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"],
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_edit_fields_frame [data-testid="stWidgetLabel"] p,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_actual_wo_value_card [data-testid="stWidgetLabel"] p {
+            color: #111827 !important;
+        }
+        [class*="st-key-agr_hist_exp"] .wo-proj-afe-readonly-note {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            border: 1px solid #9CA3AF !important;
+            color: #000000 !important;
+        }
+        [class*="st-key-agr_hist_exp"] .wo-proj-afe-readonly-note * {
+            color: #000000 !important;
+        }
+        /* Unified Light Gray (#E5E7EB) Surface + Black (#000000) Text for ALL Inputs in Work Orders Manager (incl. Edit Mode) */
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInputRootElement"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextAreaRootElement"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInput"] div[data-baseweb="input"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInput"] div[data-baseweb="base-input"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextArea"] div[data-baseweb="textarea"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextArea"] div[data-baseweb="base-input"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] > div > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] div[data-baseweb="input"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] div[data-baseweb="base-input"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] > div > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="input"],
+        [class*="st-key-agr_hist_exp"] [data-baseweb="base-input"],
+        [class*="st-key-agr_hist_exp"] [data-baseweb="textarea"],
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_actual_wo_value_card [data-baseweb="input"],
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_actual_wo_value_card [data-baseweb="base-input"] {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            border: 1px solid #9CA3AF !important;
+            box-shadow: none !important;
+            color: #000000 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInputRootElement"] > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextAreaRootElement"] > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="input"] > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="base-input"] > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="textarea"] > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] div[data-baseweb="input"] > div {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            border: none !important;
+            box-shadow: none !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInputRootElement"]:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextAreaRootElement"]:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] div[data-baseweb="input"]:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div:hover {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            border-color: #6B7280 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInputRootElement"]:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextAreaRootElement"]:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="input"]:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="base-input"]:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="textarea"]:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] div[data-baseweb="input"]:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] > div:focus-within {
+            background: #DCE1E7 !important;
+            background-color: #DCE1E7 !important;
+            border-color: #374151 !important;
+            box-shadow: 0 0 0 2px rgba(55, 65, 81, 0.22) !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInputRootElement"]:focus-within > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextAreaRootElement"]:focus-within > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="input"]:focus-within > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="base-input"]:focus-within > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="textarea"]:focus-within > div {
+            background: #DCE1E7 !important;
+            background-color: #DCE1E7 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInput"] input,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextArea"] textarea,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] input,
+        [class*="st-key-agr_hist_exp"] input,
+        [class*="st-key-agr_hist_exp"] textarea,
+        [class*="st-key-agr_hist_exp"] .st-key-mgr_actual_wo_value_card input {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+            caret-color: #000000 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInput"] input:focus,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextArea"] textarea:focus,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] input:focus,
+        [class*="st-key-agr_hist_exp"] input:focus,
+        [class*="st-key-agr_hist_exp"] textarea:focus {
+            background: #DCE1E7 !important;
+            background-color: #DCE1E7 !important;
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] span,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] input {
+            background: transparent !important;
+            background-color: transparent !important;
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+            caret-color: #000000 !important;
+        }
+        [class*="st-key-agr_hist_exp"] input::placeholder,
+        [class*="st-key-agr_hist_exp"] textarea::placeholder {
+            color: #4B5563 !important;
+            -webkit-text-fill-color: #4B5563 !important;
+            opacity: 1 !important;
+        }
+        /* Disabled / Readonly Input State inside Work Orders Manager (#D1D5DB surface + #374151 text) */
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextInputRootElement"]:has(input:disabled),
+        [class*="st-key-agr_hist_exp"] [data-testid="stTextAreaRootElement"]:has(textarea:disabled),
+        [class*="st-key-agr_hist_exp"] [data-baseweb="input"]:has(input:disabled),
+        [class*="st-key-agr_hist_exp"] [data-baseweb="base-input"]:has(input:disabled),
+        [class*="st-key-agr_hist_exp"] [data-baseweb="textarea"]:has(textarea:disabled),
+        [class*="st-key-agr_hist_exp"] [data-baseweb="select"][aria-disabled="true"] > div,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="select"]:has(input:disabled) > div {
+            background: #D1D5DB !important;
+            background-color: #D1D5DB !important;
+            border: 1px solid #9CA3AF !important;
+        }
+        [class*="st-key-agr_hist_exp"] input:disabled,
+        [class*="st-key-agr_hist_exp"] input[readonly],
+        [class*="st-key-agr_hist_exp"] textarea:disabled,
+        [class*="st-key-agr_hist_exp"] textarea[readonly] {
+            background: #D1D5DB !important;
+            background-color: #D1D5DB !important;
+            color: #374151 !important;
+            -webkit-text-fill-color: #374151 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-baseweb="select"][aria-disabled="true"] span,
+        [class*="st-key-agr_hist_exp"] [data-baseweb="select"]:has(input:disabled) span {
+            color: #374151 !important;
+            -webkit-text-fill-color: #374151 !important;
+        }
+        /* Force Crisp Black (#000000) Text inside Issued Date (stDateInput — React Aria & BaseWeb) in Work Orders Manager */
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] [data-testid="stDateInputField"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] [data-testid="stDateInputField"] *,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] [role="spinbutton"],
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] input,
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] input[readonly],
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] div:not([data-testid="stWidgetLabel"]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] span,
+        div[class*="st-key-mgr_ed_issue_date_"] [data-testid="stDateInputField"],
+        div[class*="st-key-mgr_ed_issue_date_"] [data-testid="stDateInputField"] *,
+        div[class*="st-key-mgr_ed_issue_date_"] [role="spinbutton"],
+        div[class*="st-key-mgr_ed_issue_date_"] input,
+        div[class*="st-key-mgr_ed_issue_date_"] input[readonly],
+        div[class*="st-key-mgr_ed_issue_date_"] span,
+        div[class*="st-key-mgr_ed_issue_date_"] [data-baseweb="input"],
+        div[class*="st-key-mgr_ed_issue_date_"] [data-baseweb="input"] * {
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+            opacity: 1 !important;
+            caret-color: #000000 !important;
+            font-weight: 800 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] input,
+        div[class*="st-key-mgr_ed_issue_date_"] input {
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stDateInput"] input:focus,
+        div[class*="st-key-mgr_ed_issue_date_"] input:focus {
+            background: #DCE1E7 !important;
+            background-color: #DCE1E7 !important;
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+        }
+        /* Distinct Darker (#BFC7D1) Dropdowns + Pitch-Black (#000000) Text & Chevron Arrow in Work Orders Manager */
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] > div > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div:has(> input[role="combobox"]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]),
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
+            background: #BFC7D1 !important;
+            background-color: #BFC7D1 !important;
+            border: 1px solid #6B7280 !important;
+            color: #000000 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] > div > div:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div:hover,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] > div:hover {
+            background: #B3BCC8 !important;
+            background-color: #B3BCC8 !important;
+            border-color: #4B5563 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] > div > div:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] > div:focus-within {
+            background: #AAB4C2 !important;
+            background-color: #AAB4C2 !important;
+            border-color: #374151 !important;
+            box-shadow: 0 0 0 2px rgba(55, 65, 81, 0.24) !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] > div > div *,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] span,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] div,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] input {
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+            opacity: 1 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] > div svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] > div svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] svg {
+            color: #000000 !important;
+            fill: #000000 !important;
+            stroke: #000000 !important;
+            opacity: 1 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] [data-testid="stTooltipIcon"] svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] [data-testid="stTooltipHoverTarget"] svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] [data-testid="stTooltipIcon"] svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] [data-testid="stTooltipHoverTarget"] svg {
+            color: #374151 !important;
+            stroke: #374151 !important;
+            fill: none !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stSelectbox"] div[data-baseweb="select"] svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stMultiSelect"] div[data-baseweb="select"] svg {
+            color: #111827 !important;
+            fill: #111827 !important;
+        }
+        [class*="st-key-agr_hist_exp"] [data-testid="stTooltipIcon"] svg,
+        [class*="st-key-agr_hist_exp"] [data-testid="stTooltipHoverTarget"] svg {
+            color: #374151 !important;
+            stroke: #374151 !important;
+            fill: none !important;
+        }
+        /* Tables inside Work Orders Manager */
+        [class*="st-key-agr_hist_exp"] .wo-sel-items-table-wrap {
+            background: #FFFFFF !important;
+            border: 1px solid #D1D5DB !important;
+        }
+        [class*="st-key-agr_hist_exp"] table.wo-sel-items-table {
+            background: #FFFFFF !important;
+            color: #111827 !important;
+        }
+        [class*="st-key-agr_hist_exp"] table.wo-sel-items-table thead th {
+            background: #F3F4F6 !important;
+            color: #111827 !important;
+            border-bottom: 1.5px solid #D1D5DB !important;
+        }
+        [class*="st-key-agr_hist_exp"] table.wo-sel-items-table tbody tr td {
+            color: #111827 !important;
+            border-bottom: 1px solid #D1D5DB !important;
+        }
+        [class*="st-key-agr_hist_exp"] table.wo-sel-items-table tbody tr:nth-child(even) {
+            background: #F9FAFB !important;
+        }
+        [class*="st-key-agr_hist_exp"] table.wo-sel-items-table tbody tr:hover {
+            background: #F3F4F6 !important;
+        }
     </style>""",
         unsafe_allow_html=True,
     )
@@ -14813,7 +15188,6 @@ def render_agreement_wo_section() -> None:
             padding: 0;
         }
         .st-key-wo_seg_input_row_frame,
-        .st-key-mgr_wo_seg_input_row_frame,
         .st-key-mgr_copy_wo_seg_input_row_frame {
             max-width: 295px !important;
             background: rgba(15, 23, 42, 0.82) !important;
@@ -14822,6 +15196,19 @@ def render_agreement_wo_section() -> None:
             padding: 3px 7px !important;
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(251, 191, 36, 0.18) !important;
             box-sizing: border-box !important;
+        }
+        .st-key-mgr_wo_seg_input_row_frame {
+            max-width: 295px !important;
+            background: #E5E7EB !important;
+            background-color: #E5E7EB !important;
+            border: 1px solid #9CA3AF !important;
+            border-radius: 10px !important;
+            padding: 3px 7px !important;
+            box-shadow: none !important;
+            box-sizing: border-box !important;
+        }
+        .st-key-mgr_wo_seg_input_row_frame .wo-seg-dash {
+            color: #111827 !important;
         }
         .st-key-wo_seg_input_row_frame [data-testid="stHorizontalBlock"],
         .st-key-mgr_wo_seg_input_row_frame [data-testid="stHorizontalBlock"],
@@ -16156,7 +16543,7 @@ def render_agreement_wo_section() -> None:
             else:
                 # Local Storage Status Pill
                 ls_ok = bool(st.session_state.get("agr_wo_ls_available", True))
-                ls_color = "#34d399" if ls_ok else "#fbbf24"
+                ls_color = "#111827" if ls_ok else "#92400E"
                 ls_label = (
                     f"💾 Saved locally on this device (Browser Storage) • Schema v{WO_SCHEMA_VERSION} • {len(history)} Work Order(s)"
                     if ls_ok
@@ -16164,7 +16551,7 @@ def render_agreement_wo_section() -> None:
                 )
                 st.markdown(
                     f"""<div dir="auto" style="padding:7px 12px; margin-bottom:10px; border-radius:8px;
-                        background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.35);
+                        background:#FFFFFF; border:1px solid #D1D5DB;
                         color:{ls_color}; font-size:0.84rem; font-weight:700;">
                         {ls_label}
                     </div>""",
@@ -16298,7 +16685,7 @@ def render_agreement_wo_section() -> None:
                                 f'<td class="sel-compact" dir="auto">{html.escape(sel_location)}</td>'
                                 f'<td class="sel-compact" dir="auto">{html.escape(sel_type)}</td>'
                                 f'<td class="sel-compact">{sel_items_cnt:,d}</td>'
-                                f'<td class="sel-num" style="color:#4ade80; font-weight:900;">{sel_gt:,.2f}</td>'
+                                f'<td class="sel-num" style="color:#111827; font-weight:900;">{sel_gt:,.2f}</td>'
                                 f'<td class="sel-compact">{html.escape(sel_updated)}</td>'
                                 '</tr></tbody>'
                                 '</table></div>'
@@ -16311,18 +16698,18 @@ def render_agreement_wo_section() -> None:
                                 if _sel_actual_val is not None
                                 else "غير محدد"
                             )
-                            _sel_actual_val_color = "#fde68a" if _sel_actual_val is not None else "#94a3b8"
+                            _sel_actual_val_color = "#111827" if _sel_actual_val is not None else "#4B5563"
                             st.markdown(
                                 f"""<div dir="auto" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
                                     padding:9px 14px; margin:6px 0 10px 0; border-radius:10px;
-                                    background:linear-gradient(135deg, rgba(6, 78, 59, 0.36) 0%, rgba(15, 118, 110, 0.24) 65%, rgba(180, 83, 9, 0.16) 100%);
-                                    border:1.5px solid rgba(16, 185, 129, 0.58);
-                                    box-shadow:0 4px 12px rgba(6, 78, 59, 0.22);">
-                                    <div dir="auto" style="font-size:0.92rem; font-weight:900; color:#a7f3d0;">
-                                        💰 Actual Work Order Value <span style="color:#d1fae5;">(القيمة الفعلية لأمر الشغل)</span>
+                                    background:#FFFFFF;
+                                    border:1px solid #D1D5DB;
+                                    box-shadow:0 2px 6px rgba(0, 0, 0, 0.05);">
+                                    <div dir="auto" style="font-size:0.92rem; font-weight:900; color:#111827;">
+                                        💰 Actual Work Order Value <span style="color:#374151;">(القيمة الفعلية لأمر الشغل)</span>
                                     </div>
                                     <div dir="ltr" style="font-size:1.05rem; font-weight:900; color:{_sel_actual_val_color}; font-variant-numeric:tabular-nums;
-                                        padding:2px 10px; border-radius:8px; background:rgba(2, 44, 34, 0.55); border:1px solid rgba(52, 211, 153, 0.38);">
+                                        padding:2px 10px; border-radius:8px; background:#F9FAFB; border:1px solid #D1D5DB;">
                                         {html.escape(_sel_actual_disp)}
                                     </div>
                                 </div>""",
@@ -16386,8 +16773,8 @@ def render_agreement_wo_section() -> None:
                                 st.markdown(
                                     (
                                         '<div style="display:flex; align-items:center; padding:2px 6px;" dir="ltr">'
-                                        f'<div style="font-size:1.02rem; font-weight:900; color:#fde68a; letter-spacing:0.01em;">'
-                                        f'✏️ Editing Saved Work Order: <span style="color:#ffffff;">{html.escape(sel_no)}</span>'
+                                        f'<div style="font-size:1.02rem; font-weight:900; color:#111827; letter-spacing:0.01em;">'
+                                        f'✏️ Editing Saved Work Order: <span style="color:#000000;">{html.escape(sel_no)}</span>'
                                         f'</div>'
                                         '</div>'
                                     ),
@@ -16780,8 +17167,8 @@ def render_agreement_wo_section() -> None:
                                 )
                                 with av_inp_col:
                                     st.markdown(
-                                        """<div dir="auto" style="font-size:0.94rem; font-weight:900; color:#a7f3d0; margin-bottom:5px; line-height:1.3;">
-                                            💰 Actual Work Order Value <span style="color:#fde68a;">(القيمة الفعلية لأمر الشغل)</span>
+                                        """<div dir="auto" style="font-size:0.94rem; font-weight:900; color:#111827; margin-bottom:5px; line-height:1.3;">
+                                            💰 Actual Work Order Value <span style="color:#374151;">(القيمة الفعلية لأمر الشغل)</span>
                                         </div>""",
                                         unsafe_allow_html=True,
                                     )
@@ -16840,10 +17227,10 @@ def render_agreement_wo_section() -> None:
                                 _sel_wd_align = "right" if _sel_wd_dir == "rtl" else "left"
                                 _view_blocks_html.append(
                                     f'<div style="padding:8px 12px; margin:0 0 6px 0;'
-                                    f' border-radius:8px; background:rgba(30,58,138,0.22); border:1px solid rgba(59,130,246,0.45);'
-                                    f' color:#e2e8f0; font-size:0.9rem;">'
-                                    f'<div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px;"><strong>📝 Work Description / Scope of Work:</strong></div>'
-                                    f'<div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>'
+                                    f' border-radius:8px; background:#FFFFFF; border:1px solid #D1D5DB;'
+                                    f' color:#111827; font-size:0.9rem;">'
+                                    f'<div dir="ltr" style="direction:ltr; text-align:left; margin-bottom:4px; color:#111827;"><strong>📝 Work Description / Scope of Work:</strong></div>'
+                                    f'<div dir="{_sel_wd_dir}" style="direction:{_sel_wd_dir}; text-align:{_sel_wd_align}; unicode-bidi:isolate; color:#111827;">{html.escape(_sel_wd_raw).replace(chr(10), "<br/>")}</div>'
                                     f'</div>'
                                 )
                             if not sel_df.empty:
@@ -16859,11 +17246,11 @@ def render_agreement_wo_section() -> None:
                                     _tp_val = clean_float(_r_it.get("Total_Price", 0.0))
                                     _src_badge = (
                                         '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
-                                        'background:rgba(16,185,129,0.22);border:1px solid #34d399;color:#6ee7b7;'
+                                        'background:#ECFDF5;border:1px solid #6EE7B7;color:#065F46;'
                                         'font-size:0.75rem;font-weight:800;">Cost Plus</span>'
                                         if _src_val.lower() == "cost plus"
                                         else '<span style="display:inline-block;padding:2px 7px;border-radius:6px;'
-                                        'background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#bae6fd;'
+                                        'background:#EFF6FF;border:1px solid #93C5FD;color:#1E3A8A;'
                                         'font-size:0.75rem;font-weight:800;">Agreement</span>'
                                     )
                                     _sel_rows_html.append(
